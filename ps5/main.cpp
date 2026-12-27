@@ -315,6 +315,16 @@ void log_signature_probe_diag(const GameMem& mem) {
     s_last_pid = mem.pid;
     s_last_ms = now;
 
+    uint32_t fw = kernel_get_fw_version();
+    uint64_t kdata = static_cast<uint64_t>(KERNEL_ADDRESS_DATA_BASE);
+    uint64_t allproc = static_cast<uint64_t>(KERNEL_ADDRESS_ALLPROC);
+    uint64_t proc = allproc ? static_cast<uint64_t>(kernel_get_proc(mem.pid)) : 0ULL;
+    logf("SigDiag Env: fw=0x%08x kdata=0x%llx allproc=0x%llx proc=0x%llx",
+         fw,
+         static_cast<unsigned long long>(kdata),
+         static_cast<unsigned long long>(allproc),
+         static_cast<unsigned long long>(proc));
+
     uint8_t elf4[4]{};
     int rc_elf = mem.read_rc(0x400000ULL, elf4, sizeof(elf4));
     logf("SigDiag PID=%d: hdr@0x400000 rc=%d [%02x %02x %02x %02x]",
