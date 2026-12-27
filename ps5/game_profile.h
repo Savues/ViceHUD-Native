@@ -52,6 +52,19 @@ struct GameProfile {
     uint64_t pad_call_site;
     uint64_t pad_plt;
 
+    // v0.11.0 M0/M1 Pure Read-Only Spatial & Exact Speaker Binding Globals (0 new hooks)
+    uint64_t local_ped_ptr;    // CPed* local player
+    uint64_t ped_pool_ptr;     // fwBasePool* CPedPool
+    uint64_t ecs_ped_step;     // u32 step (+0xc table, +0x1c desc)
+    uint64_t ecs_ped_vt170;    // expected audSpeechAudioEntity owner vtable+0x170
+    uint64_t speech_store;     // fwBasePool* 0xe41402ca audSpeechAudioEntity storage
+    uint64_t snd_pools;        // SoundPool[16] base (stride 0x8ad0)
+    uint64_t snd_step_ab8;     // u32 stride of SoundPool +0x8ab8 voice array
+    uint64_t ecs_master;       // ECS master component table (stride 0x238, +0x61 = frag/skel)
+    uint64_t vp_idx_base;      // viewport double-buffer index (+0x58 upd, +0x5c ren)
+    uint64_t vp_array_base;    // grcViewport[2] array (stride 0x730)
+    uint64_t vp_override;      // active grcViewport wrapper override (+0x10 -> grcViewport)
+
     uint8_t  orig_hook_call[5];
     uint8_t  orig_cave_sub[8];
     uint8_t  orig_cave_card[8];
@@ -81,6 +94,9 @@ static constexpr GameProfile kProfiles[2] = {
         0x0e179e00ULL, 0x0ebbb860ULL, 0x0e10a530ULL, 0x0e0ec6c0ULL,
         0x0a7b7d20ULL, 0x0eb6b238ULL, 0x0eb6b240ULL, 0x0eb6b244ULL, 0x0eb6b258ULL,
         0x088123fdULL, 0x09367390ULL,
+        0x0e0dbcb0ULL, 0x0e0ece80ULL, 0x0e0ece4cULL, 0x00d01ba0ULL, 0x0b194e20ULL,
+        0x0e142bd0ULL, 0x0e142bb8ULL, 0x0eb6f6f0ULL,
+        0x0eab6f90ULL, 0x0e0c8350ULL, 0x0e0ca190ULL,
         {0xe8, 0x3a, 0x3d, 0x4a, 0xf9},
         {0x48, 0x8d, 0x05, 0x69, 0x8a, 0x63, 0xfb, 0x48},
         {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56},
@@ -104,6 +120,9 @@ static constexpr GameProfile kProfiles[2] = {
         0x0e096400ULL, 0x0ead7f80ULL, 0x0e026b30ULL, 0x0e008a10ULL,
         0x0a713e10ULL, 0x0ea87968ULL, 0x0ea87970ULL, 0x0ea87974ULL, 0x0ea87988ULL,
         0x08789fbdULL, 0x092c7380ULL,
+        0x0dff8000ULL, 0x0e0092b0ULL, 0x0e00927cULL, 0x005d0180ULL, 0x0b0eba00ULL,
+        0x0e05f1d0ULL, 0x0e05f1b8ULL, 0x0ea8be20ULL,
+        0x0e9d3690ULL, 0x0dfe4580ULL, 0x0dfe63c0ULL,
         {0xe8, 0xea, 0x24, 0x58, 0xf9},
         {0x05, 0x4c, 0x89, 0x3d, 0xc0, 0x96, 0x41, 0x05},
         {0x52, 0xfe, 0x48, 0x89, 0x3d, 0x97, 0xf4, 0x92},

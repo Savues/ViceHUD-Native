@@ -34,6 +34,9 @@ struct ViceConfig {
     float npc_min_gain = 0.045f;    // Minimum audible gain for NPC speech (higher = closer only)
     float npc_keep_gain = 0.022f;   // Release hysteresis threshold for active NPC speech
     int npc_max_lines = 1;          // 0 = disabled, 1 = clean single NPC line (recommended), 2 = allow 2 NPC lines
+    int npc_placement = 0;          // 0 = bar (default, legacy bottom bar), 1 = hybrid (overhead + bar fallback)
+    int npc_head_distance_m = 10;   // Overhead enter distance D in meters (5..15, exit D+1)
+    int npc_head_scale_pct = 100;   // Overhead font scale percentage (80..140)
     float pol_min_gain = 0.016f;    // Police speech onset gain
     float pol_keep_gain = 0.007f;   // Police speech release hysteresis gain
     uint32_t hysteresis_ms = 650u;  // Audio dip hold window (ms)
@@ -54,6 +57,9 @@ struct ViceConfig {
         npc_min_gain      = std::clamp(npc_min_gain, 0.010f, 0.300f);
         npc_keep_gain     = std::clamp(npc_keep_gain, 0.005f, npc_min_gain);
         npc_max_lines     = std::clamp(npc_max_lines, 0, 2);
+        npc_placement     = (npc_placement == 1) ? 1 : 0;
+        npc_head_distance_m = std::clamp(npc_head_distance_m, 5, 15);
+        npc_head_scale_pct  = std::clamp(npc_head_scale_pct, 80, 140);
         pol_min_gain      = std::clamp(pol_min_gain, 0.005f, 0.250f);
         pol_keep_gain     = std::clamp(pol_keep_gain, 0.003f, pol_min_gain);
         hysteresis_ms     = std::clamp<uint32_t>(hysteresis_ms, 100u, 2000u);
@@ -89,6 +95,13 @@ struct ViceConfig {
         else if (k == "npc_min_gain") npc_min_gain = std::strtof(v.c_str(), nullptr);
         else if (k == "npc_keep_gain") npc_keep_gain = std::strtof(v.c_str(), nullptr);
         else if (k == "npc_max_lines") npc_max_lines = static_cast<int>(std::strtol(v.c_str(), nullptr, 10));
+        else if (k == "npc_placement") {
+            std::string lv = v;
+            for (auto& ch : lv) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            npc_placement = (lv == "hybrid" || lv == "1") ? 1 : 0; // missing or illegal -> bar
+        }
+        else if (k == "npc_head_distance_m") npc_head_distance_m = static_cast<int>(std::strtol(v.c_str(), nullptr, 10));
+        else if (k == "npc_head_scale_pct") npc_head_scale_pct = static_cast<int>(std::strtol(v.c_str(), nullptr, 10));
         else if (k == "npc_enabled") {
             bool en = (v != "0" && v != "false");
             if (!en) npc_max_lines = 0;
@@ -121,7 +134,7 @@ struct ViceConfig {
         FILE* f = std::fopen(path, "wb");
         if (!f) return false;
         std::fprintf(f,
-            "# ViceHUD Native v0.10.2 Configuration (Hot-Reloaded)\n"
+            "# ViceHUD Native v0.11.0-m1 Configuration (Hot-Reloaded)\n"
             "enabled=%d\n"
             "police_mode=%s\n"
             "police_bg_alpha=%.2f\n"
@@ -141,6 +154,9 @@ struct ViceConfig {
             "npc_min_gain=%.3f\n"
             "npc_keep_gain=%.3f\n"
             "npc_max_lines=%d\n"
+            "npc_placement=%s\n"
+            "npc_head_distance_m=%d\n"
+            "npc_head_scale_pct=%d\n"
             "pol_min_gain=%.3f\n"
             "pol_keep_gain=%.3f\n"
             "hysteresis_ms=%u\n"
@@ -159,6 +175,8 @@ struct ViceConfig {
             lyrics_anim_ms,
             lyrics_x, lyrics_y, lyrics_font_scale,
             npc_min_gain, npc_keep_gain, npc_max_lines,
+            npc_placement == 1 ? "hybrid" : "bar",
+            npc_head_distance_m, npc_head_scale_pct,
             pol_min_gain, pol_keep_gain, hysteresis_ms, radio_world_gain,
             reduced_motion ? 1 : 0,
             menu_combo);
@@ -167,14 +185,15 @@ struct ViceConfig {
     }
 
     std::string to_json() const {
-        char buf[1024];
+        char buf[1280];
         std::snprintf(buf, sizeof(buf),
-            "{\"version\":\"v0.10.2\",\"enabled\":%s,\"police_tactical\":%s,"
+            "{\"version\":\"v0.11.0\",\"enabled\":%s,\"police_tactical\":%s,"
             "\"police_bg_alpha\":%.2f,\"police_x\":%.0f,\"police_y\":%.0f,\"police_font_scale\":%.2f,"
             "\"lyrics_enabled\":%s,\"lyrics_bilingual\":%s,\"lyrics_scroll\":%s,"
             "\"lyrics_show_prev\":%s,\"lyrics_banner\":%s,\"lyrics_hide_on_story\":%s,\"lyrics_anim_ms\":%u,"
             "\"lyrics_x\":%.0f,\"lyrics_y\":%.0f,\"lyrics_font_scale\":%.2f,"
             "\"npc_min_gain\":%.3f,\"npc_keep_gain\":%.3f,\"npc_max_lines\":%d,"
+            "\"npc_placement\":\"%s\",\"npc_head_distance_m\":%d,\"npc_head_scale_pct\":%d,"
             "\"pol_min_gain\":%.3f,\"pol_keep_gain\":%.3f,\"hysteresis_ms\":%u,"
             "\"radio_world_gain\":%.3f,\"reduced_motion\":%s,\"menu_combo\":%d}",
             enabled ? "true" : "false",
@@ -189,6 +208,8 @@ struct ViceConfig {
             lyrics_anim_ms,
             lyrics_x, lyrics_y, lyrics_font_scale,
             npc_min_gain, npc_keep_gain, npc_max_lines,
+            npc_placement == 1 ? "hybrid" : "bar",
+            npc_head_distance_m, npc_head_scale_pct,
             pol_min_gain, pol_keep_gain, hysteresis_ms,
             radio_world_gain,
             reduced_motion ? "true" : "false",
@@ -269,64 +290,81 @@ inline bool contains_ci(const std::string& hay, const char* needle) {
 
 inline PoliceTacticalUpdate classify_tactical_event(const std::string& role,
                                                     const std::string& zh,
-                                                    const std::string& en) {
+                                                    const std::string& en,
+                                                    bool trad = false) {
     auto has = [&](const char* k) -> bool {
         return zh.find(k) != std::string::npos || contains_ci(en, k);
     };
 
     // 1. Stand down / pursuit cleared
-    if (has("全体撤离") || has("取消追捕") || has("解除警戒") || has("停止搜寻") ||
+    if (has("全体撤离") || has("全體撤離") || has("取消追捕") || has("解除警戒") ||
+        has("停止搜寻") || has("停止搜尋") ||
         has("stand down") || has("all clear") || has("call off the pursuit")) {
         return {PoliceTacticalKind::StandDown, 0x94A3B8u, "#CBD5E1", nullptr, nullptr, 0, false, true};
     }
 
     // 2. Roadblock / Spike Strip (Red #EF4444)
-    if (has("路障") || has("刺带") || has("钉刺") || has("拦截线") || has("封锁道路") ||
+    if (has("路障") || has("刺带") || has("刺帶") || has("钉刺") || has("釘刺") ||
+        has("拦截线") || has("攔截線") || has("封锁道路") || has("封鎖道路") ||
         has("roadblock") || has("spike strip") || has("barricade")) {
         return {PoliceTacticalKind::Roadblock, 0xEF4444u, "#FCA5A5",
-                "战术态势", "前方已部署路障", 22000u, false, false};
+                trad ? "戰術態勢" : "战术态势",
+                trad ? "前方已部署路障" : "前方已部署路障", 22000u, false, false};
     }
 
     // 3. Officer Down (Red #EF4444)
-    if (has("警员倒地") || has("同事倒地") || has("警官倒地") || has("警员中弹") ||
+    if (has("警员倒地") || has("警員倒地") || has("同事倒地") || has("警官倒地") ||
+        has("警员中弹") || has("警員中彈") || has("警员倒下") || has("警員倒下") ||
         has("officer down") || has("unit down")) {
         return {PoliceTacticalKind::OfficerDown, 0xEF4444u, "#FCA5A5",
-                "高危警情", "警员倒地 · 火力升级", 18000u, false, false};
+                "高危警情",
+                trad ? "警員倒地 · 火力升級" : "警员倒地 · 火力升级", 18000u, false, false};
     }
 
     // 4. Target Lost / Searching (Amber #F59E0B + breathing border/accent)
-    if (has("失去目视") || has("丢失目标") || has("失去目标") || has("看不见嫌疑人") ||
-        has("目标消失") || has("搜寻周边") || has("搜索区域") ||
+    if (has("失去目视") || has("失去目視") || has("丢失目标") || has("丟失目標") ||
+        has("失去目标") || has("失去目標") || has("看不见嫌疑人") || has("看不見嫌疑人") ||
+        has("目标消失") || has("目標消失") || has("搜寻周边") || has("搜尋周邊") ||
+        has("搜索区域") || has("搜索區域") ||
         has("lost visual") || has("lost eyes") || has("lost sight") || has("lost the suspect")) {
         return {PoliceTacticalKind::TargetLost, 0xF59E0Bu, "#FCD34D",
-                "目标丢失", "警方正在搜寻周边", 24000u, true, false};
+                trad ? "目標丟失" : "目标丢失",
+                trad ? "警方正在搜尋周邊" : "警方正在搜寻周边", 24000u, true, false};
     }
 
     // 5. Regained visual / active pursuit
-    if (has("重新目击") || has("重新发现") || has("已发现嫌疑人") || has("已锁定目标") ||
+    if (has("重新目击") || has("重新目擊") || has("重新发现") || has("重新發現") ||
+        has("已发现嫌疑人") || has("已發現嫌疑人") || has("已锁定目标") || has("已鎖定目標") ||
         has("regained visual") || has("visual id") || has("eyes back on")) {
         return {PoliceTacticalKind::PursuitRegained, 0x38BDF8u, "#7DD3FC",
-                "追捕态势", "警方已重新锁定目标", 10000u, false, false};
+                trad ? "追捕態勢" : "追捕态势",
+                trad ? "警方已重新鎖定目標" : "警方已重新锁定目标", 10000u, false, false};
     }
 
     // 6. Emergency Support / SWAT / Military (Amber #F59E0B, Military Red #EF4444)
-    if (role == "military" || contains_ci(role, "military") || has("军方") || has("国民警卫队")) {
+    if (role == "military" || contains_ci(role, "military") ||
+        has("军方") || has("軍方") || has("国民警卫队") || has("國民警衛隊")) {
         return {PoliceTacticalKind::EmergencySupport, 0xEF4444u, "#FCA5A5",
-                "最高警戒", "军方单位已介入", 22000u, false, false};
+                "最高警戒",
+                trad ? "軍方單位已介入" : "军方单位已介入", 22000u, false, false};
     }
-    if (has("特警") || has("增援") || has("紧急支援") || has("请求支援") || has("重火力") ||
+    if (has("特警") || has("增援") || has("紧急支援") || has("緊急支援") ||
+        has("请求支援") || has("請求支援") || has("重火力") ||
         has("SWAT") || has("NOOSE") || has("backup") || has("reinforcement") || has("tactical unit")) {
         return {PoliceTacticalKind::EmergencySupport, 0xF59E0Bu, "#FCD34D",
-                "紧急支援", "增援单位正在赶往现场", 18000u, false, false};
+                trad ? "緊急支援" : "紧急支援",
+                trad ? "增援單位正在趕往現場" : "增援单位正在赶往现场", 18000u, false, false};
     }
 
     // 7. Air Unit (Cyan #38BDF8) — strictly exclude central/dispatch/airport roles to avoid false triggers
     bool is_dispatch_role = contains_ci(role, "dispatch") || contains_ci(role, "central") || contains_ci(role, "airport");
     if ((role == "air_unit" || (!is_dispatch_role && contains_ci(role, "heli"))) ||
-        has("直升机已到达") || has("直升机正在") || has("空中单位已到达") ||
-        has("空中监控") || has("chopper overhead") || has("air unit on scene")) {
+        has("直升机已到达") || has("直升機已到達") || has("直升机正在") || has("直升機正在") ||
+        has("空中单位已到达") || has("空中單位已到達") || has("空中监控") || has("空中監控") ||
+        has("chopper overhead") || has("air unit on scene")) {
         return {PoliceTacticalKind::AirUnit, 0x38BDF8u, "#7DD3FC",
-                "空中单位", "警用直升机正在空中监控", 14000u, false, false};
+                trad ? "空中單位" : "空中单位",
+                trad ? "警用直升機正在空中監控" : "警用直升机正在空中监控", 14000u, false, false};
     }
 
     // 8. Ordinary Dispatch (Cold White #E2E8F0)

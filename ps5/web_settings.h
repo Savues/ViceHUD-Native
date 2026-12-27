@@ -25,7 +25,7 @@ static constexpr const char kSettingsHtml[] = R"HTML(<!DOCTYPE html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>ViceHUD Native v0.10.2 设置</title>
+<title>ViceHUD Native v0.11.0 设置</title>
 <style>
 :root{--bg:#090d16;--card:#111827;--line:#1f2937;--fg:#f3f4f6;--mut:#9ca3af;--cyan:#38bdf8;--pink:#f472b6;--red:#ef4444;--ok:#34d399}
 *{box-sizing:border-box}
@@ -63,7 +63,7 @@ button.btn{border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-
       <div class="brand">ViceHUD Native</div>
       <div class="sub">PS5 GTA VI 独立离线字幕与 HUD 增强 · 实时热重载</div>
     </div>
-    <span class="badge" id="ver">v0.10.2</span>
+    <span class="badge" id="ver">v0.11.0</span>
   </header>
 
   <div class="tabs">
@@ -101,7 +101,10 @@ button.btn{border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-
   </div>
 
   <div id="tab-aud" class="panel">
-    <div class="row"><div><div class="lbl">路人 NPC 最大行数</div><div class="sub">选“关闭”可屏蔽路人字幕；推荐 1 行，嘈杂街头更清爽</div></div><div class="ctl"><select id="npc_max_lines"><option value="0">关闭（不显示路人）</option><option value="1">1 行（推荐）</option><option value="2">2 行</option></select></div></div>
+    <div class="row"><div><div class="lbl">路人字幕位置</div><div class="sub">实验性功能：智能混合在主角近处可见路人头顶显示纯中文（最多 2 人），离屏或超出距离自动回退底栏</div></div><div class="ctl"><select id="npc_placement"><option value="bar">原底栏（默认）</option><option value="hybrid">智能混合（头顶+底栏·实验性）</option></select></div></div>
+    <div class="row"><div><div class="lbl">路人 NPC 最大行数</div><div class="sub">选“关闭”可屏蔽路人字幕；选 2 行可在混合模式下同时显示 2 个头顶字幕</div></div><div class="ctl"><select id="npc_max_lines"><option value="0">关闭（不显示路人）</option><option value="1">1 行（推荐）</option><option value="2">2 行</option></select></div></div>
+    <div class="row"><div><div class="lbl">头顶字幕触发距离 (米)</div><div class="sub">实验性：主角到路人进入头顶显示的距离上限（5-15m，退出为 D+1m）</div></div><div class="ctl"><input type="range" id="npc_head_distance_m" min="5" max="15" step="1"/><span class="val" id="v_npc_head_distance_m"></span></div></div>
+    <div class="row"><div><div class="lbl">头顶字幕字号比例</div><div class="sub">混合模式下路人头顶中文的字号比例（80%-140%）</div></div><div class="ctl"><input type="range" id="npc_head_scale_pct" min="80" max="140" step="5"/><span class="val" id="v_npc_head_scale_pct"></span></div></div>
     <div class="row"><div><div class="lbl">路人 NPC 拾取门槛</div><div class="sub">越高越只收近处清晰路人（默认 0.045）</div></div><div class="ctl"><input type="range" id="npc_min_gain" min="0.010" max="0.200" step="0.005"/><span class="val" id="v_npc_min_gain"></span></div></div>
     <div class="row"><div><div class="lbl">警务语音拾取门槛</div><div class="sub">默认 0.016</div></div><div class="ctl"><input type="range" id="pol_min_gain" min="0.005" max="0.150" step="0.005"/><span class="val" id="v_pol_min_gain"></span></div></div>
     <div class="row"><div><div class="lbl">语音保持迟滞 (ms)</div><div class="sub">防止声音短暂波动导致字幕闪烁</div></div><div class="ctl"><input type="range" id="hysteresis_ms" min="100" max="1500" step="50"/><span class="val" id="v_hysteresis_ms"></span></div></div>
@@ -118,24 +121,25 @@ button.btn{border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-
 </div>
 <script>
 const checks=['enabled','reduced_motion','lyrics_enabled','lyrics_bilingual','lyrics_scroll','lyrics_banner'];
-const ranges=['lyrics_font_scale','lyrics_anim_ms','lyrics_x','lyrics_y','police_font_scale','police_bg_alpha','police_x','police_y','npc_min_gain','pol_min_gain','hysteresis_ms'];
+const ranges=['lyrics_font_scale','lyrics_anim_ms','lyrics_x','lyrics_y','police_font_scale','police_bg_alpha','police_x','police_y','npc_head_distance_m','npc_head_scale_pct','npc_min_gain','pol_min_gain','hysteresis_ms'];
 function showTab(id,el){document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));document.getElementById('tab-'+id).classList.add('active');el.classList.add('active');}
-function fmt(id,v){if(id.endsWith('_scale'))return Number(v).toFixed(2)+'x';if(id.endsWith('_gain'))return Number(v).toFixed(3);if(id==='police_bg_alpha')return Math.round(Number(v)*100)+'%';return v;}
+function fmt(id,v){if(id.endsWith('_scale'))return Number(v).toFixed(2)+'x';if(id.endsWith('_gain'))return Number(v).toFixed(3);if(id==='police_bg_alpha')return Math.round(Number(v)*100)+'%';if(id==='npc_head_distance_m')return v+'m';if(id==='npc_head_scale_pct')return v+'%';return v;}
 ranges.forEach(id=>{const el=document.getElementById(id);el.oninput=()=>{document.getElementById('v_'+id).textContent=fmt(id,el.value);};});
 function msg(t,err){const el=document.getElementById('toast');el.style.color=err?'#f87171':'#34d399';el.textContent=t;}
 async function loadCfg(){
   const r=await fetch('/api/config',{cache:'no-store'});const c=await r.json();
-  document.getElementById('ver').textContent=c.version||'v0.10.2';
+  document.getElementById('ver').textContent=c.version||'v0.11.0';
   checks.forEach(id=>document.getElementById(id).checked=!!c[id]);
   document.getElementById('police_tactical').value=c.police_tactical?'true':'false';
   document.getElementById('lyrics_show_prev').value=c.lyrics_show_prev?'true':'false';
   document.getElementById('lyrics_hide_on_story').value=c.lyrics_hide_on_story?'true':'false';
+  document.getElementById('npc_placement').value=(c.npc_placement==='hybrid')?'hybrid':'bar';
   document.getElementById('npc_max_lines').value=String(c.npc_max_lines===undefined?1:c.npc_max_lines);
   document.getElementById('menu_combo').value=String(c.menu_combo===undefined?0:c.menu_combo);
   ranges.forEach(id=>{const el=document.getElementById(id);el.value=c[id];document.getElementById('v_'+id).textContent=fmt(id,c[id]);});
 }
 async function saveCfg(){
-  const body={police_tactical:document.getElementById('police_tactical').value==='true',lyrics_show_prev:document.getElementById('lyrics_show_prev').value==='true',lyrics_hide_on_story:document.getElementById('lyrics_hide_on_story').value==='true',npc_max_lines:Number(document.getElementById('npc_max_lines').value),menu_combo:Number(document.getElementById('menu_combo').value)};
+  const body={police_tactical:document.getElementById('police_tactical').value==='true',lyrics_show_prev:document.getElementById('lyrics_show_prev').value==='true',lyrics_hide_on_story:document.getElementById('lyrics_hide_on_story').value==='true',npc_placement:document.getElementById('npc_placement').value,npc_max_lines:Number(document.getElementById('npc_max_lines').value),menu_combo:Number(document.getElementById('menu_combo').value)};
   checks.forEach(id=>body[id]=document.getElementById(id).checked);
   ranges.forEach(id=>body[id]=Number(document.getElementById(id).value));
   body.npc_keep_gain=Number((body.npc_min_gain*0.5).toFixed(3));

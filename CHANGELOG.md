@@ -2,7 +2,27 @@
 
 All notable changes to **ViceHUD Native** are documented in this file.
 
-> **Database Compatibility**: Releases `v0.5.3` through `v0.10.2` share the same compressed subtitle index schema (`VHUD01LE` / `VHB1`, built from Veyra-LocalizationPlus `2026.12.7`). Upgrading the plugin ELF does **not** require re-uploading `vicehud.vhi` or `vicehud_banks.vhb`.
+> **Database Compatibility**: Releases `v0.5.3` through `v0.11.0` share the `VHUD01LE` / `VHB1` compressed index schema. **`v0.11.0`** upgrades the bundled 4-library subtitle database to upstream **`GTAVI-LocalizationPlus-Translations v1.4.0`** (`1,265,428` cues) and adds an official **Traditional Chinese (`zh-Hant`)** subtitle pack alongside **Simplified Chinese (`zh-Hans`)**. The `zh-Hans` `v1.4.0` index remains backward-compatible with older ELFs, while the `zh-Hant` index requires **`v0.11.0+`** ELF (auto-switches police labels, tactical pills, and startup toast to Traditional Chinese).
+
+---
+
+## [v0.11.0] - 2026-12-27
+
+### Added
+- **Upgraded `v1.4.0` 4-Library Subtitle Databases (`zh-Hans` & `zh-Hant`)**:
+  - Updated all 4 subtitle libraries (`police_unified`, `npc_ambient`, `radio_audio`, `music`) from upstream `liusihang/GTAVI-LocalizationPlus-Translations` **`v1.4.0`** (`1,265,428` cues / `1,155,139` tracks, 0 untranslated rows), adding new police, ambient NPC, and radio translations.
+  - Added full **Traditional Chinese (`zh-Hant`)** subtitle release bundle (`ViceHUD-Native-v0.11.0-PS5-zh-Hant.zip` & `ViceHUD-DB-v1.4.0-zh-Hant.zip`) tagged `Veyra-2026.12.7:zh-Hant`. `v0.11.0` ELF automatically detects `zh-Hant` indexes at runtime and switches police/radio/NPC tags, tactical alerts (`classify_tactical_event`), and startup toast to Traditional Chinese.
+  - Note: Players using the Traditional Chinese subtitle pack should set their PS5 / GTA VI game language to **Traditional Chinese** (and Simplified Chinese for `zh-Hans`) so GTA VI loads the matching CJK glyph subset.
+- **Experimental NPC Overhead Subtitles (`npc_placement=hybrid`, Opt-In)**:
+  - Added pure read-only world-to-screen overhead subtitle tracking (`core/npc_placement.hpp/.cpp`, `ps5/npc_spatial.h`) supporting both `01.002.001` and `01.003.001` with zero new game hooks. Defaults to **`bar` (`原底栏`)**; players can opt in via the in-game menu (`NPC 与灵敏度 → 路人显示位置 → 智能混合 (头顶·实验性)`) or LAN Web UI.
+  - Supports up to **2 simultaneous visible speakers** (Scaleform slots `10` & `11` when `npc_max_lines=2`) with 60 Hz dedicated tracking thread (`~1.6–2.1 ms/frame` measured on PS5), mutual anti-overlap nudge, player-to-NPC trigger distance (`5–15 m`) decoupled from camera-to-NPC perspective scaling (`80%–140%`), and two-stage stabilization (**`HeadGimbal3D`** 3D world-space gimbal + **`ScreenStabilizer1Euro`** 2D adaptive EIS).
+  - Out-of-range, off-screen, or unresolvable speakers automatically fall back to the native bottom subtitle bar without dropping lines.
+- **Database Builder & Regression Coverage**:
+  - Extended `tools/build_index.py`, `tools/build_banks.py`, and `tests/check_index.py` with `--override-*` and `--tag` flags to compile upstream translation releases directly.
+  - Added `tests/test_npc_placement.cpp` (13 spatial/stabilizer/multi-speaker cases) and `zh-Hant` tactical alert tests in `tests/test_config.cpp` (offline CI suite expanded to **18** CTest cases; full local catalog suite **21** cases).
+
+### Fixed
+- **Same-Speaker Overhead Subtitle Mid-Sentence Blink**: Widened the active WavePool advancing grace window to `420 ms` and added verified `speaker_cache` probe backoff (`250 ms → 900 ms`) so brief main-thread bursts do not reset an active speaker's overhead slot.
 
 ---
 

@@ -86,7 +86,7 @@ class NativeMenuController {
             case 0: return 3; // 通用
             case 1: return 10; // 滚动歌词
             case 2: return 5; // 警务面板
-            case 3: return 4; // NPC与灵敏度
+            case 3: return 7; // NPC与灵敏度 (含 v0.11.0 头顶字幕设置)
             default: return 3;
         }
     }
@@ -103,7 +103,17 @@ class NativeMenuController {
         return buf;
     }
 
-    static const char* combo_name(int mode) {
+    static const char* combo_name(int mode, bool trad = false) {
+        if (trad) {
+            switch (mode) {
+                case 0: return "觸控板向左滑";
+                case 1: return "觸控板向右滑";
+                case 2: return "觸控板向上滑";
+                case 3: return "觸控板向下滑";
+                case 4: return "L1+R1+下";
+                default: return "關閉";
+            }
+        }
         switch (mode) {
             case 0: return "触摸板向左滑";
             case 1: return "触摸板向右滑";
@@ -147,10 +157,13 @@ class NativeMenuController {
         }
         if (t == 3) {
             switch (r) {
-                case 0: return {"路人最大行数", "关闭可屏蔽路人字幕；推荐 1 行，嘈杂街头更清爽", cfg.npc_max_lines == 0 ? "关闭" : (cfg.npc_max_lines == 2 ? "2 行" : "1 行 (推荐)")};
-                case 1: return {"路人拾取门槛", "越高越只收录近处清晰路人 (默认 0.045)", fmt_f("%.3f", cfg.npc_min_gain)};
-                case 2: return {"警务语音门槛", "越低越灵敏，越高越过滤远处警声 (默认 0.016)", fmt_f("%.3f", cfg.pol_min_gain)};
-                case 3: return {"语音保持迟滞", "防止短暂音量波动导致字幕闪烁 (默认 650 ms)", fmt_u("%u ms", cfg.hysteresis_ms)};
+                case 0: return {"路人字幕位置", "实验性功能：主角近处可见路人头顶显示(最多2人)，其余回落底栏", cfg.npc_placement == 1 ? "智能混合 (头顶·实验性)" : "原底栏 (默认)"};
+                case 1: return {"路人最大行数", "关闭可屏蔽路人字幕；选 2 行可在混合模式下同时显示 2 个头顶字幕", cfg.npc_max_lines == 0 ? "关闭" : (cfg.npc_max_lines == 2 ? "2 行" : "1 行 (推荐)")};
+                case 2: return {"头顶触发距离", "实验性：主角到路人进入头顶显示的距离上限 (5-15m，退出 D+1m)", fmt_u("%u 米", static_cast<uint32_t>(cfg.npc_head_distance_m))};
+                case 3: return {"头顶字号缩放", "混合模式下路人头顶中文的字号比例 (80%-140%)", fmt_u("%u%%", static_cast<uint32_t>(cfg.npc_head_scale_pct))};
+                case 4: return {"路人拾取门槛", "越高越只收录近处清晰路人 (默认 0.045)", fmt_f("%.3f", cfg.npc_min_gain)};
+                case 5: return {"警务语音门槛", "越低越灵敏，越高越过滤远处警声 (默认 0.016)", fmt_f("%.3f", cfg.pol_min_gain)};
+                case 6: return {"语音保持迟滞", "防止短暂音量波动导致字幕闪烁 (默认 650 ms)", fmt_u("%u ms", cfg.hysteresis_ms)};
                 default: break;
             }
         }
@@ -192,20 +205,23 @@ class NativeMenuController {
             }
         } else if (t == 3) {
             switch (r) {
-                case 0: cfg.npc_max_lines = (cfg.npc_max_lines + (dir > 0 ? 1 : 2)) % 3; return true;
-                case 1:
+                case 0: cfg.npc_placement = (cfg.npc_placement == 1) ? 0 : 1; return true;
+                case 1: cfg.npc_max_lines = (cfg.npc_max_lines + (dir > 0 ? 1 : 2)) % 3; return true;
+                case 2: cfg.npc_head_distance_m = std::clamp(cfg.npc_head_distance_m + dir, 5, 15); return true;
+                case 3: cfg.npc_head_scale_pct = std::clamp(cfg.npc_head_scale_pct + dir * 5, 80, 140); return true;
+                case 4:
                     cfg.npc_min_gain = std::round((cfg.npc_min_gain + dir * 0.005f) * 200.0f) / 200.0f;
                     cfg.npc_min_gain = std::clamp(cfg.npc_min_gain, 0.010f, 0.200f);
                     cfg.npc_keep_gain = std::round(cfg.npc_min_gain * 0.5f * 1000.0f) / 1000.0f;
                     cfg.clamp_all();
                     return true;
-                case 2:
+                case 5:
                     cfg.pol_min_gain = std::round((cfg.pol_min_gain + dir * 0.005f) * 200.0f) / 200.0f;
                     cfg.pol_min_gain = std::clamp(cfg.pol_min_gain, 0.005f, 0.150f);
                     cfg.pol_keep_gain = std::round(cfg.pol_min_gain * 0.45f * 1000.0f) / 1000.0f;
                     cfg.clamp_all();
                     return true;
-                case 3: {
+                case 6: {
                     int v = static_cast<int>(cfg.hysteresis_ms) + dir * 50;
                     cfg.hysteresis_ms = static_cast<uint32_t>(std::clamp(v, 100, 1500));
                     return true;
@@ -278,7 +294,7 @@ public:
         uint32_t suppress_mask = 0;
     };
 
-    static const char* combo_label(int mode) { return combo_name(mode); }
+    static const char* combo_label(int mode, bool trad = false) { return combo_name(mode, trad); }
     bool is_open() const { return open_; }
 
     void force_close(uint64_t now) {

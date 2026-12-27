@@ -18,10 +18,11 @@
 
 ## 简介
 
-**ViceHUD Native** 直接读取 PS5 内存中 GTA VI 音频引擎的实时播放事件与播放时钟，在游戏原生 4K Scaleform/GFx 舞台上渲染四库中文字幕（警务电台、路人 NPC、电台 DJ / 脱口秀 / 广告、798 首歌曲双语滚动歌词，共 `1,262,119` 条字幕）：
+**ViceHUD Native** 直接读取 PS5 内存中 GTA VI 音频引擎的实时播放事件与播放时钟，在游戏原生 4K Scaleform/GFx 舞台上渲染四库中文字幕（警务电台、路人 NPC、电台 DJ / 脱口秀 / 广告、798 首歌曲双语滚动歌词，共 `1,265,428` 条字幕，提供**简体中文**与**繁體中文**双版本字幕库）：
 
 - **100% PS5 本机纯离线**：无需电脑、无需采集卡、无需联网、普通显示器即可游玩，不影响 HDR / VRR 与原画质。
-- **整包仅 ~68 MB**：事件驱动查压缩索引，不依赖数 GB 的声纹指纹库，延迟极低且不串台。
+- **整包仅 ~69 MB**：事件驱动查压缩索引，不依赖数 GB 的声纹指纹库，延迟极低且不串台。
+- **简繁双库 + 自动适配**：同一份 `ViceHUD-Native.elf` 自动识别所安装的简体或繁体索引，动态切换警务标签、战术态势条与启动提示语。
 - **游戏内纯离线 4K 手柄菜单**：单指**向左滑 DualSense 触摸板**即呼即调（带左右实时预览、防按键穿透、0.5 秒防锁死看门狗），同时可选局域网网页设置面板（`:10271`）。
 
 > 💡 **如果你使用的是未越狱 PS5**：请查看姐妹项目 [**ViceHUD-TV**](https://github.com/vyouweiyou/ViceHUD-TV)（面向安卓智能显示器 HDMI 音频采集的声纹识别方案）。
@@ -36,26 +37,29 @@
 
 | 适用人群 | 推荐下载 | 大小 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **首次安装新用户** | `ViceHUD-Native-v0.10.2-PS5.zip` | ~68 MB | 完整包：含 `ViceHUD-Native.elf` + 四库压缩索引 + 使用说明 |
-| **v0.5.x – v0.10.1 老用户升级** | `ViceHUD-Native.elf` | ~1.7 MB | **增量直替**：数据库无变动，只换这一个 ELF 即可无损热升级 |
-| **仅需字幕索引文件** | `ViceHUD-DB-2026.12.7.zip` | ~66 MB | 独立字幕库包（`VHUD01LE` / `VHB1`，源自 Veyra `2026.12.7`） |
+| **首次安装（简体中文）** | `ViceHUD-Native-v0.11.0-PS5.zip` | ~69 MB | 简体完整包：含 `ViceHUD-Native.elf` + `v1.4.0` 简体四库索引 + 使用说明 |
+| **首次安裝（繁體中文）** | `ViceHUD-Native-v0.11.0-PS5-zh-Hant.zip` | ~69 MB | 繁體完整包：含 `ViceHUD-Native.elf` + `v1.4.0` 繁體四庫索引 + 使用說明 |
+| **老用户仅升级程序** | `ViceHUD-Native.elf` | ~1.8 MB | **增量直替**：兼容旧库与新版 `v1.4.0` 简/繁四库 |
+| **老用户仅升级字幕库（简/繁）** | `ViceHUD-DB-v1.4.0-zh-Hans.zip` / `ViceHUD-DB-v1.4.0-zh-Hant.zip` | ~67 MB | 独立 `v1.4.0` 四库索引包（含最新警务/NPC/电台译文更新；繁体库需配合 `v0.11.0+` ELF） |
+
+> ⚠️ **简繁字幕与游戏语言对应提示**：GTA VI 游戏内按系统/游戏语言按需加载字库。**使用繁体中文字幕库时，请同步将 PS5 / GTA VI 游戏语言设为「繁體中文」**；使用简体中文字幕库时保持「简体中文」，否则个别简繁差异生僻字可能无法在原生字体中显示。
 
 ### 2. 两步安装
 
-1. **上传字幕库到 PS5 内置盘（仅首次需要）**：
-   通过 FTP / PS5Upload / PS5-Xplorer 将压缩包内的两个索引文件放入精确路径：
+1. **上传字幕库到 PS5 内置盘（首次安装或升级 `v1.4.0` 字幕库时）**：
+   通过 FTP / PS5Upload / PS5-Xplorer 将压缩包内的两个索引文件放入精确路径（无论简体还是繁体，文件名均为 `vicehud.vhi`）：
    ```text
    /data/vicehud/vicehud.vhi
    /data/vicehud/vicehud_banks.vhb
    ```
 2. **加载插件（每次进游戏）**：
-   将 `ViceHUD-Native.elf` 放入 U 盘根目录或常用 Payload 目录，进入 GTA VI 画面后加载。屏幕底部出现 **`ViceHUD Native v0.10.2 已启动 · 触摸板向左滑打开设置`** 即表示运行正常。
+   将 `ViceHUD-Native.elf` 放入 U 盘根目录或常用 Payload 目录，进入 GTA VI 画面后加载。屏幕底部出现 **`ViceHUD Native v0.11.0 已启动 · 触摸板向左滑打开设置`**（繁体库自动显示繁体提示）即表示运行正常。
 
 ### 3. 游戏内调参与安全关闭
 
 - **纯离线手柄菜单（推荐）**：游玩时单指**向左滑 DualSense 触摸板**打开设置面板：
   - `L1 / R1` 切页 · `↑ / ↓` 选行 · `← / →` 调参（左右同步预览）· `三角` 还原默认 · `圆圈`（或再次左滑）保存退出。
-  - 可在「通用 → 菜单呼出方式」改设四向滑动、`L1+R1+下` 或关闭；在「滚动歌词」可切换 **`歌词排数模式`（三排/双排）** 与 **`剧情对白时歌词`（保持显示/自动避让）**；在「NPC 与灵敏度 → 路人最大行数」可切换 **`关闭 / 1 行 / 2 行`**。
+  - 可在「通用 → 菜单呼出方式」改设四向滑动、`L1+R1+下` 或关闭；在「滚动歌词」可切换 **`歌词排数模式`（三排/双排）** 与 **`剧情对白时歌词`（保持显示/自动避让）**；在「NPC 与灵敏度」可设置 **`路人最大行数`（关闭 / 1 行 / 2 行）** 及体验实验性的 **`路人显示位置`（原底栏 / 智能混合 (头顶·实验性)）**。
 - **局域网网页设置（可选）**：同局域网浏览器访问 `http://<PS5局域网IP>:10271/` 实时热重载调参，与手柄菜单共享 `/data/vicehud/config.ini`。
 - **中途安全卸载**：在网页点击「安全退出插件」，或在 PS5 新建空文件 `/data/vicehud/stop`，插件将在 1 秒内清理控件并安全退出。
 
@@ -75,7 +79,7 @@
 
 ### 字幕库与生态共存
 
-- **字幕数据库版本**：当前使用 `VHUD01LE` / `VHB1` 索引格式（对应上游 Veyra-LocalizationPlus **`2026.12.7`** 数据集）。程序与数据库独立版本管理，后续如上游字幕库更新可单独替换 `.vhi` / `.vhb`。
+- **字幕数据库版本**：当前升级至上游 **`GTAVI-LocalizationPlus-Translations v1.4.0`**（基于 Veyra `2026.12.7` 时间轴框架，共 `1,265,428` 条字幕），提供**简体中文 (`zh-Hans`)** 与**繁體中文 (`zh-Hant`)** 两个独立索引包；程序与数据库解耦管理（简体库完全兼容旧版 ELF，繁体库需搭配 `v0.11.0+` ELF）。
 - **LeonidaLoader 共存**：内置启动时序礼让门控与 `scePadReadState` / GFx 链式透传，在 `01.002.001` 下可和平共存。注：原版 LeonidaLoader 本身暂不支持 `01.003.001`，`003` 玩家若混用第三方修改器请留意冲突。
 - **中文 AI 配音包**：如与其他中文配音插件冲突请二选一；本插件定位为轻量离线并保留原版英文配音体验。
 
@@ -85,7 +89,7 @@
 
 - **左侧警务面板（双模式 + 战术状态机）**：覆盖警用无线电、中央调度、空中单位、军方、扩音、塔台与场所广播；默认战术模式支持滑入/下推/渐隐、分级着色态势条与目标丢失呼吸提示，也可一键切回极简烟熏贴条。
 - **右侧连续滚动双语歌词 + 切歌横幅**：5 槽位虚拟循环复用池 + `scrollRect` 视口裁切，`EaseOutCubic` 时间驱动滚动（兼容 30/40/60 FPS），支持三排/双排切换；完整支持**主驾、游戏内耳机与副驾驶（伴侣开车）**稳定听歌与电台对话，带发声门控与播放时钟防冻结保护。
-- **底部原生字幕栏增强 & NPC 仲裁**：现场警察喊话、路人 NPC 对话（支持关闭 / 单行 / 双行、近距门限与说话人锁焦）、敌方对讲、电台 DJ / 广告 / 脱口秀；直接调用原生字幕接口，遇主线剧情自动避让。
+- **底部原生字幕栏增强 & 实验性路人头顶字幕**：现场警察喊话、路人 NPC 对话（支持关闭 / 单行 / 双行、近距门限与说话人锁焦）、敌方对讲、电台 DJ / 广告 / 脱口秀；直接调用原生字幕接口，遇主线剧情自动避让。另内置**实验性路人头顶字幕**（默认关闭，可在设置中手动切换为 `智能混合 (头顶·实验性)`）：纯只读 60Hz 追踪线程 + 3D 世界空间云台 & 2D 自适应电子防抖，最多同时追踪 2 名视野内近距离路人，超出距离或走出视野自动回落至底部原栏。
 - **安全与自愈**：纯 RW 进程间共享邮箱（零 RWX 映射）、单实例 PID 锁（支持直接热升级）、读档后 HUD 重建自愈。
 
 ---
@@ -109,10 +113,11 @@
 
 ```text
 ViceHUD-Native/
-├── core/                 # 跨平台 C++20 核心（VHUD01LE 索引读取器、调度器、状态机）
+├── core/                 # 跨平台 C++20 核心（VHUD01LE 索引读取器、调度器、状态机、NPC 空间摆放与防抖引擎）
 ├── ps5/
-│   ├── main.cpp          # PS5 独立常驻进程（音频节点/混音图监听、电台时钟、歌词/警务引擎）
+│   ├── main.cpp          # PS5 独立常驻进程（音频节点/混音图监听、电台时钟、歌词/警务引擎、60Hz 头顶追踪线程）
 │   ├── game_profile.h    # 双版本运行时地址表（01.002.001 + 01.003.001）
+│   ├── npc_spatial.h     # 纯只读 Ped/骨骼/相机视口空间投影读取器
 │   ├── card_stub.c       # 驻留游戏内的通用 GFx 槽位渲染微内核
 │   ├── sub_stub.c        # 驻留游戏内的原生底部字幕桥接 Stub
 │   ├── pad_stub.c        # 驻留游戏内的 DualSense 按键/触摸板桥接 Stub（184 B）
@@ -124,20 +129,20 @@ ViceHUD-Native/
 │   └── build_ps5.ps1     # PS5 ELF 一键构建脚本
 ├── adapters/             # 桌面回放模拟器
 ├── tools/                # 索引构建脚本（build_index.py, build_banks.py, gen_track_metadata.py）
-├── tests/                # 桌面 CTest 回归测试（默认离线 17 项 / 含本地 Veyra 数据完整 20 项）
+├── tests/                # 桌面 CTest 回归测试（默认离线 18 项 / 含本地 Veyra 数据完整 21 项）
 ├── .github/workflows/    # GitHub Actions 自动化构建与回归测试
 └── third_party/          # zlib 1.3.1 解压源码、nlohmann/json（测试用）
 ```
 
 ### 1. 桌面核心构建与回归测试（Windows / Linux）
 
-- **默认离线回归测试（17 项，不依赖外部字幕库，与 GitHub Actions CI 一致）**：
+- **默认离线回归测试（18 项，不依赖外部字幕库，与 GitHub Actions CI 一致）**：
   ```powershell
   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVICEHUD_LOCAL_CATALOG=OFF
   cmake --build build --config Release
   ctest --test-dir build -C Release --output-on-failure
   ```
-- **完整回归测试（20 项，额外校验本地 `local/vicehud.vhi` 与相邻 Veyra `2026.12.7` 目录）**：
+- **完整回归测试（21 项，额外校验本地 `local/vicehud.vhi` 与相邻 Veyra `2026.12.7` 目录）**：
   ```powershell
   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVICEHUD_LOCAL_CATALOG=ON
   cmake --build build --config Release
@@ -169,7 +174,7 @@ python tools/gen_track_metadata.py path\to\music\tracks.sqlite
 
 ## 致谢与开源许可
 
-- 四库中文字幕与时间轴数据源自开源项目 [Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus)（`2026.12.7` 数据集，感谢原作者及社区翻译贡献）。
+- 四库中文字幕与时间轴数据源自开源项目 [Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 与 [GTAVI-LocalizationPlus-Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations)（`v1.4.0` 简繁双语数据集，感谢原作者及社区翻译贡献）。
 - PS5 Payload 工具链基于 [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk)。
 - 音频流/文本存储/Scaleform 机制研究参考了开源社区项目（Leonida Cue、Radio 305 等）；局域网 Web 面板、字号同比缩放、多区包体验证与路人关闭开关等思路受益于社区热心坛友的交流与实测反馈。
 - 内置压缩源码遵循 [zlib License](third_party/zlib/LICENSE)，测试用 JSON 库遵循 MIT License。

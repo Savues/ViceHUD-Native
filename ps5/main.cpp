@@ -1,9 +1,9 @@
-// ViceHUD Native v0.10.0 — Standalone Offline PS5 C++20 Full 4-Library Subtitle Payload for GTA VI (PPSA38500)
+// ViceHUD Native v0.11.0 — Standalone Offline PS5 C++20 Full 4-Library Subtitle Payload for GTA VI (PPSA38500)
 // Zero PC, Zero Network, Zero ps5debug required at runtime.
-// v0.10.0:
-//   - In-Game Native 4K GFx Gamepad Settings Menu (DualSense Touchpad 4-way swipe, default Left + L1+R1+Down; 500ms watchdog)
-//   - Menu UX: compact Tab pills, uniform row spacing, scrollbar + dimmed peek row, PS color keycaps, live left/right preview
-//   - Passenger-Seat Radio Fix: RadioMgr+0x980 active lane resolver + 1.5s mixer hysteresis (zero flicker across audio dips)
+// v0.11.0:
+//   - Simplified & Traditional Chinese (zh-Hans / zh-Hant) v1.4.0 4-library database support with auto UI/tag adaptation
+//   - Experimental NPC Overhead Subtitles (opt-in hybrid mode, up to 2 speakers on GFx slots 10 & 11, 0 B added to card_stub.c)
+//   - 60Hz dedicated tracking thread with 3D World-Space Gimbal + 2D 1-Euro EIS stabilization
 
 #include <sys/types.h>
 #include <sys/sysctl.h>
@@ -35,7 +35,9 @@
 #include <vector>
 
 #include "index.hpp"
+#include "npc_placement.hpp"
 #include "game_profile.h"
+#include "npc_spatial.h"
 #include "track_metadata.h"
 #include "vice_config.h"
 #include "web_settings.h"
@@ -178,11 +180,20 @@ void on_signal(int) { g_stop = 1; }
 ViceConfig g_shared_cfg;
 pthread_mutex_t g_cfg_mtx = PTHREAD_MUTEX_INITIALIZER;
 std::atomic<uint32_t> g_cfg_gen{1};
+pthread_mutex_t g_kmem_mtx = PTHREAD_MUTEX_INITIALIZER;
+std::atomic<int> g_head_urgent{0};
+bool g_is_trad = false;
 
 uint64_t mono_ms() {
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<uint64_t>(ts.tv_sec) * 1000ULL + static_cast<uint64_t>(ts.tv_nsec) / 1000000ULL;
+}
+
+uint64_t mono_us() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000ULL + static_cast<uint64_t>(ts.tv_nsec) / 1000ULL;
 }
 
 FILE* g_log = nullptr;
@@ -211,19 +222,25 @@ void logf(const char* fmt, ...) {
     if (w > 0) g_log_bytes += static_cast<size_t>(w);
 }
 
-// ---- Page-Safe Kernel Process Memory R/W (4 KiB split for ps5-payload-sdk v0.50) ----
+// ---- Page-Safe & Thread-Safe Kernel Process Memory R/W (4 KiB split for ps5-payload-sdk v0.50) ----
 class GameMem {
 public:
     pid_t pid = -1;
+    bool urgent = false;
 
     bool read(uint64_t va, void* dst, size_t n) const {
         if (pid <= 0 || va < 0x4000) return false;
         auto* out = static_cast<uint8_t*>(dst);
         for (size_t off = 0; off < n;) {
+            if (!urgent && g_head_urgent.load(std::memory_order_relaxed) > 0) {
+                usleep(400);
+            }
             uint64_t a = va + off;
             size_t k = std::min<size_t>(n - off, 4096u - static_cast<size_t>(a & 4095u));
-            if (kernel_proc_copyout(pid, static_cast<intptr_t>(a), out + off, k) != 0)
-                return false;
+            pthread_mutex_lock(&g_kmem_mtx);
+            int rc = kernel_proc_copyout(pid, static_cast<intptr_t>(a), out + off, k);
+            pthread_mutex_unlock(&g_kmem_mtx);
+            if (rc != 0) return false;
             off += k;
         }
         return true;
@@ -233,10 +250,15 @@ public:
         if (pid <= 0 || va < 0x4000) return false;
         const auto* in = static_cast<const uint8_t*>(src);
         for (size_t off = 0; off < n;) {
+            if (!urgent && g_head_urgent.load(std::memory_order_relaxed) > 0) {
+                usleep(400);
+            }
             uint64_t a = va + off;
             size_t k = std::min<size_t>(n - off, 4096u - static_cast<size_t>(a & 4095u));
-            if (kernel_proc_copyin(pid, in + off, static_cast<intptr_t>(a), k) != 0)
-                return false;
+            pthread_mutex_lock(&g_kmem_mtx);
+            int rc = kernel_proc_copyin(pid, in + off, static_cast<intptr_t>(a), k);
+            pthread_mutex_unlock(&g_kmem_mtx);
+            if (rc != 0) return false;
             off += k;
         }
         return true;
@@ -1352,6 +1374,7 @@ class PoliceCardBridge {
     };
 
     static constexpr int kTacticalSlot = 9; // Tactical status pill (bg_rect=6, bar_rect=7)
+    static constexpr int kNpcHeadSlots[2] = {10, 11}; // v0.11.0-m2 Dual-NPC Overhead Subtitles (0 B added to card_stub.c)
     static constexpr uint32_t kPoliceSlideMs = 260u;
     static constexpr uint32_t kPoliceFadeMs  = 400u;
 
@@ -1402,6 +1425,24 @@ class PoliceCardBridge {
     // In-game native GFx settings menu state (reuses existing 12 text + 8 rect slots, 0 B added to card_stub.c)
     bool menu_mode_ = false;
     std::array<std::string, VH_MAX_TEXTS> menu_last_html_{};
+
+    // v0.11.0-m2 Dual-NPC Overhead Subtitle state (reuses unused gameplay root text slots 10 & 11)
+    struct NpcHeadSlotState {
+        bool visible = false;
+        std::string last_html;
+        float w = 0.0f;
+        vicehud::npc::CueKey cue_key{};
+        int locked_sz = 0;
+        void reset() {
+            visible = false;
+            last_html.clear();
+            w = 0.0f;
+            cue_key = {};
+            locked_sz = 0;
+        }
+    };
+    mutable pthread_mutex_t mb_mtx_ = PTHREAD_MUTEX_INITIALIZER;
+    NpcHeadSlotState npc_heads_[2]{};
 
     uint64_t find_hud() const {
         uint64_t lst = 0;
@@ -1745,6 +1786,8 @@ public:
         banner_visible_ = false;
         banner_interlude_mode_ = false;
         banner_hide_at_ms_ = 0;
+        npc_heads_[0].reset();
+        npc_heads_[1].reset();
 
         // Zero state header (magic = 0 forces fresh GFx widget init on first tick)
         uint8_t state_zeros[256]{};
@@ -1773,7 +1816,7 @@ public:
         cur_master_vis_ = false;
         dirty_ = false;
         installed = true;
-        logf("PoliceCard v0.10.2 [%s]: Installed GFx Microkernel (%zu B) @ 0x%llx mode=%s RW MBOX=0x%llx HUD=0x%llx",
+        logf("PoliceCard v0.11.0 [%s]: Installed GFx Microkernel (%zu B) @ 0x%llx mode=%s RW MBOX=0x%llx HUD=0x%llx",
              g_gp->version_name,
              g_gp->card_stub_size,
              static_cast<unsigned long long>(kCardCaveAddr),
@@ -2297,7 +2340,9 @@ public:
             }
         }
 
-        bool any_panel = !entries_.empty() || banner_visible_ || tactical_visible_ || (tactical_fade_until_ms_ != 0);
+        pthread_mutex_lock(&mb_mtx_);
+        bool any_panel = !entries_.empty() || banner_visible_ || tactical_visible_ || (tactical_fade_until_ms_ != 0) ||
+                         npc_heads_[0].visible || npc_heads_[1].visible;
         if (!any_panel) {
             for (int i = 0; i < 3; ++i) {
                 if (police_fade_until_[i] != 0) { any_panel = true; break; }
@@ -2309,7 +2354,10 @@ public:
             }
         }
         bool want_master = (cfg_.enabled && !hide_now && any_panel);
-        if (!dirty_ && want_master == cur_master_vis_) return;
+        if (!dirty_ && want_master == cur_master_vis_) {
+            pthread_mutex_unlock(&mb_mtx_);
+            return;
+        }
 
         shadow_mb_.master_visible = want_master ? 1u : 0u;
         if (!want_master) {
@@ -2319,6 +2367,7 @@ public:
             mem_.put(kCardMboxAddr + offsetof(VhMailbox, revision), rev_);
             cur_master_vis_ = false;
             dirty_ = false;
+            pthread_mutex_unlock(&mb_mtx_);
             return;
         }
 
@@ -2331,13 +2380,228 @@ public:
         mem_.put(kCardMboxAddr + offsetof(VhMailbox, revision), rev_);
         cur_master_vis_ = true;
         dirty_ = false;
+        pthread_mutex_unlock(&mb_mtx_);
     }
 
     bool is_menu_mode() const { return menu_mode_; }
 
+    struct FastHeadMove {
+        bool valid = false;
+        float x = 0.0f;
+        float y = 0.0f;
+        float box_w = 0.0f;
+        float alpha = 1.0f;
+    };
+
+    void clear_npc_heads() {
+        pthread_mutex_lock(&mb_mtx_);
+        if (!installed || menu_mode_) {
+            pthread_mutex_unlock(&mb_mtx_);
+            return;
+        }
+        for (int hs = 0; hs < 2; ++hs) {
+            auto& st = npc_heads_[hs];
+            auto& s = shadow_mb_.texts[kNpcHeadSlots[hs]];
+            if (st.visible || (s.flags & VH_TF_VISIBLE)) {
+                s.flags = 0;
+                st.reset();
+                dirty_ = true;
+            }
+        }
+        pthread_mutex_unlock(&mb_mtx_);
+    }
+
+    void update_npc_head(int hs, const vicehud::npc::Decision* dec) {
+        if (hs < 0 || hs >= 2) return;
+        pthread_mutex_lock(&mb_mtx_);
+        if (!installed || menu_mode_) {
+            pthread_mutex_unlock(&mb_mtx_);
+            return;
+        }
+        auto& st = npc_heads_[hs];
+        auto& s = shadow_mb_.texts[kNpcHeadSlots[hs]];
+        if (!dec || dec->route != vicehud::npc::Route::Head || dec->wrapped_text.empty()) {
+            if (st.visible || (s.flags & VH_TF_VISIBLE)) {
+                s.flags = 0;
+                st.reset();
+                dirty_ = true;
+            }
+            pthread_mutex_unlock(&mb_mtx_);
+            return;
+        }
+
+        const bool same_cue = st.visible && (dec->key == st.cue_key);
+        int sz = std::clamp(static_cast<int>(std::lround(dec->font_px)), 24, 96);
+        // Lock font size per cue so walking never triggers mid-sentence Scaleform HTML re-layouts!
+        if (same_cue && st.locked_sz > 0 && std::abs(sz - st.locked_sz) < 6) {
+            sz = st.locked_sz;
+        } else {
+            st.locked_sz = sz;
+        }
+
+        std::string body;
+        body.reserve(dec->wrapped_text.size() + 16);
+        size_t start = 0;
+        while (start <= dec->wrapped_text.size()) {
+            size_t nl = dec->wrapped_text.find('\n', start);
+            std::string seg = (nl == std::string::npos)
+                ? dec->wrapped_text.substr(start)
+                : dec->wrapped_text.substr(start, nl - start);
+            if (start > 0) body += "<br/>";
+            body += html_escape(seg);
+            if (nl == std::string::npos) break;
+            start = nl + 1;
+        }
+        std::string html = "<p align=\"center\"><font face=\"$font0\" size=\"" + std::to_string(sz) +
+                           "\" color=\"#FFFFFF\">" + body + "</font></p>";
+        const float want_w = std::clamp(std::ceil(dec->box_w + 64.0f), 160.0f, 1200.0f);
+        const bool html_changed = (html != st.last_html) || (want_w > st.w + 8.0f);
+
+        // If same cue is already visible and HTML unchanged, let the 60Hz HeadTracker own (x,y,alpha)
+        // so slower main-thread audio ticks never snap the position backwards!
+        if (same_cue && !html_changed) {
+            pthread_mutex_unlock(&mb_mtx_);
+            return;
+        }
+
+        st.cue_key = dec->key;
+        if (html_changed) {
+            st.w = want_w;
+        }
+        const float active_w = (st.w >= 160.0f) ? st.w : want_w;
+        const float tx = std::round(dec->x + dec->box_w * 0.5f - active_w * 0.5f);
+        const float ty = std::round(dec->y);
+        const float ta = std::clamp(dec->alpha, 0.0f, 1.0f);
+
+        s.bg_rect_idx = -1;
+        s.bar_rect_idx = -1;
+        s.shadow_dx = 3.0f;
+        s.shadow_dy = 3.0f;
+        s.shadow_alpha_mul = 0.90f;
+        s.flags = VH_TF_VISIBLE | VH_TF_SHADOW;
+        s.w = active_w;
+
+        if (html_changed) {
+            copy_cstr(s.html, sizeof(s.html), html);
+            s.html_seq++;
+            st.last_html = html;
+            dirty_ = true;
+        }
+        s.x = tx;
+        s.y = ty;
+        s.alpha = ta;
+        s.anim_dur_ms = 0u;
+        s.anim_seq++;
+        st.visible = true;
+        dirty_ = true;
+        pthread_mutex_unlock(&mb_mtx_);
+    }
+
+    // Ultra-fast 60Hz batched partial mailbox patch for slots 10 & 11 (44 B per moved slot + 1 single rev bump!)
+    bool fast_commit_npc_heads(const GameMem& fast_mem, const FastHeadMove moves[2]) {
+        pthread_mutex_lock(&mb_mtx_);
+        if (!installed || menu_mode_ || !cur_master_vis_) {
+            pthread_mutex_unlock(&mb_mtx_);
+            return false;
+        }
+        bool any_written = false;
+        bool ok = true;
+        constexpr size_t kPatchBytes = offsetof(VhTextSlot, alpha) + sizeof(float); // 44 B (flags..alpha)
+        for (int hs = 0; hs < 2; ++hs) {
+            if (!moves[hs].valid) continue;
+            auto& st = npc_heads_[hs];
+            if (!st.visible || st.w < 100.0f) continue;
+            auto& s = shadow_mb_.texts[kNpcHeadSlots[hs]];
+            const float tx = std::round(moves[hs].x + moves[hs].box_w * 0.5f - st.w * 0.5f);
+            const float ty = std::round(moves[hs].y);
+            const float ta = std::clamp(moves[hs].alpha, 0.0f, 1.0f);
+            if (std::fabs(s.x - tx) <= 0.5f && std::fabs(s.y - ty) <= 0.5f && std::fabs(s.alpha - ta) <= 0.01f) {
+                continue;
+            }
+            s.x = tx;
+            s.y = ty;
+            s.alpha = ta;
+            s.anim_dur_ms = 0u;
+            s.anim_seq++;
+            const uint64_t slot_addr = kCardMboxAddr + offsetof(VhMailbox, texts) +
+                                       static_cast<uint64_t>(kNpcHeadSlots[hs]) * sizeof(VhTextSlot);
+            if (!fast_mem.write(slot_addr, &s, kPatchBytes)) {
+                ok = false;
+                break;
+            }
+            any_written = true;
+        }
+        if (ok && any_written) {
+            ++rev_;
+            ok = fast_mem.put(kCardMboxAddr + offsetof(VhMailbox, revision), rev_);
+        }
+        pthread_mutex_unlock(&mb_mtx_);
+        return ok;
+    }
+
+    void fast_hide_npc_head(int hs, const GameMem& fast_mem) {
+        if (hs < 0 || hs >= 2) return;
+        pthread_mutex_lock(&mb_mtx_);
+        auto& st = npc_heads_[hs];
+        if (!installed || menu_mode_ || !st.visible) {
+            pthread_mutex_unlock(&mb_mtx_);
+            return;
+        }
+        auto& s = shadow_mb_.texts[kNpcHeadSlots[hs]];
+        s.flags = 0;
+        st.reset();
+        const uint64_t slot_addr = kCardMboxAddr + offsetof(VhMailbox, texts) +
+                                   static_cast<uint64_t>(kNpcHeadSlots[hs]) * sizeof(VhTextSlot);
+        uint32_t z = 0;
+        fast_mem.put(slot_addr + offsetof(VhTextSlot, flags), z);
+        ++rev_;
+        fast_mem.put(kCardMboxAddr + offsetof(VhMailbox, revision), rev_);
+        pthread_mutex_unlock(&mb_mtx_);
+    }
+
+    std::vector<vicehud::npc::Rect> collect_obstacles() const {
+        std::vector<vicehud::npc::Rect> obs;
+        if (!installed || menu_mode_) return obs;
+        obs.reserve(6);
+        const float pol_w = police_strip_w();
+        for (int i = 0; i < 3; ++i) {
+            if (static_cast<size_t>(i) < entries_.size() || police_fade_until_[i] != 0) {
+                const auto& s = shadow_mb_.texts[i];
+                if (s.flags & VH_TF_VISIBLE) {
+                    obs.push_back({s.x - 14.0f, s.y - 6.0f, pol_w + 32.0f, police_h_[i] + 18.0f});
+                }
+            }
+        }
+        if (tactical_visible_ || tactical_fade_until_ms_ != 0) {
+            const auto& ts = shadow_mb_.texts[kTacticalSlot];
+            if (ts.flags & VH_TF_VISIBLE) {
+                obs.push_back({ts.x - 14.0f, ts.y - 6.0f, 520.0f, 58.0f});
+            }
+        }
+        if (banner_visible_) {
+            const auto& bs = shadow_mb_.texts[VH_BANNER_SLOT];
+            if (bs.flags & VH_TF_VISIBLE) {
+                obs.push_back({bs.x, bs.y, kLyrW, 96.0f});
+            }
+        }
+        for (int p = 0; p < 5; ++p) {
+            if (pool_[p].role >= 0) {
+                obs.push_back({shadow_mb_.clip_x, shadow_mb_.clip_y, shadow_mb_.clip_w, shadow_mb_.clip_h});
+                break;
+            }
+        }
+        return obs;
+    }
+
     void enter_menu_mode() {
-        if (!installed || menu_mode_) return;
+        pthread_mutex_lock(&mb_mtx_);
+        if (!installed || menu_mode_) {
+            pthread_mutex_unlock(&mb_mtx_);
+            return;
+        }
         menu_mode_ = true;
+        npc_heads_[0].reset();
+        npc_heads_[1].reset();
         for (auto& s : menu_last_html_) s.clear();
         // Detach rects 1,2,4,5,6,7 from text slots 1,2,9 so menu can drive them directly as standalone rects
         // (Keep slot 0 owning rect 0 + rect 3 for the live Left Police Card preview!)
@@ -2350,6 +2614,7 @@ public:
         // Clear unused lyric slots 6..7
         shadow_mb_.texts[6].flags = 0;
         shadow_mb_.texts[7].flags = 0;
+        pthread_mutex_unlock(&mb_mtx_);
     }
 
     void render_menu_frame(const vicehud_menu::MenuRenderState& ms) {
@@ -2413,8 +2678,9 @@ public:
         }
 
         // 2. Header + 4 Tab Pills (text slot 10 — compact HTML ~345 B << 448 B cap, zero clipping!)
-        std::string hdr = "<p align=\"left\"><font face=\"$font1\" size=\"34\" color=\"#38BDF8\"><b>ViceHUD Native v0.10.2</b></font>"
-                          "<font face=\"$font0\" size=\"24\" color=\"#94A3B8\">  ·  离线设置 (" +
+        std::string hdr = "<p align=\"left\"><font face=\"$font1\" size=\"34\" color=\"#38BDF8\"><b>ViceHUD Native v0.11.0</b></font>"
+                          "<font face=\"$font0\" size=\"24\" color=\"#94A3B8\">  ·  " +
+                          std::string(g_is_trad ? "離線設定 (" : "离线设置 (") +
                           std::to_string(ms.row + 1) + "/" + std::to_string(ms.total_rows) + ")";
         if (ms.items_above > 0) hdr += " ↑" + std::to_string(ms.items_above);
         if (ms.items_below > 0) hdr += " ↓" + std::to_string(ms.items_below);
@@ -2585,6 +2851,8 @@ public:
         tactical_html_.clear();
         tactical_visible_ = false;
         tactical_fade_until_ms_ = 0;
+        npc_heads_[0].reset();
+        npc_heads_[1].reset();
         for (int p = 0; p < 5; ++p) {
             pool_[p].role = -1;
             pool_[p].last_html.clear();
@@ -2864,8 +3132,9 @@ struct PoliceRoleStyle {
 
 bool has_high_alert_keyword(const std::string& text) {
     static const char* kAlertWords[] = {
-        "路障", "钉刺", "撞击", "开枪", "开火", "警员倒下", "警员倒地", "警员受伤",
-        "重武器", "霰弹枪", "步枪", "爆炸", "SWAT", "特警", "人质"
+        "路障", "钉刺", "釘刺", "撞击", "撞擊", "开枪", "開槍", "开火", "開火",
+        "警员倒下", "警員倒下", "警员倒地", "警員倒地", "警员受伤", "警員受傷",
+        "重武器", "霰弹枪", "霰彈槍", "步枪", "步槍", "爆炸", "SWAT", "特警", "人质", "人質"
     };
     for (const char* w : kAlertWords) {
         if (text.find(w) != std::string::npos) return true;
@@ -2876,10 +3145,11 @@ bool has_high_alert_keyword(const std::string& text) {
 PoliceRoleStyle classify_police_role(const Cue& cue, bool via_scanner_fe) {
     PoliceRoleStyle st{};
     const std::string& sp = cue.role;
+    const bool tr = g_is_trad;
     bool alert = has_high_alert_keyword(cue.text);
     if (sp == "military" || sp.find("Military") != std::string::npos) {
         st.is_radio_role = true;
-        st.tag = "军方";
+        st.tag = tr ? "軍方" : "军方";
         st.bar_rgb = 0xDC2626u;
         st.tag_hex = "#F87171";
         st.urgency = 3;
@@ -2889,7 +3159,7 @@ PoliceRoleStyle classify_police_role(const Cue& cue, bool via_scanner_fe) {
         ((sp.find("heli") != std::string::npos || sp.find("Heli") != std::string::npos || sp.find("Air") != std::string::npos) &&
          sp.find("Central") == std::string::npos && sp.find("dispatch") == std::string::npos && sp.find("Dispatch") == std::string::npos)) {
         st.is_radio_role = true;
-        st.tag = "空中单位";
+        st.tag = tr ? "空中單位" : "空中单位";
         st.bar_rgb = alert ? 0xDC2626u : 0xEAB308u;
         st.tag_hex = alert ? "#FCA5A5" : "#FCD34D";
         st.urgency = alert ? 3 : 2;
@@ -2897,9 +3167,9 @@ PoliceRoleStyle classify_police_role(const Cue& cue, bool via_scanner_fe) {
     }
     if (sp.find("Dispatch") != std::string::npos || sp.find("dispatch") != std::string::npos ||
         sp.find("Central") != std::string::npos || sp.find("central") != std::string::npos ||
-        sp.find("调度") != std::string::npos) {
+        sp.find("调度") != std::string::npos || sp.find("調度") != std::string::npos) {
         st.is_radio_role = true;
-        st.tag = "调度";
+        st.tag = tr ? "調度" : "调度";
         st.bar_rgb = alert ? 0xDC2626u : 0x60A5FAu;
         st.tag_hex = alert ? "#FCA5A5" : "#8ED6FF";
         st.urgency = alert ? 3 : 1;
@@ -2907,29 +3177,29 @@ PoliceRoleStyle classify_police_role(const Cue& cue, bool via_scanner_fe) {
     }
     if (sp.find("Intercom") != std::string::npos || sp.find("intercom") != std::string::npos ||
         sp.find("Megaphone") != std::string::npos || sp.find("megaphone") != std::string::npos ||
-        sp.find("扩音") != std::string::npos) {
+        sp.find("扩音") != std::string::npos || sp.find("擴音") != std::string::npos) {
         st.is_radio_role = true;
-        st.tag = "扩音";
+        st.tag = tr ? "擴音" : "扩音";
         st.bar_rgb = alert ? 0xDC2626u : 0x8B5CF6u;
         st.tag_hex = alert ? "#FCA5A5" : "#C4B5FD";
         st.urgency = alert ? 3 : 1;
         return st;
     }
-    if (sp == "角色对讲") {
+    if (sp == "角色对讲" || sp == "角色對講") {
         // Enemy / gang walkie-talkie chatter: route to bottom bar (yields to story subtitles)
         st.is_radio_role = false;
-        st.tag = "对讲";
+        st.tag = tr ? "對講" : "对讲";
         return st;
     }
-    if (sp == "警务无线电") {
+    if (sp == "警务无线电" || sp == "警務無線電") {
         st.is_radio_role = true;
-        st.tag = "调度";
+        st.tag = tr ? "調度" : "调度";
         st.bar_rgb = alert ? 0xDC2626u : 0x60A5FAu;
         st.tag_hex = alert ? "#FCA5A5" : "#8ED6FF";
         st.urgency = alert ? 3 : 1;
         return st;
     }
-    if (sp == "机场塔台") {
+    if (sp == "机场塔台" || sp == "機場塔台") {
         st.is_radio_role = true;
         st.tag = "塔台";
         st.bar_rgb = alert ? 0xDC2626u : 0xEAB308u;
@@ -2937,20 +3207,25 @@ PoliceRoleStyle classify_police_role(const Cue& cue, bool via_scanner_fe) {
         st.urgency = alert ? 3 : 2;
         return st;
     }
-    if (sp == "场所广播" || sp == "监狱广播") {
+    if (sp == "场所广播" || sp == "場所廣播" || sp == "监狱广播" || sp == "監獄廣播") {
         st.is_radio_role = true;
-        st.tag = "广播";
+        st.tag = tr ? "廣播" : "广播";
         st.bar_rgb = alert ? 0xDC2626u : 0x8B5CF6u;
         st.tag_hex = alert ? "#FCA5A5" : "#C4B5FD";
         st.urgency = alert ? 3 : 1;
         return st;
     }
-    if (sp == "安保对讲") {
+    if (sp == "安保对讲" || sp == "安保對講") {
         st.is_radio_role = true;
         st.tag = "安保";
         st.bar_rgb = alert ? 0xDC2626u : 0x64748Bu;
         st.tag_hex = alert ? "#FCA5A5" : "#93C5FD";
         st.urgency = alert ? 3 : 1;
+        return st;
+    }
+    if (sp == "警员对白" || sp == "警員對白") {
+        st.is_radio_role = false;
+        st.tag = tr ? "警員" : "警员";
         return st;
     }
     if (!sp.empty()) {
@@ -2963,14 +3238,14 @@ PoliceRoleStyle classify_police_role(const Cue& cue, bool via_scanner_fe) {
     }
     if (via_scanner_fe) {
         st.is_radio_role = true;
-        st.tag = "警员";
+        st.tag = tr ? "警員" : "警员";
         st.bar_rgb = alert ? 0xDC2626u : 0x64748Bu;
         st.tag_hex = alert ? "#FCA5A5" : "#93C5FD";
         st.urgency = alert ? 3 : 1;
         return st;
     }
     st.is_radio_role = false;
-    st.tag = "警员";
+    st.tag = tr ? "警員" : "警员";
     return st;
 }
 
@@ -2986,7 +3261,7 @@ std::string format_bottom_cue(int prio, const Cue& cue) {
         std::string role = cue.role.empty() ? "路人" : cue.role;
         return std::string("~HC_0x") + kColorNpc + "~" + role + ":~s~ " + cue.text;
     }
-    std::string role = cue.role.empty() ? "电台" : cue.role;
+    std::string role = cue.role.empty() ? (g_is_trad ? "電台" : "电台") : cue.role;
     return std::string("~HC_0x") + kColorRadio + "~" + role + ":~s~ " + cue.text;
 }
 
@@ -3005,6 +3280,7 @@ struct SlotTrack {
     uint16_t bank = 0xffff;
     uint16_t ord = 0xffff;
     uint32_t samp = 0;
+    uint64_t instance_id = 0;
     uint64_t last_adv_ms = 0;
     bool admitted = false;
     bool via_fe = false;
@@ -3015,6 +3291,10 @@ struct RawVoiceHit {
     int prio = 9;
     uint16_t slot = 0;
     uint16_t ctrl = 0xffff;
+    uint16_t bank = 0xffff;
+    uint16_t ord = 0xffff;
+    uint64_t instance_id = 0;
+    uint32_t cue_idx = 0;
     uint16_t out_bufs[4]{0xffff, 0xffff, 0xffff, 0xffff};
     std::string asset;
     uint32_t pos_ms = 0;
@@ -3032,6 +3312,242 @@ struct Candidate {
     uint32_t pos_ms = 0;
     uint32_t rem_ms = 0;
     std::string formatted;
+};
+
+// ---- Dedicated 60Hz Dual-NPC Overhead Tracking Thread (decoupled from slow WavePool/Mixer/CPed scans) ----
+class HeadTrackerThread {
+public:
+    struct Target {
+        bool active = false;
+        uint64_t seq = 0;
+        vicehud_ps5::PedHeadFastHandle fh{};
+        float box_w = 0.0f;
+        float box_h = 0.0f;
+        float font_px = 44.0f;
+        float max_dist_m = 10.0f;
+    };
+
+    void start(pid_t pid, PoliceCardBridge* card) {
+        if (started_) return;
+        pid_ = pid;
+        card_ = card;
+        stop_flag_.store(false, std::memory_order_release);
+        if (pthread_create(&th_, nullptr, &HeadTrackerThread::entry, this) == 0) {
+            started_ = true;
+        }
+    }
+
+    void stop() {
+        clear_targets();
+        if (!started_) return;
+        stop_flag_.store(true, std::memory_order_release);
+        pthread_join(th_, nullptr);
+        started_ = false;
+    }
+
+    void set_targets(const vicehud_ps5::PedHeadFastHandle fhs[2], const vicehud::npc::Decision* const decs[2],
+                     float max_dist_m, const std::vector<vicehud::npc::Rect>& obs) {
+        pthread_mutex_lock(&mtx_);
+        for (int hs = 0; hs < 2; ++hs) {
+            auto& t = targets_[hs];
+            if (decs[hs] && fhs[hs].valid) {
+                // Preserve 3D gimbal lock across consecutive sentences from the SAME NPC!
+                if (!t.active || t.fh.ped_addr != fhs[hs].ped_addr ||
+                    t.fh.pool_idx != fhs[hs].pool_idx || t.fh.pool_gen != fhs[hs].pool_gen) {
+                    ++t.seq;
+                }
+                t.active = true;
+                t.fh = fhs[hs];
+                t.box_w = decs[hs]->box_w;
+                t.box_h = decs[hs]->box_h;
+                t.font_px = decs[hs]->font_px;
+                t.max_dist_m = max_dist_m;
+            } else {
+                t.active = false;
+            }
+        }
+        obstacles_ = obs;
+        pthread_mutex_unlock(&mtx_);
+    }
+
+    void clear_targets() {
+        pthread_mutex_lock(&mtx_);
+        targets_[0].active = false;
+        targets_[1].active = false;
+        pthread_mutex_unlock(&mtx_);
+    }
+
+    void take_stats(uint64_t& frames, uint64_t& avg_us, uint64_t& max_us) {
+        frames = frames_ok_.exchange(0, std::memory_order_relaxed);
+        uint64_t tot = total_work_us_.exchange(0, std::memory_order_relaxed);
+        max_us = max_work_us_.exchange(0, std::memory_order_relaxed);
+        avg_us = frames ? (tot / frames) : 0;
+    }
+
+private:
+    pid_t pid_ = -1;
+    PoliceCardBridge* card_ = nullptr;
+    pthread_t th_{};
+    bool started_ = false;
+    std::atomic<bool> stop_flag_{false};
+    pthread_mutex_t mtx_ = PTHREAD_MUTEX_INITIALIZER;
+    Target targets_[2]{};
+    std::vector<vicehud::npc::Rect> obstacles_;
+    std::atomic<uint64_t> frames_ok_{0};
+    std::atomic<uint64_t> total_work_us_{0};
+    std::atomic<uint64_t> max_work_us_{0};
+
+    static void* entry(void* arg) {
+        static_cast<HeadTrackerThread*>(arg)->run();
+        return nullptr;
+    }
+
+    void clear_slot_target(int hs) {
+        pthread_mutex_lock(&mtx_);
+        targets_[hs].active = false;
+        pthread_mutex_unlock(&mtx_);
+    }
+
+    void run() {
+        GameMem fast_mem;
+        fast_mem.pid = pid_;
+        fast_mem.urgent = true;
+        vicehud_ps5::NpcSpatialReader<GameMem> fast_spatial;
+        const auto vp_4k = vicehud::npc::StageViewport::preset_2160p();
+
+        uint64_t last_seq[2] = {0, 0};
+        vicehud::npc::HeadGimbal3D gimbal3d[2]{};
+        vicehud::npc::ScreenStabilizer1Euro eis2d[2]{};
+        bool has_frame[2] = {false, false};
+        uint64_t last_frame_us[2] = {0, 0};
+
+        while (!stop_flag_.load(std::memory_order_acquire) && !g_stop) {
+            Target snap[2]{};
+            std::vector<vicehud::npc::Rect> obs;
+            pthread_mutex_lock(&mtx_);
+            snap[0] = targets_[0];
+            snap[1] = targets_[1];
+            obs = obstacles_;
+            pthread_mutex_unlock(&mtx_);
+
+            const bool any_active = card_ && card_->installed &&
+                                    ((snap[0].active && snap[0].fh.valid) || (snap[1].active && snap[1].fh.valid));
+            if (!any_active) {
+                for (int hs = 0; hs < 2; ++hs) {
+                    gimbal3d[hs].reset();
+                    eis2d[hs].reset();
+                    has_frame[hs] = false;
+                }
+                usleep(16000);
+                continue;
+            }
+
+            for (int hs = 0; hs < 2; ++hs) {
+                if (!snap[hs].active || !snap[hs].fh.valid) {
+                    gimbal3d[hs].reset();
+                    eis2d[hs].reset();
+                    has_frame[hs] = false;
+                } else if (snap[hs].seq != last_seq[hs]) {
+                    last_seq[hs] = snap[hs].seq;
+                    gimbal3d[hs].reset();
+                    eis2d[hs].reset();
+                    has_frame[hs] = false;
+                }
+            }
+
+            const uint64_t t0 = mono_us();
+            g_head_urgent.fetch_add(1, std::memory_order_relaxed);
+
+            // Share ONE grcViewport read across both active overhead speakers!
+            bool vp_ok = fast_spatial.update_viewport(fast_mem, *g_gp);
+            bool proj_ready[2] = {false, false};
+            float disp_x[2] = {0.0f, 0.0f};
+            float disp_y[2] = {0.0f, 0.0f};
+            float cam_dist[2] = {0.0f, 0.0f};
+
+            if (vp_ok) {
+                for (int hs = 0; hs < 2; ++hs) {
+                    if (!snap[hs].active || !snap[hs].fh.valid) continue;
+                    vicehud_ps5::Vec3 head_w{};
+                    uint32_t vis34 = 1;
+                    bool gen_changed = false;
+                    bool head_ok = fast_spatial.read_ped_head_world_fast(fast_mem, snap[hs].fh, head_w, vis34, gen_changed);
+                    if (gen_changed) {
+                        card_->fast_hide_npc_head(hs, fast_mem);
+                        clear_slot_target(hs);
+                        gimbal3d[hs].reset();
+                        eis2d[hs].reset();
+                        has_frame[hs] = false;
+                        continue;
+                    }
+                    if (!head_ok || vis34 == 0u) continue;
+
+                    const uint64_t now_us = mono_us();
+                    const float dt_ms = has_frame[hs]
+                        ? std::clamp(static_cast<float>(now_us - last_frame_us[hs]) * 0.001f, 1.0f, 100.0f)
+                        : 16.0f;
+                    last_frame_us[hs] = now_us;
+                    has_frame[hs] = true;
+
+                    head_w.z += 0.18f; // Lift cleanly above crown/hair
+                    vicehud_ps5::Vec3 stab_w{};
+                    if (!gimbal3d[hs].update(head_w.x, head_w.y, head_w.z, dt_ms, stab_w.x, stab_w.y, stab_w.z)) continue;
+
+                    float sx = 0.0f, sy = 0.0f, dist_m = 0.0f;
+                    bool in_screen = false;
+                    // Allow camera distance up to max_dist_m + 8m (3rd-person camera sits 3-5m behind player!)
+                    if (fast_spatial.project_4k(stab_w, sx, sy, dist_m, in_screen) &&
+                        in_screen && dist_m <= snap[hs].max_dist_m + 8.0f) {
+                        float fx = sx, fy = sy;
+                        eis2d[hs].update(sx, sy, dt_ms, vp_4k.stage_h, fx, fy);
+                        disp_x[hs] = fx;
+                        disp_y[hs] = fy;
+                        cam_dist[hs] = dist_m;
+                        proj_ready[hs] = true;
+                    }
+                }
+
+                // Resolve mutual anti-overlap between slot 0 & slot 1 and commit both in ONE revision bump!
+                PoliceCardBridge::FastHeadMove moves[2]{};
+                std::vector<vicehud::npc::Rect> placed_boxes;
+                std::vector<float> placed_anchor_xs;
+                placed_boxes.reserve(2);
+                placed_anchor_xs.reserve(2);
+
+                for (int hs = 0; hs < 2; ++hs) {
+                    if (!proj_ready[hs]) continue;
+                    vicehud::npc::Rect box{};
+                    float alpha = 1.0f;
+                    // Visual distance fade uses camera distance against max_dist_m + 4m (3rd-person camera offset)
+                    if (vicehud::npc::PlacementEngine::reposition_head_fast(
+                            disp_x[hs], disp_y[hs], cam_dist[hs], snap[hs].max_dist_m + 4.0f,
+                            snap[hs].box_w, snap[hs].box_h, snap[hs].font_px,
+                            vp_4k, obs, box, alpha, placed_boxes, placed_anchor_xs)) {
+                        moves[hs] = {true, box.x, box.y, box.w, alpha};
+                        placed_boxes.push_back(box);
+                        placed_anchor_xs.push_back(disp_x[hs]);
+                    }
+                }
+                if (moves[0].valid || moves[1].valid) {
+                    card_->fast_commit_npc_heads(fast_mem, moves);
+                }
+            }
+
+            g_head_urgent.fetch_sub(1, std::memory_order_relaxed);
+            const uint64_t work_us = mono_us() - t0;
+            frames_ok_.fetch_add(1, std::memory_order_relaxed);
+            total_work_us_.fetch_add(work_us, std::memory_order_relaxed);
+            uint64_t cur_max = max_work_us_.load(std::memory_order_relaxed);
+            while (work_us > cur_max && !max_work_us_.compare_exchange_weak(cur_max, work_us, std::memory_order_relaxed)) {}
+
+            constexpr uint64_t kFramePeriodUs = 16000ULL; // ~62.5 Hz target
+            if (work_us + 1500ULL < kFramePeriodUs) {
+                usleep(static_cast<useconds_t>(kFramePeriodUs - work_us));
+            } else {
+                usleep(1500);
+            }
+        }
+    }
 };
 
 void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, ViceConfig& cfg) {
@@ -3120,12 +3636,13 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         bridge.uninstall();
         return;
     }
-    logf("Attached v0.10.2 [%s] PID=%d WAVE_POOL=0x%llx (%u x 0x%x) BANK_POOL=0x%llx AE=0x%llx card=%d pad=%d mode=%s leonida_dir=%d",
+    logf("Attached v0.11.0 [%s] PID=%d WAVE_POOL=0x%llx (%u x 0x%x) BANK_POOL=0x%llx AE=0x%llx card=%d pad=%d mode=%s npc_place=%s lang=%s leonida_dir=%d",
          g_gp->version_name,
          static_cast<int>(pid), static_cast<unsigned long long>(pool_base),
          pool_cnt, pool_stride, static_cast<unsigned long long>(bank_pool),
          static_cast<unsigned long long>(audio_engine), card.installed ? 1 : 0, pad.installed ? 1 : 0,
-         cfg.police_tactical ? "tactical" : "basic", has_leonida ? 1 : 0);
+         cfg.police_tactical ? "tactical" : "basic",
+         cfg.npc_placement == 1 ? "hybrid" : "bar", g_is_trad ? "zh-Hant" : "zh-Hans", has_leonida ? 1 : 0);
 
     bool startup_toast_sent = false;
     uint64_t last_story_visible_ms = 0;
@@ -3151,6 +3668,43 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
     RadioMonitor radio_mon;
     MixerSnapshot mixer_snap;
     StationNameCache station_names;
+
+    // v0.11.0-m1 Single-NPC Overhead Subtitle Engine + Pure Read-Only Spatial Reader + 60Hz Tracker Thread
+    static uint64_t s_npc_session_seq = 0;
+    const uint64_t npc_session_id = ++s_npc_session_seq;
+    uint64_t next_voice_instance_id = 1;
+    vicehud_ps5::NpcSpatialReader<GameMem> npc_spatial;
+    vicehud::npc::PlacementEngine npc_placer;
+    std::unordered_map<uint32_t, vicehud_ps5::VerifiedSpeakerBinding> speakers_by_slot;
+    struct CachedSpeaker {
+        bool bound = false;
+        uint32_t probe_fails = 0;
+        uint64_t last_probe_ms = 0;
+        vicehud_ps5::VerifiedSpeakerBinding binding{};
+        vicehud_ps5::PedHeadFastHandle fh{};
+    };
+    std::unordered_map<uint64_t, CachedSpeaker> speaker_cache;
+    std::unordered_map<uint64_t, uint16_t> last_npc_route_sig;
+    vicehud::npc::CueKey last_head_cue_keys[2]{};
+    uint64_t total_shown_head = 0;
+
+    HeadTrackerThread head_tracker;
+    head_tracker.start(pid, &card);
+
+    auto build_npc_place_cfg = [&]() -> vicehud::npc::PlacementConfig {
+        vicehud::npc::PlacementConfig pc{};
+        pc.mode = (cfg.npc_placement == 1) ? vicehud::npc::PlacementMode::Hybrid
+                                           : vicehud::npc::PlacementMode::Bar;
+        pc.max_lines = cfg.npc_max_lines;
+        pc.max_head_slots = 2; // M2: up to 2 simultaneous overhead NPC slots (GFx slots 10 & 11)
+        pc.head_distance_m = static_cast<float>(cfg.npc_head_distance_m);
+        pc.head_scale_pct = cfg.npc_head_scale_pct;
+        pc.smooth_tau_ms = 12u;
+        pc.reduced_motion = cfg.reduced_motion;
+        pc.allow_unknown_visibility = true; // Pure read-only mode (0 game hooks)
+        pc.clamp();
+        return pc;
+    };
 
     // Bottom subtitle anti-flicker presenter state
     uint32_t own_id = 0;
@@ -3308,9 +3862,10 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                 } else {
                     card.on_config_reloaded(now);
                 }
-                logf("Config hot-reloaded (en=%d pol=%s pscale=%.2f lyr=%d lscale=%.2f npc_g=%.3f npc_lines=%d combo=%d)",
+                logf("Config hot-reloaded (en=%d pol=%s pscale=%.2f lyr=%d lscale=%.2f npc_g=%.3f npc_lines=%d npc_place=%s head_d=%dm head_sc=%d%% combo=%d)",
                      cfg.enabled ? 1 : 0, cfg.police_tactical ? "tactical" : "basic", cfg.police_font_scale,
-                     cfg.lyrics_enabled ? 1 : 0, cfg.lyrics_font_scale, cfg.npc_min_gain, cfg.npc_max_lines, cfg.menu_combo);
+                     cfg.lyrics_enabled ? 1 : 0, cfg.lyrics_font_scale, cfg.npc_min_gain, cfg.npc_max_lines,
+                     cfg.npc_placement == 1 ? "hybrid" : "bar", cfg.npc_head_distance_m, cfg.npc_head_scale_pct, cfg.menu_combo);
             }
         }
 
@@ -3319,11 +3874,12 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         if (!paused && hud_ready != 0) {
             if (!startup_toast_sent) {
                 startup_toast_sent = true;
-                std::string toast = std::string("~HC_0x") + kColorDispatch + "~ViceHUD Native v0.10.2~s~ 已启动";
+                std::string toast = std::string("~HC_0x") + kColorDispatch + "~ViceHUD Native v0.11.0~s~ " +
+                                    (g_is_trad ? "已啟動" : "已启动");
                 if (cfg.menu_combo >= 0 && cfg.menu_combo <= 4) {
                     toast += " · ";
-                    toast += vicehud_menu::NativeMenuController::combo_label(cfg.menu_combo);
-                    toast += "打开设置";
+                    toast += vicehud_menu::NativeMenuController::combo_label(cfg.menu_combo, g_is_trad);
+                    toast += g_is_trad ? "開啟設定" : "打开设置";
                 }
                 uint32_t tid = bridge.submit(toast, 3000);
                 if (tid) {
@@ -3361,6 +3917,15 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                         own_lines.clear();
                         own_text.clear();
                     }
+                    vicehud::npc::FrameInput mi{};
+                    mi.now_ms = now;
+                    mi.session_id = npc_session_id;
+                    mi.enabled = cfg.enabled;
+                    mi.menu_open = true;
+                    npc_placer.update(mi, build_npc_place_cfg());
+                    last_head_cue_keys[0] = {};
+                    last_head_cue_keys[1] = {};
+                    head_tracker.clear_targets();
                     card.enter_menu_mode();
                     card.render_menu_frame(menu.build_view(cfg));
                     logf("NativeMenu: Opened via gamepad combo (mode=%d)", cfg.menu_combo);
@@ -3403,6 +3968,14 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                 own_lines.clear();
                 own_text.clear();
             }
+            vicehud::npc::FrameInput pi{};
+            pi.now_ms = now;
+            pi.session_id = npc_session_id;
+            pi.enabled = cfg.enabled;
+            pi.paused = true;
+            npc_placer.update(pi, build_npc_place_cfg());
+            head_tracker.clear_targets();
+            card.clear_npc_heads();
             card.sync(now, hide_card);
             usleep(40000);
             continue;
@@ -3484,6 +4057,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
             bool same_clip = (st.bank == bank && st.ord == ord && samp >= st.samp);
             bool advancing = (same_clip && samp > st.samp);
             if (!same_clip) {
+                st.instance_id = next_voice_instance_id++;
                 st.last_adv_ms = 0;
                 st.admitted = false;
                 st.via_fe = false;
@@ -3493,7 +4067,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
             st.ord = ord;
             st.samp = samp;
             if (advancing) st.last_adv_ms = now;
-            if (st.last_adv_ms == 0 || now - st.last_adv_ms > 160) continue;
+            if (st.last_adv_ms == 0 || now - st.last_adv_ms > 420) continue;
             if (ctrl < ctrl_audio_active_ms.size()) {
                 ctrl_audio_active_ms[ctrl] = now;
             }
@@ -3518,7 +4092,8 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
             uint32_t pos_ms = static_cast<uint32_t>((static_cast<uint64_t>(samp) * 1000ULL) / denom);
             uint32_t dur_ms = static_cast<uint32_t>((static_cast<uint64_t>(len) * 1000ULL) / denom);
 
-            for (const auto& cue : tr->cues) {
+            for (size_t ci = 0; ci < tr->cues.size(); ++ci) {
+                const auto& cue = tr->cues[ci];
                 uint32_t ce = cue.end > cue.start ? cue.end : dur_ms;
                 if (pos_ms + 120 >= cue.start && pos_ms <= ce + 150) {
                     uint32_t rem = (ce > pos_ms) ? (ce - pos_ms) : 450u;
@@ -3527,6 +4102,10 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                     rh.prio = prio;
                     rh.slot = static_cast<uint16_t>(j);
                     rh.ctrl = ctrl;
+                    rh.bank = bank;
+                    rh.ord = ord;
+                    rh.instance_id = st.instance_id;
+                    rh.cue_idx = static_cast<uint32_t>(ci);
                     std::memcpy(rh.out_bufs, out_bufs, sizeof(out_bufs));
                     rh.asset = std::move(asset);
                     rh.pos_ms = pos_ms;
@@ -3679,9 +4258,17 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
             }
         }
 
+        struct AudibleNpc {
+            const RawVoiceHit* hit = nullptr;
+            float sort_g = 0.0f;
+            const char* bus = "NoAE";
+        };
+        std::vector<AudibleNpc> audible_npcs;
+
         std::vector<Candidate> cands;
         if (!raw_hits.empty()) {
             cands.reserve(raw_hits.size());
+            audible_npcs.reserve(raw_hits.size());
 
             for (const auto& h : raw_hits) {
                 auto& st = slots[h.slot];
@@ -3751,7 +4338,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                         uint32_t bar_rgb = rs.bar_rgb;
                         std::string tag_hex = rs.tag_hex;
                         if (cfg.police_tactical) {
-                            PoliceTacticalUpdate tev = classify_tactical_event(h.cue.role, h.cue.text, h.cue.original);
+                            PoliceTacticalUpdate tev = classify_tactical_event(h.cue.role, h.cue.text, h.cue.original, g_is_trad);
                             bar_rgb = tev.bar_rgb;
                             tag_hex = tev.tag_hex;
                             card.apply_tactical_event(tev, now);
@@ -3806,13 +4393,206 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                 if (h.slot == own_npc_slot && now < own_npc_lock_until) {
                     sort_g += 0.15f; // Active-speaker lock: finish current pedestrian's conversation before switching
                 }
-                cands.push_back({2, 0, sort_g, h.slot, npc_bus, h.asset, h.pos_ms, h.rem_ms,
-                                 format_bottom_cue(1, h.cue)});
+                audible_npcs.push_back({&h, sort_g, npc_bus});
             }
         }
 
-        // Sync Left Tactical Police Radio Card
+        // ---- v0.11.0-m1 NPC Placement Engine (Bar default vs Single-NPC Hybrid Overhead on GFx slot 10) ----
+        std::sort(audible_npcs.begin(), audible_npcs.end(), [](const AudibleNpc& a, const AudibleNpc& b) {
+            if (std::fabs(a.sort_g - b.sort_g) > 1e-4f) return a.sort_g > b.sort_g;
+            if (a.hit->asset != b.hit->asset) return a.hit->asset < b.hit->asset;
+            return a.hit->slot < b.hit->slot;
+        });
+
+        const bool try_hybrid_spatial = (cfg.enabled && cfg.npc_placement == 1 && cfg.npc_max_lines > 0 &&
+                                         card.installed && !story_active && !paused && hud_ready != 0 &&
+                                         !audible_npcs.empty());
+        bool have_spatial_vp = false;
+        if (try_hybrid_spatial) {
+            if (speaker_cache.size() > 256u) speaker_cache.clear();
+            have_spatial_vp = npc_spatial.update_viewport(mem, *g_gp);
+            npc_spatial.update_player_pos(mem, *g_gp);
+            // Only perform the heavier CPedPool scan when at least one audible NPC is NOT yet bound
+            // (with exponential backoff: immediate -> 250ms -> 900ms so unbound/distant NPCs don't stall the main loop!)
+            bool need_scan = false;
+            if (have_spatial_vp) {
+                for (const auto& an : audible_npcs) {
+                    const auto it = speaker_cache.find(an.hit->instance_id);
+                    if (it == speaker_cache.end()) {
+                        need_scan = true;
+                        break;
+                    }
+                    if (!it->second.bound) {
+                        const uint64_t cooldown = (it->second.probe_fails >= 2u) ? 900ULL : 250ULL;
+                        if (now - it->second.last_probe_ms >= cooldown) {
+                            need_scan = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (need_scan) {
+                npc_spatial.resolve_talking_speakers(mem, *g_gp,
+                                                     static_cast<float>(cfg.npc_head_distance_m) + 6.0f,
+                                                     speakers_by_slot);
+                for (const auto& an : audible_npcs) {
+                    const RawVoiceHit& h = *an.hit;
+                    auto& cs = speaker_cache[h.instance_id];
+                    if (cs.bound) continue;
+                    cs.last_probe_ms = now;
+                    auto sit = speakers_by_slot.find(h.slot);
+                    const uint32_t expected_bank_ord =
+                        static_cast<uint32_t>(h.bank) | (static_cast<uint32_t>(h.ord) << 16);
+                    if (sit != speakers_by_slot.end() && sit->second.valid && !sit->second.conflicted &&
+                        sit->second.bank_ord == expected_bank_ord) {
+                        vicehud_ps5::PedHeadFastHandle fh{};
+                        if (npc_spatial.prepare_ped_head_fast(mem, *g_gp, sit->second, fh)) {
+                            cs.bound = true;
+                            cs.probe_fails = 0;
+                            cs.binding = sit->second;
+                            cs.fh = fh;
+                            continue;
+                        }
+                    }
+                    ++cs.probe_fails;
+                }
+            }
+        }
+
+        vicehud::npc::FrameInput npc_in{};
+        npc_in.now_ms = now;
+        npc_in.session_id = npc_session_id;
+        npc_in.enabled = cfg.enabled;
+        npc_in.paused = paused;
+        npc_in.story_active = story_active;
+        npc_in.menu_open = false;
+        npc_in.viewport = vicehud::npc::StageViewport::preset_2160p();
+        npc_in.obstacles = card.collect_obstacles();
+        npc_in.candidates.reserve(audible_npcs.size());
+        std::vector<vicehud_ps5::PedHeadFastHandle> cand_fhs(audible_npcs.size());
+
+        for (size_t idx = 0; idx < audible_npcs.size(); ++idx) {
+            const RawVoiceHit& h = *audible_npcs[idx].hit;
+            vicehud::npc::NpcCandidate nc{};
+            nc.key = {npc_session_id, h.instance_id, static_cast<uint64_t>(h.cue_idx)};
+            nc.text = h.cue.text;
+            nc.remaining_ms = h.rem_ms;
+            nc.audible = true;
+
+            if (try_hybrid_spatial && have_spatial_vp) {
+                auto cit = speaker_cache.find(h.instance_id);
+                if (cit != speaker_cache.end() && cit->second.bound && cit->second.fh.valid) {
+                    vicehud_ps5::Vec3 head_w{};
+                    uint32_t vis34 = 1;
+                    bool gen_changed = false;
+                    if (npc_spatial.read_ped_head_world_fast(mem, cit->second.fh, head_w, vis34, gen_changed)) {
+                        head_w.z += 0.18f; // Lift cleanly above crown/hair
+                        float sx = 0.0f, sy = 0.0f, cam_dist_m = 0.0f;
+                        bool in_screen = false;
+                        bool proj_ok = npc_spatial.project_4k(head_w, sx, sy, cam_dist_m, in_screen);
+                        const float player_dist_m = npc_spatial.distance_to_player(head_w, cam_dist_m);
+                        nc.has_head_sample = true;
+                        nc.sample.key = nc.key;
+                        nc.sample.actor = {static_cast<uint64_t>(cit->second.fh.pool_idx) + 1ULL,
+                                           static_cast<uint64_t>(cit->second.fh.pool_gen)};
+                        nc.sample.observed_ms = now;
+                        nc.sample.visibility_ms = now;
+                        nc.sample.x = sx;
+                        nc.sample.y = sy;
+                        // Option A: Player-to-NPC distance triggers head mode; Camera-to-NPC distance drives perspective scale
+                        nc.sample.distance_m = player_dist_m;
+                        nc.sample.visual_distance_m = cam_dist_m;
+                        nc.sample.verified = true;
+                        nc.sample.projected = proj_ok;
+                        if (vis34 == 0u) {
+                            nc.sample.visibility = vicehud::npc::Visibility::Blocked;
+                        } else if (!proj_ok || !in_screen) {
+                            nc.sample.visibility = vicehud::npc::Visibility::Offscreen;
+                        } else {
+                            nc.sample.visibility = vicehud::npc::Visibility::Unknown;
+                        }
+                        cand_fhs[idx] = cit->second.fh;
+                    } else if (gen_changed) {
+                        // Ped despawned / recycled -> invalidate cache & report changed generation to PlacementEngine
+                        nc.has_head_sample = true;
+                        nc.sample.key = nc.key;
+                        nc.sample.actor = {static_cast<uint64_t>(cit->second.fh.pool_idx) + 1ULL,
+                                           static_cast<uint64_t>(cit->second.fh.pool_gen) ^ 1ULL};
+                        nc.sample.observed_ms = now;
+                        nc.sample.verified = true;
+                        nc.sample.projected = false;
+                        nc.sample.visibility = vicehud::npc::Visibility::Offscreen;
+                        cit->second.bound = false;
+                        cit->second.fh = {};
+                    }
+                }
+            }
+            npc_in.candidates.push_back(std::move(nc));
+        }
+
+        const auto npc_decisions = npc_placer.update(npc_in, build_npc_place_cfg());
+        const vicehud::npc::Decision* head_decs[2] = {nullptr, nullptr};
+        vicehud_ps5::PedHeadFastHandle head_fhs[2]{};
+        if (last_npc_route_sig.size() > 256u) last_npc_route_sig.clear();
+
+        for (size_t idx = 0; idx < npc_decisions.size() && idx < audible_npcs.size(); ++idx) {
+            const auto& d = npc_decisions[idx];
+            const auto& an = audible_npcs[idx];
+            const RawVoiceHit& h = *an.hit;
+            if (cfg.npc_placement == 1) {
+                uint64_t rk = (h.instance_id << 16) | (static_cast<uint64_t>(h.cue_idx) & 0xffffULL);
+                uint16_t sig = static_cast<uint16_t>((static_cast<uint16_t>(d.route) << 8) |
+                                                     static_cast<uint16_t>(d.reason));
+                auto rit = last_npc_route_sig.find(rk);
+                if (rit == last_npc_route_sig.end() || rit->second != sig) {
+                    last_npc_route_sig[rk] = sig;
+                    float log_dist = npc_in.candidates[idx].has_head_sample
+                                         ? npc_in.candidates[idx].sample.distance_m
+                                         : -1.0f;
+                    logf("NPC_ROUTE slot=%u inst=%llu hs=%d route=%s reason=%s pdist=%.1fm xy=(%.0f,%.0f) font=%.0f -> %s",
+                         static_cast<unsigned>(h.slot),
+                         static_cast<unsigned long long>(h.instance_id),
+                         d.head_slot,
+                         vicehud::npc::route_name(d.route),
+                         vicehud::npc::reason_name(d.reason),
+                         log_dist, d.x, d.y, d.font_px, h.cue.text.c_str());
+                }
+            }
+            if (d.route == vicehud::npc::Route::Head && d.head_slot >= 0 && d.head_slot < 2) {
+                head_decs[d.head_slot] = &d;
+                if (idx < cand_fhs.size()) head_fhs[d.head_slot] = cand_fhs[idx];
+                if (d.head_slot == 0) {
+                    own_npc_slot = h.slot;
+                    own_npc_lock_until = now + std::max<uint64_t>(h.rem_ms + 500u, 4000ULL);
+                }
+            } else if (d.route == vicehud::npc::Route::Bar) {
+                cands.push_back({2, 0, an.sort_g, h.slot, an.bus, h.asset, h.pos_ms, d.remaining_ms,
+                                 format_bottom_cue(1, h.cue)});
+            }
+        }
+        for (int hs = 0; hs < 2; ++hs) {
+            if (head_decs[hs]) {
+                if (!(head_decs[hs]->key == last_head_cue_keys[hs])) {
+                    last_head_cue_keys[hs] = head_decs[hs]->key;
+                    ++total_shown_head;
+                }
+            } else {
+                last_head_cue_keys[hs] = {};
+            }
+            card.update_npc_head(hs, head_decs[hs]);
+        }
+
+        // Sync Left Tactical Police Radio Card + Lyrics + Dual-NPC Overhead Slots 10 & 11
         card.sync(now, hide_card);
+
+        // Hand off live 60Hz dual-speaker tracking to the dedicated HeadTrackerThread!
+        if (!hide_card && ((head_decs[0] && head_fhs[0].valid) || (head_decs[1] && head_fhs[1].valid))) {
+            head_tracker.set_targets(head_fhs, head_decs,
+                                     static_cast<float>(cfg.npc_head_distance_m),
+                                     npc_in.obstacles);
+        } else {
+            head_tracker.clear_targets();
+        }
 
         // ---- Bottom Native Subtitle Bar: Anti-Flicker 4-Piece Scheduler ----
         std::sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) {
@@ -3920,10 +4700,16 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
 
         if (now - last_stat_ms >= 30000) {
             last_stat_ms = now;
-            logf("Heartbeat v0.10.2 [%s]: PID=%d card=%d pad=%d banks=%zu sub=%llu card_ev=%llu lyr=%llu drop_rad=%llu drop_mix=%llu",
+            uint64_t hf = 0, havg = 0, hmax = 0;
+            head_tracker.take_stats(hf, havg, hmax);
+            logf("Heartbeat v0.11.0 [%s]: PID=%d card=%d pad=%d banks=%zu sub=%llu head=%llu trk=%llu(avg=%lluus max=%lluus) card_ev=%llu lyr=%llu drop_rad=%llu drop_mix=%llu",
                  g_gp->version_name,
                  static_cast<int>(pid), card.installed ? 1 : 0, pad.installed ? 1 : 0, bank_cache.size(),
                  static_cast<unsigned long long>(total_shown_sub),
+                 static_cast<unsigned long long>(total_shown_head),
+                 static_cast<unsigned long long>(hf),
+                 static_cast<unsigned long long>(havg),
+                 static_cast<unsigned long long>(hmax),
                  static_cast<unsigned long long>(total_shown_card),
                  static_cast<unsigned long long>(total_shown_lyrics),
                  static_cast<unsigned long long>(total_dropped_radio),
@@ -3933,6 +4719,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         usleep(25000);
     }
 
+    head_tracker.stop();
     if (own_id) bridge.withdraw(own_id);
     if (menu.is_open()) {
         menu.force_close(mono_ms());
@@ -3977,13 +4764,14 @@ int main() {
     }
 
     g_log = fopen(kLogPath, "wb");
-    logf("ViceHUD Native PS5 v0.10.2 starting (pid=%d, multi-title PPSA* + dual-build 01.002.001 + 01.003.001 standalone payload)", static_cast<int>(my_pid));
+    logf("ViceHUD Native PS5 v0.11.0 starting (pid=%d, multi-title PPSA* + dual-build 01.002.001 + 01.003.001 standalone payload)", static_cast<int>(my_pid));
 
     ViceConfig cfg;
     if (cfg.load(kConfigPath)) {
-        logf("Loaded config %s (police=%s pscale=%.2f lyrics=%d lscale=%.2f npc_g=%.3f reduced_motion=%d)",
+        logf("Loaded config %s (police=%s pscale=%.2f lyrics=%d lscale=%.2f npc_g=%.3f npc_place=%s head_d=%dm reduced_motion=%d)",
              kConfigPath, cfg.police_tactical ? "tactical" : "basic", cfg.police_font_scale,
-             cfg.lyrics_enabled ? 1 : 0, cfg.lyrics_font_scale, cfg.npc_min_gain, cfg.reduced_motion ? 1 : 0);
+             cfg.lyrics_enabled ? 1 : 0, cfg.lyrics_font_scale, cfg.npc_min_gain,
+             cfg.npc_placement == 1 ? "hybrid" : "bar", cfg.npc_head_distance_m, cfg.reduced_motion ? 1 : 0);
     } else {
         cfg.save(kConfigPath);
         logf("Created default config %s (police=tactical, lyrics=bilingual+scroll)", kConfigPath);
@@ -4020,7 +4808,8 @@ int main() {
         if (g_log) fclose(g_log);
         return 1;
     }
-    logf("Loaded %s successfully", kVhiPath);
+    g_is_trad = index->is_trad();
+    logf("Loaded %s successfully (tag=%s, lang=%s)", kVhiPath, index->tag().c_str(), g_is_trad ? "zh-Hant" : "zh-Hans");
     TrackCache track_cache(*index);
 
     while (!g_stop) {
@@ -4040,7 +4829,7 @@ int main() {
     }
 
     web_srv.stop();
-    logf("ViceHUD Native PS5 v0.10.2 stopped cleanly");
+    logf("ViceHUD Native PS5 v0.11.0 stopped cleanly");
     if (g_log) fclose(g_log);
     {
         FILE* pf = fopen(kPidPath, "rb");

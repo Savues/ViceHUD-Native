@@ -28,6 +28,7 @@ $CxxArgs = @(
     "$SdkRoot\target\lib\crt1.o",
     "$Root\core\index.cpp",
     "$Root\core\scheduler.cpp",
+    "$Root\core\npc_placement.cpp",
     "$Root\ps5\main.cpp"
 ) + $ZlibObjs + @("-o", $OutElf)
 

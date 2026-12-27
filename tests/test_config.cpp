@@ -58,6 +58,24 @@ int main() {
     check(c4.menu_combo == 2, "apply_json preserves menu_combo=2");
     check(std::fabs(c4.lyrics_font_scale - 1.35f) < 1e-3f, "apply_json preserves lyrics_font_scale");
 
+    // 3b. v0.11.0 NPC placement defaults, clamping, legacy safety & JSON roundtrip
+    ViceConfig c_npc;
+    check(c_npc.npc_placement == 0, "default npc_placement == 0 (bar)");
+    check(c_npc.npc_head_distance_m == 10, "default npc_head_distance_m == 10");
+    check(c_npc.npc_head_scale_pct == 100, "default npc_head_scale_pct == 100");
+    c_npc.apply_kv("npc_placement", "hybrid");
+    c_npc.apply_kv("npc_head_distance_m", "14");
+    c_npc.apply_kv("npc_head_scale_pct", "120");
+    c_npc.clamp_all();
+    check(c_npc.npc_placement == 1 && c_npc.npc_head_distance_m == 14 && c_npc.npc_head_scale_pct == 120, "hybrid config parsed");
+    std::string j_npc = c_npc.to_json();
+    check(j_npc.find("\"npc_placement\":\"hybrid\"") != std::string::npos, "to_json emits npc_placement:hybrid");
+    ViceConfig c_npc2;
+    c_npc2.apply_json(j_npc);
+    check(c_npc2.npc_placement == 1 && c_npc2.npc_head_distance_m == 14 && c_npc2.npc_head_scale_pct == 120, "apply_json preserves npc placement");
+    c_npc2.apply_kv("npc_placement", "invalid_mode");
+    check(c_npc2.npc_placement == 0, "invalid npc_placement reverts to bar");
+
     // 4. Police tactical event classification
     auto rb = classify_tactical_event("dispatch", "前方已部署路障", "");
     check(rb.kind == PoliceTacticalKind::Roadblock, "roadblock classified");
@@ -67,6 +85,12 @@ int main() {
     check(disp.kind == PoliceTacticalKind::NormalDispatch, "ordinary dispatch not misclassified as air unit");
     auto air = classify_tactical_event("air_unit", "空中监控中", "");
     check(air.kind == PoliceTacticalKind::AirUnit, "air unit classified");
+    auto lost_tw = classify_tactical_event("police", "我們失去目視，正在搜尋周邊", "", true);
+    check(lost_tw.kind == PoliceTacticalKind::TargetLost && lost_tw.breathing &&
+          std::string(lost_tw.status_title) == "目標丟失", "zh-Hant target lost classified");
+    auto down_tw = classify_tactical_event("police", "警員倒地，請求支援！", "", true);
+    check(down_tw.kind == PoliceTacticalKind::OfficerDown &&
+          std::string(down_tw.status_detail).find("火力升級") != std::string::npos, "zh-Hant officer down classified");
 
     // 5. Collision-free 5-slot virtual lyric pool allocator (regression test for v0.10.1 station-switch missing next line)
     struct FakeSlot {

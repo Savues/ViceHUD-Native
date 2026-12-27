@@ -48,7 +48,8 @@ Index::Index(const std::string& path):input(path,std::ios::binary|std::ios::ate)
     auto directory=readAt(input,end-size,size);
     require(crc32(0,reinterpret_cast<const Bytef*>(directory.data()),size)==checksum);
     Cursor d{directory};
-    require(d.field()=="Veyra-2026.12.7");
+    tag_ = d.field();
+    require(tag_=="Veyra-2026.12.7" || tag_.starts_with("Veyra-2026.12.7:"));
     for(unsigned i=0;i<links;++i) {
         auto key=d.field(),value=d.field();
         require(key.size()>1 && !value.empty() && aliases.emplace(key,value).second);

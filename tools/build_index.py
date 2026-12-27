@@ -29,7 +29,8 @@ def field(value):
     return struct.pack("<H", len(data)) + data
 
 
-def mappings(root):
+def mappings(root, overrides=None):
+    overrides = overrides or {}
     candidates = defaultdict(set)
     with db(root/"police","unified.tracks.sqlite") as c:
         for src, dst in c.execute("SELECT source_asset_id,canonical_source_id FROM source_aliases WHERE source_asset_id<>canonical_source_id"):
@@ -45,22 +46,36 @@ def mappings(root):
             for key in (asset,(json.loads(raw).get("game_recording") or {}).get("sound_hash")):
                 if key and len(key)==8 and int(key,16):
                     candidates["3"+key].add(asset)
+    ov_music = overrides.get("music")
+    if ov_music:
+        with closing(sqlite3.connect(ov_music.resolve().as_uri() + "?mode=ro", uri=True)) as c:
+            for (asset,) in c.execute("SELECT DISTINCT audio_id FROM subtitle_cue"):
+                if asset and len(asset) == 8:
+                    try:
+                        if int(asset, 16):
+                            candidates["3" + asset].add(asset)
+                    except ValueError:
+                        pass
     return candidates
 
 
-def compile_index(root, out):
-    links = mappings(root)
+def compile_index(root, out, overrides=None, tag="Veyra-2026.12.7"):
+    overrides = overrides or {}
+    links = mappings(root, overrides=overrides)
     conflicts = {k:sorted(v) for k,v in links.items() if len(v)!=1}
     if conflicts:
         raise ValueError(f"Ambiguous metadata: {conflicts}")
-    directory = bytearray(field("Veyra-2026.12.7"))
+    directory = bytearray(field(tag))
     for key, values in sorted(links.items()):
         directory.extend(field(key)+field(next(iter(values))))
     blocks = 0
     block = bytearray()
     first = None
-    stats = dict(alias_counts={k:sum(x.startswith(str(i)) for x in links)
-                               for i,k in enumerate(KINDS)},channels={})
+    stats = dict(tag=tag,
+                 overrides={k: str(v) for k, v in overrides.items() if v},
+                 alias_counts={k:sum(x.startswith(str(i)) for x in links)
+                               for i,k in enumerate(KINDS)},
+                 channels={})
     out.write(bytes(HEADER.size))
 
     def flush():
@@ -76,7 +91,9 @@ def compile_index(root, out):
     for i,kind in enumerate(KINDS):
         info = dict(assets=0,cues=0,empty_zh=0,untranslated=[])
         stats["channels"][kind] = info
-        with db(root/kind,"*subtitles.zh-Hans.sqlite") as c:
+        ov = overrides.get(kind)
+        sub_ctx = closing(sqlite3.connect(ov.resolve().as_uri() + "?mode=ro", uri=True)) if ov else db(root/kind,"*subtitles.zh-Hans.sqlite")
+        with sub_ctx as c:
             rows = c.execute("SELECT audio_id,a,b,speaker,zh,src FROM subtitle_cue ORDER BY audio_id,a,b")
             for asset, group in groupby(rows, lambda row:row[0]):
                 key = str(i)+asset
@@ -91,7 +108,10 @@ def compile_index(root, out):
                         text = ""
                         info["empty_zh"] += 1
                     else:
+                        text = text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
                         translated += 1
+                    if src:
+                        src = src.replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
                     cues.extend(struct.pack("<II",start,end)+field(role)+field(text)+field(src))
                     count += 1
                 if not translated:
@@ -119,14 +139,18 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--db",type=Path,default=DB)
     parser.add_argument("--output",type=Path,default=ROOT/"local/vicehud.vhi")
+    parser.add_argument("--tag",default="Veyra-2026.12.7")
+    for k in KINDS:
+        parser.add_argument(f"--override-{k}",type=Path,default=None)
     args=parser.parse_args()
     if args.output.suffix!=".vhi":
         parser.error("Expected .vhi output")
+    overrides = {k: getattr(args, f"override_{k}") for k in KINDS if getattr(args, f"override_{k}")}
     args.output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as work:
         temp=Path(work)/"catalog.vhi"
         with temp.open("wb") as out:
-            report=compile_index(args.db,out)
+            report=compile_index(args.db,out,overrides=overrides,tag=args.tag)
         temp.replace(args.output)
     args.output.with_suffix(".json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf8")
     print(report["bytes"],"bytes in",report["blocks"],"blocks")

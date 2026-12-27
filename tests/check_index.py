@@ -16,8 +16,13 @@ from audit_keys import DB,ROOT,one
 
 exe=Path(sys.argv[1])
 path=ROOT/"local/vicehud.vhi"
+meta=json.loads(path.with_suffix(".json").read_text(encoding="utf8")) if path.with_suffix(".json").exists() else {}
+overrides=meta.get("overrides",{})
 kinds=["police","npc","radio","music"]
 def connect(kind):
+    ov=overrides.get(kind)
+    if ov and Path(ov).exists():
+        return closing(sqlite3.connect(Path(ov).resolve().as_uri()+"?mode=ro",uri=True))
     return closing(sqlite3.connect(one(DB/kind,"*subtitles.zh-Hans.sqlite"),uri=True))
 
 def rows(stream):
@@ -54,8 +59,9 @@ def source():
         with connect(kind) as db:
             for a,start,end,role,zh,src in db.execute(
                     "SELECT audio_id,a,b,speaker,zh,src FROM subtitle_cue ORDER BY audio_id,a,b"):
-                yield (str(i)+a,round(start*1000),round(end*1000),role or "",
-                       zh if zh and zh.strip() else "",src or "")
+                zh_s = zh.replace("\r\n"," ").replace("\n"," ").replace("\r"," ") if zh and zh.strip() else ""
+                src_s = src.replace("\r\n"," ").replace("\n"," ").replace("\r"," ") if src else ""
+                yield (str(i)+a,round(start*1000),round(end*1000),role or "",zh_s,src_s)
 
 with path.open("rb") as f:
     magic,size,crc,blocks,links=struct.unpack("<8sIIII",f.read(24))
@@ -67,7 +73,12 @@ with path.open("rb") as f:
         print("Matched source records:",n)
 
 result=json.loads(subprocess.check_output([exe,"--verify",path]))
-assert result==dict(cues=1262119,tracks=1154544),result
+if "channels" in meta:
+    exp_cues=sum(v["cues"] for v in meta["channels"].values())
+    exp_tracks=sum(v["assets"] for v in meta["channels"].values())
+    assert result==dict(cues=exp_cues,tracks=exp_tracks),result
+else:
+    assert result==dict(cues=1262119,tracks=1154544),result
 events=[]
 checks=[]
 def emit(kind,asset,ms=0,state="playing",i=1):
@@ -78,6 +89,8 @@ def sample(kind,alias,canonical):
     with connect(kind) as db:
         start,end,text,original=db.execute(
             "SELECT a,b,zh,src FROM subtitle_cue WHERE audio_id=? ORDER BY a LIMIT 1",(canonical,)).fetchone()
+    text = text.replace("\r\n"," ").replace("\n"," ").replace("\r"," ") if text and text.strip() else ""
+    original = original.replace("\r\n"," ").replace("\n"," ").replace("\r"," ") if original else ""
     checks.append((len(events),canonical,text,original,round(end*1000)-round(start*1000)))
     emit(kind,alias,round(start*1000))
     emit(kind,alias,state="stopped")
@@ -94,8 +107,12 @@ sample("music","4ecc4f4e","019de834")
 emit("police","audio_2ebc1000_162e4d7a")
 emit("npc","voice/ffffffff/008ad557")
 with connect("music") as db:
-    t=db.execute("SELECT min(a) FROM subtitle_cue WHERE audio_id='2e2e5a90'").fetchone()[0]
+    row_2e=db.execute("SELECT a,zh FROM subtitle_cue WHERE audio_id='2e2e5a90' ORDER BY a LIMIT 1").fetchone()
+    t=row_2e[0]
+    has_2e_zh=bool(row_2e[1] and row_2e[1].strip())
 emit("music","2e2e5a90",round(t*1000))
+if has_2e_zh:
+    emit("music","2e2e5a90",state="stopped")
 emit("music","4ecc4f4e",14470)
 emit("police","audio_f2ee000_000194e5",i=2)
 emit("police","audio_f2ee000_000194e5",state="stopped",i=2)
@@ -112,8 +129,13 @@ with tempfile.TemporaryDirectory() as folder:
         assert (action["asset"],action["text"],action["original"],action["remaining_ms"])==(
             canonical,text,original or "",duration)
         assert log[i+1]["actions"][0]["op"]=="withdraw"
-    assert [r["reason"] for r in log[-8:-5]]==["unknown_asset","unknown_asset","no_translation"]
-    assert not any(r["actions"] for r in log[-8:-5])
+    if has_2e_zh:
+        assert [r["reason"] for r in log[-9:-7]]==["unknown_asset","unknown_asset"]
+        assert log[-7]["actions"][0]["asset"]=="2e2e5a90"
+        assert log[-6]["actions"][0]["op"]=="withdraw"
+    else:
+        assert [r["reason"] for r in log[-8:-5]]==["unknown_asset","unknown_asset","no_translation"]
+        assert not any(r["actions"] for r in log[-8:-5])
     assert log[-3]["actions"][-1]["asset"]=="019de834" and not log[-2]["actions"]
     assert log[-1]["actions"][0]["op"]=="withdraw"
     bad=Path(folder)/"bad.vhi"
