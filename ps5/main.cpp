@@ -307,6 +307,58 @@ const GameProfile* detect_game_profile(const GameMem& mem) {
     return nullptr;
 }
 
+int dmap_probe_read(uint64_t proc, uint64_t va, void* out, size_t len,
+                    uint64_t* out_vmspace = nullptr, uint64_t* out_pml4 = nullptr,
+                    uint64_t* out_cr3 = nullptr, uint64_t* out_pa = nullptr) {
+    if (proc < 0xffff000000000000ULL || KERNEL_OFFSET_PROC_P_VMSPACE <= 0 || KERNEL_OFFSET_VMSPACE_VM_PMAP <= 0) {
+        return -10;
+    }
+    uint64_t vmspace = 0, pm_pml4 = 0, pm_cr3 = 0;
+    if (kernel_copyout(static_cast<intptr_t>(proc + static_cast<uint64_t>(KERNEL_OFFSET_PROC_P_VMSPACE)),
+                       &vmspace, sizeof(vmspace)) != 0 || vmspace < 0xffff000000000000ULL) {
+        return -11;
+    }
+    uint64_t pmap = vmspace + static_cast<uint64_t>(KERNEL_OFFSET_VMSPACE_VM_PMAP);
+    if (kernel_copyout(static_cast<intptr_t>(pmap + 0x20ULL), &pm_pml4, sizeof(pm_pml4)) != 0 ||
+        kernel_copyout(static_cast<intptr_t>(pmap + 0x28ULL), &pm_cr3, sizeof(pm_cr3)) != 0) {
+        return -12;
+    }
+    if (out_vmspace) *out_vmspace = vmspace;
+    if (out_pml4) *out_pml4 = pm_pml4;
+    if (out_cr3) *out_cr3 = pm_cr3;
+    if (pm_pml4 < 0xffff000000000000ULL || pm_cr3 == 0 || (pm_cr3 & 0xfffULL) != 0) {
+        return -13;
+    }
+    uint64_t dmap_base = pm_pml4 - pm_cr3;
+    if (dmap_base < 0xffff000000000000ULL) return -14;
+
+    uint64_t table_pa = pm_cr3 & 0x000ffffffffff000ULL;
+    uint64_t pa = 0;
+    for (int shift = 39; shift >= 12; shift -= 9) {
+        uint64_t idx = (va >> shift) & 0x1ffULL;
+        uint64_t pte = 0;
+        if (kernel_copyout(static_cast<intptr_t>(dmap_base + table_pa + idx * 8ULL), &pte, sizeof(pte)) != 0) {
+            return -20 - shift;
+        }
+        if ((pte & 1ULL) == 0) {
+            return -100 - shift; // page not present at this level
+        }
+        if (shift == 12 || ((shift == 21 || shift == 30) && (pte & 0x80ULL) != 0)) {
+            uint64_t page_mask = (1ULL << shift) - 1ULL;
+            uint64_t frame_mask = 0x000ffffffffff000ULL & ~page_mask;
+            pa = (pte & frame_mask) | (va & page_mask);
+            break;
+        }
+        table_pa = pte & 0x000ffffffffff000ULL;
+    }
+    if (out_pa) *out_pa = pa;
+    if (pa == 0) return -15;
+    if (kernel_copyout(static_cast<intptr_t>(dmap_base + pa), out, len) != 0) {
+        return -16;
+    }
+    return 0;
+}
+
 void log_signature_probe_diag(const GameMem& mem) {
     static pid_t s_last_pid = -1;
     static uint64_t s_last_ms = 0;
@@ -319,20 +371,52 @@ void log_signature_probe_diag(const GameMem& mem) {
     uint64_t kdata = static_cast<uint64_t>(KERNEL_ADDRESS_DATA_BASE);
     uint64_t allproc = static_cast<uint64_t>(KERNEL_ADDRESS_ALLPROC);
     uint64_t proc = allproc ? static_cast<uint64_t>(kernel_get_proc(mem.pid)) : 0ULL;
-    logf("SigDiag Env: fw=0x%08x kdata=0x%llx allproc=0x%llx proc=0x%llx",
+    uint32_t eboot_h = 0;
+    int rc_dh = kernel_dynlib_handle(mem.pid, "eboot.bin", &eboot_h);
+    uint64_t mb0 = static_cast<uint64_t>(kernel_dynlib_mapbase_addr(mem.pid, 0));
+    uint64_t mbh = (rc_dh == 0) ? static_cast<uint64_t>(kernel_dynlib_mapbase_addr(mem.pid, eboot_h)) : 0ULL;
+    logf("SigDiag Env: fw=0x%08x kdata=0x%llx allproc=0x%llx proc=0x%llx mapbase0=0x%llx eboot(rc=%d,h=%u)=0x%llx",
          fw,
          static_cast<unsigned long long>(kdata),
          static_cast<unsigned long long>(allproc),
-         static_cast<unsigned long long>(proc));
+         static_cast<unsigned long long>(proc),
+         static_cast<unsigned long long>(mb0),
+         rc_dh, eboot_h,
+         static_cast<unsigned long long>(mbh));
 
-    uint8_t elf4[4]{};
+    // Fill with 0xAA sentinel so we distinguish real zero bytes vs untouched buffer (mdbg_memop copied==0).
+    uint8_t elf4[4] = {0xaa, 0xaa, 0xaa, 0xaa};
     int rc_elf = mem.read_rc(0x400000ULL, elf4, sizeof(elf4));
-    logf("SigDiag PID=%d: hdr@0x400000 rc=%d [%02x %02x %02x %02x]",
+    logf("SigDiag PID=%d: hdr@0x400000 rc=%d [%02x %02x %02x %02x] (sentinel=aa)",
          static_cast<int>(mem.pid), rc_elf, elf4[0], elf4[1], elf4[2], elf4[3]);
 
+    uint64_t probe_base = (mbh >= 0x400000ULL) ? mbh : ((mb0 >= 0x400000ULL) ? mb0 : 0x400000ULL);
+    if (probe_base != 0x400000ULL) {
+        uint8_t rel4[4] = {0xaa, 0xaa, 0xaa, 0xaa};
+        int rc_rel = mem.read_rc(probe_base, rel4, sizeof(rel4));
+        logf("SigDiag MapBase: hdr@0x%llx rc=%d [%02x %02x %02x %02x]",
+             static_cast<unsigned long long>(probe_base), rc_rel, rel4[0], rel4[1], rel4[2], rel4[3]);
+    }
+
+    uint64_t vmspace = 0, pml4 = 0, cr3 = 0, pa_hdr = 0, pa_ped = 0;
+    uint8_t dm_hdr[4] = {0xaa, 0xaa, 0xaa, 0xaa};
+    uint8_t dm_ped[8] = {0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa};
+    int rc_dm_hdr = dmap_probe_read(proc, probe_base, dm_hdr, sizeof(dm_hdr), &vmspace, &pml4, &cr3, &pa_hdr);
+    uint64_t ped003_va = probe_base + (kProfiles[1].player_ped_id - 0x400000ULL);
+    int rc_dm_ped = dmap_probe_read(proc, ped003_va, dm_ped, sizeof(dm_ped), nullptr, nullptr, nullptr, &pa_ped);
+    logf("SigDiag DMAP: vm=0x%llx pml4=0x%llx cr3=0x%llx | hdr@0x%llx rc=%d pa=0x%llx [%02x %02x %02x %02x] | "
+         "ped003@0x%llx rc=%d pa=0x%llx [%02x %02x %02x %02x %02x %02x %02x %02x]",
+         static_cast<unsigned long long>(vmspace),
+         static_cast<unsigned long long>(pml4),
+         static_cast<unsigned long long>(cr3),
+         static_cast<unsigned long long>(probe_base), rc_dm_hdr, static_cast<unsigned long long>(pa_hdr),
+         dm_hdr[0], dm_hdr[1], dm_hdr[2], dm_hdr[3],
+         static_cast<unsigned long long>(ped003_va), rc_dm_ped, static_cast<unsigned long long>(pa_ped),
+         dm_ped[0], dm_ped[1], dm_ped[2], dm_ped[3], dm_ped[4], dm_ped[5], dm_ped[6], dm_ped[7]);
+
     for (const auto& p : kProfiles) {
-        uint8_t ped8[8]{};
-        uint8_t hk5[5]{};
+        uint8_t ped8[8] = {0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa};
+        uint8_t hk5[5] = {0xaa, 0xaa, 0xaa, 0xaa, 0xaa};
         int rc_ped = mem.read_rc(p.player_ped_id, ped8, sizeof(ped8));
         int rc_hk = mem.read_rc(p.hook_site, hk5, sizeof(hk5));
         int hk_match = (rc_hk == 0 && std::memcmp(hk5, p.orig_hook_call, 5) == 0) ? 1 : 0;
