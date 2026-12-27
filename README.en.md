@@ -119,6 +119,7 @@ python tools/gen_track_metadata.py path\to\music\tracks.sqlite
 ## Credits & License
 
 - Four-library Chinese subtitles and timestamps originate from [Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) and [GTAVI-LocalizationPlus-Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations) (`v1.4.0` Simplified & Traditional Chinese datasets).
+- Audio-engine / text-storage / Scaleform research and the `v0.11.0` experimental NPC overhead subtitle design (speaker instance verification, spatial tracking concepts, off-screen fallback) were informed by community open-source projects including [LeonidaCue](https://github.com/HuafengWuuuuu/LeonidaCue) (and Radio 305).
 - PS5 payload toolchain powered by [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk).
 - Bundled inflate sources follow the [zlib License](third_party/zlib/LICENSE); test JSON headers follow the MIT License.
 - Source code in this repository is licensed under the [**MIT License**](LICENSE).

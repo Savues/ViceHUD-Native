@@ -176,6 +176,6 @@ python tools/gen_track_metadata.py path\to\music\tracks.sqlite
 
 - 四库中文字幕与时间轴数据源自开源项目 [Veyra-LocalizationPlus](https://github.com/liusihang/Veyra-LocalizationPlus) 与 [GTAVI-LocalizationPlus-Translations](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations)（`v1.4.0` 简繁双语数据集，感谢原作者及社区翻译贡献）。
 - PS5 Payload 工具链基于 [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk)。
-- 音频流/文本存储/Scaleform 机制研究参考了开源社区项目（Leonida Cue、Radio 305 等）；局域网 Web 面板、字号同比缩放、多区包体验证与路人关闭开关等思路受益于社区热心坛友的交流与实测反馈。
+- 音频流/文本存储/Scaleform 机制研究及 `v0.11.0` 实验性路人头顶字幕设计（实例身份复核、空间定位思路、离屏回退等）参考了开源社区项目 [LeonidaCue](https://github.com/HuafengWuuuuu/LeonidaCue)（以及 Radio 305 等）；局域网 Web 面板、字号同比缩放、多区包体验证与路人关闭开关等思路受益于社区热心坛友的交流与实测反馈。
 - 内置压缩源码遵循 [zlib License](third_party/zlib/LICENSE)，测试用 JSON 库遵循 MIT License。
 - 本项目源码基于 [**MIT License**](LICENSE) 开源，仅供学习交流使用。
