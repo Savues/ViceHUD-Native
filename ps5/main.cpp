@@ -228,8 +228,8 @@ public:
     pid_t pid = -1;
     bool urgent = false;
 
-    bool read(uint64_t va, void* dst, size_t n) const {
-        if (pid <= 0 || va < 0x4000) return false;
+    int read_rc(uint64_t va, void* dst, size_t n) const {
+        if (pid <= 0 || va < 0x4000) return -2;
         auto* out = static_cast<uint8_t*>(dst);
         for (size_t off = 0; off < n;) {
             if (!urgent && g_head_urgent.load(std::memory_order_relaxed) > 0) {
@@ -240,10 +240,14 @@ public:
             pthread_mutex_lock(&g_kmem_mtx);
             int rc = kernel_proc_copyout(pid, static_cast<intptr_t>(a), out + off, k);
             pthread_mutex_unlock(&g_kmem_mtx);
-            if (rc != 0) return false;
+            if (rc != 0) return rc;
             off += k;
         }
-        return true;
+        return 0;
+    }
+
+    bool read(uint64_t va, void* dst, size_t n) const {
+        return read_rc(va, dst, n) == 0;
     }
 
     bool write(uint64_t va, const void* src, size_t n) const {
@@ -301,6 +305,35 @@ const GameProfile* detect_game_profile(const GameMem& mem) {
         }
     }
     return nullptr;
+}
+
+void log_signature_probe_diag(const GameMem& mem) {
+    static pid_t s_last_pid = -1;
+    static uint64_t s_last_ms = 0;
+    uint64_t now = mono_ms();
+    if (mem.pid == s_last_pid && now - s_last_ms < 60000ULL) return;
+    s_last_pid = mem.pid;
+    s_last_ms = now;
+
+    uint8_t elf4[4]{};
+    int rc_elf = mem.read_rc(0x400000ULL, elf4, sizeof(elf4));
+    logf("SigDiag PID=%d: hdr@0x400000 rc=%d [%02x %02x %02x %02x]",
+         static_cast<int>(mem.pid), rc_elf, elf4[0], elf4[1], elf4[2], elf4[3]);
+
+    for (const auto& p : kProfiles) {
+        uint8_t ped8[8]{};
+        uint8_t hk5[5]{};
+        int rc_ped = mem.read_rc(p.player_ped_id, ped8, sizeof(ped8));
+        int rc_hk = mem.read_rc(p.hook_site, hk5, sizeof(hk5));
+        int hk_match = (rc_hk == 0 && std::memcmp(hk5, p.orig_hook_call, 5) == 0) ? 1 : 0;
+        logf("SigDiag %s: ped@0x%llx rc=%d [%02x %02x %02x %02x %02x %02x %02x %02x] | "
+             "hook@0x%llx rc=%d [%02x %02x %02x %02x %02x] match=%d",
+             p.version_name,
+             static_cast<unsigned long long>(p.player_ped_id), rc_ped,
+             ped8[0], ped8[1], ped8[2], ped8[3], ped8[4], ped8[5], ped8[6], ped8[7],
+             static_cast<unsigned long long>(p.hook_site), rc_hk,
+             hk5[0], hk5[1], hk5[2], hk5[3], hk5[4], hk_match);
+    }
 }
 
 bool is_known_gta6_title(const char* tid) {
@@ -3558,6 +3591,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
     if (!detected) {
         logf("Unsupported GTA VI build on PID %d (neither 01.002.001 nor 01.003.001 signature matched); retrying later",
              static_cast<int>(pid));
+        log_signature_probe_diag(mem);
         return;
     }
     g_gp = detected;
