@@ -84,7 +84,7 @@ class NativeMenuController {
     bool dirty_ = true;
 
     static int tab_row_count(int t) {
-        if (t == 100) return 3;   // bilingual submenu
+        if (t == 100) return 4;   // bilingual submenu
         switch (t) {
             case 0: return 7;  // General (incl. bilingual dialogue + bar scale + bottom Y + 'Bilingual Subtitles' submenu)
             case 1: return 10; // Scrolling Lyrics
@@ -112,6 +112,7 @@ class NativeMenuController {
                 case 0: return {L.m_t0_label[6].c_str(), L.m_t0_desc[6].c_str(), cfg.bilingual_bg ? L.val_on : L.val_off};
                 case 1: return {L.m_t0_label[7].c_str(), L.m_t0_desc[7].c_str(), fmt_f("%.0f%%", cfg.bilingual_bg_alpha * 100.0f)};
                 case 2: return {L.m_t0_label[8].c_str(), L.m_t0_desc[8].c_str(), cfg.bilingual_anim ? L.val_on : L.val_off};
+                case 3: return {L.m_t0_label[10].c_str(), L.m_t0_desc[10].c_str(), fmt_f("%.0f", cfg.bilingual_line_gap)};
             }
         }
         if (t == 0) {
@@ -176,6 +177,7 @@ class NativeMenuController {
                 case 0: cfg.bilingual_bg = !cfg.bilingual_bg; return true;
                 case 1: cfg.bilingual_bg_alpha = std::clamp(cfg.bilingual_bg_alpha + dir * 0.05f, 0.0f, 0.85f); return true;
                 case 2: cfg.bilingual_anim = !cfg.bilingual_anim; return true;
+                case 3: cfg.bilingual_line_gap = std::clamp(cfg.bilingual_line_gap + dir * 1.0f, 0.0f, 25.0f); return true;
             }
             return false;
         }

@@ -137,7 +137,7 @@ struct ViceLang {
     std::string prev_lyric_nxt;
 
     // Menu items: Tab 0 (6), Tab 1 (10), Tab 2 (5), Tab 3 (7)
-    std::string m_t0_label[10], m_t0_desc[10];
+    std::string m_t0_label[11], m_t0_desc[11];
     std::string m_t1_label[10], m_t1_desc[10];
     std::string m_t2_label[5], m_t2_desc[5];
     std::string m_t3_label[7], m_t3_desc[7];
@@ -276,6 +276,7 @@ struct ViceLang {
             L.m_t0_label[7] = "背景不透明度";      L.m_t0_desc[7] = "双语底栏黑色背景的不透明度 (0%-85%，默认 55%)";
             L.m_t0_label[9] = "双语字幕";          L.m_t0_desc[9] = "底栏背景、不透明度与入场动画";
             L.m_t0_label[8] = "入场动画";          L.m_t0_desc[8] = "双语底栏出现时的 10px 上滑 + 淡入；关闭后瞬间出现（同原生字幕）";
+            L.m_t0_label[10] = "两行间距";         L.m_t0_desc[10] = "双语底栏上下两行之间的距离 (0-25，实际值随字号缩放)";
 
             L.m_t1_label[0] = "启用右侧歌词";      L.m_t1_desc[0] = "支持车载电台、耳机电台与副驾驶听歌";
             L.m_t1_label[1] = "歌词双语显示";      L.m_t1_desc[1] = "关闭后仅显示译文歌词";
@@ -382,6 +383,7 @@ struct ViceLang {
             L.m_t0_label[7] = "背景不透明度";      L.m_t0_desc[7] = "雙語底欄黑色背景的不透明度 (0%-85%，預設 55%)";
             L.m_t0_label[9] = "雙語字幕";          L.m_t0_desc[9] = "底欄背景、不透明度與入場動畫";
             L.m_t0_label[8] = "入場動畫";          L.m_t0_desc[8] = "雙語底欄出現時的 10px 上滑 + 淡入；關閉後瞬間出現（同原生字幕）";
+            L.m_t0_label[10] = "兩行間距";         L.m_t0_desc[10] = "雙語底欄上下兩行之間的距離 (0-25，實際值隨字號縮放)";
 
             L.m_t1_label[0] = "啟用右側歌詞";      L.m_t1_desc[0] = "支援車載電台、耳機電台與副駕駛聽歌";
             L.m_t1_label[1] = "歌詞雙語顯示";      L.m_t1_desc[1] = "關閉後僅顯示譯文歌詞";
@@ -488,6 +490,7 @@ struct ViceLang {
         L.m_t0_label[7] = "Backdrop Opacity";     L.m_t0_desc[7] = "Opacity of the bilingual bar backdrop (0%-85%, default 55%)";
         L.m_t0_label[9] = "Bilingual Subtitles";  L.m_t0_desc[9] = "Backdrop, opacity and entrance animation";
         L.m_t0_label[8] = "Entrance Animation";   L.m_t0_desc[8] = "10 px slide-up + fade when a line appears; off = appear instantly (like the native bar)";
+        L.m_t0_label[10] = "Line Gap";            L.m_t0_desc[10] = "Distance between the two stacked bilingual lines (0-25, scaled by the font scale)";
 
         L.m_t1_label[0] = "Right Lyrics";         L.m_t1_desc[0] = "Works in driver seat, passenger seat & in-game headphones";
         L.m_t1_label[1] = "Bilingual Lyrics";     L.m_t1_desc[1] = "Show original English lyric line below translation";

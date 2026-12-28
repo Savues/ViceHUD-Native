@@ -1744,7 +1744,7 @@ public:
     }
 
     void layout_bilingual_slots(bool animate) {
-        const float gap = 16.0f * cfg_.bilingual_font_scale;
+        const float gap = cfg_.bilingual_line_gap * cfg_.bilingual_font_scale;
         float cur_bottom = cfg_.bilingual_bottom_y;
         // Slot 0 (slot 12) anchors right onto bilingual_bottom_y; slot 1 (slot 13) stacks cleanly UPWARD!
         for (int i = 0; i < 2; ++i) {
@@ -2421,7 +2421,7 @@ public:
         }
         const int main_sz = scale_sz(40, cfg_.bilingual_font_scale);
         const int en_sz   = scale_sz(30, cfg_.bilingual_font_scale);
-        const float gap   = 16.0f * cfg_.bilingual_font_scale;
+        const float gap   = cfg_.bilingual_line_gap * cfg_.bilingual_font_scale;
 
         // Order top-to-bottom chronologically while growing UPWARD from bilingual_bottom_y:
         //   1 item  -> slot 0 (bottom, slot 12) = items[0], slot 1 hidden
