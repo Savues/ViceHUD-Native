@@ -12,8 +12,11 @@
   <a href="https://github.com/vyouweiyou/ViceHUD-TV">未越狱 PS5 显示器版 (ViceHUD-TV)</a>
 </p>
 
-![ViceHUD Native v0.10.1 游戏内实机界面](docs/images/vicehud-native-v0101-ingame.jpg)
-*PS5 实机 4K 画面：居中原生离线手柄设置面板（支持触摸板左滑呼出）、左侧警务电台实时预览与右侧双语滚动歌词实时预览。*
+![ViceHUD Native v0.12.0 游戏内 4K 设置菜单与全区预览](docs/images/vicehud-native-v0120-settings.jpg)
+*PS5 实机 4K 画面：居中离线 4K 手柄设置面板（支持触摸板左滑呼出），同步实时预览左侧双语警务电台、右侧双语滚动歌词与底部自绘 4K 双语对话底栏。*
+
+![ViceHUD Native v0.12.0 路人 NPC 头顶双语字幕实机效果](docs/images/vicehud-native-v0120-overhead-npc.jpg)
+*PS5 实机 4K 画面：实验性路人 NPC 头顶双语字幕（同时追踪两名近距离路人并自动防重叠）与底部自绘 4K 双语电台字幕。*
 
 ---
 
