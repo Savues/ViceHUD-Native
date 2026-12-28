@@ -12,7 +12,7 @@
 #define VH_MBOX_MAGIC     0x56484D424F583036ULL // "VHMBOX06"
 #define VH_STATE_MAGIC    0x5648535441543038ULL // "VHSTAT08" (v0.12.0: 14 text slots incl. dual bilingual slots 12..13)
 
-#define VH_MAX_RECTS       8
+#define VH_MAX_RECTS       10
 #define VH_MAX_TEXTS       14
 #define VH_LYRIC_SLOT_MIN  3  // Slots 3..7 are children of lyric_clip Sprite (5-row recycled pool)
 #define VH_LYRIC_SLOT_MAX  7
@@ -27,6 +27,7 @@
 #define VH_TF_HUG_STRIP     (1u << 2) // auto-hug bg_rect_idx & bar_rect_idx to measured_w/h (police strips)
 #define VH_TF_FADE_HIDE     (1u << 3) // auto-hide once animation ends at alpha <= 0.01
 #define VH_TF_FROM_EXPLICIT (1u << 4) // on new anim_seq, start from (from_x, from_y, from_alpha) instead of live cur
+#define VH_TF_BG_CENTER     (1u << 5) // center the hugged backdrop inside the slot width (centered text)
 
 // Rect slot flags
 #define VH_RF_VISIBLE       (1u << 0)

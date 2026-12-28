@@ -1594,9 +1594,11 @@ class PoliceCardBridge {
     static constexpr int kBilSlots[2] = {VH_BILINGUAL_SLOT, VH_BILINGUAL_SLOT2};
     static constexpr float kBilWidth = 2640.0f;
     static constexpr float kBilX = 600.0f;
+    static constexpr int   kBilBgRect[2] = {8, 9};  // backdrops for bilingual slots 12/13
     bool bil_visible_[2] = {false, false};
     std::string bil_last_html_[2];
     float bil_h_[2] = {92.0f, 92.0f};
+    float bil_bg_last_ = -1.0f;  // last applied bilingual_bg_alpha (forces redraw on change)
     uint64_t bil_expire_ms_ = 0;
     uint64_t bil_fade_until_ms_[2] = {0, 0};
 
@@ -1978,7 +1980,7 @@ public:
             shadow_mb_.texts[i].shadow_alpha_mul = 0.88f;
         }
         // Mark rects 0..5 as owned by police strips (slots 0..2), rects 6..7 by tactical pill (slot 9)
-        for (int i = 0; i < 8; ++i) {
+        for (int i = 0; i < VH_MAX_RECTS; ++i) {
             shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
         }
         for (int i = 0; i < 3; ++i) {
@@ -2163,6 +2165,13 @@ public:
     void set_bilingual_bottom(const std::vector<BilBottomLine>& items,
                               uint32_t hold_ms, uint64_t now) {
         if (!installed || menu_mode_ || items.empty()) return;
+        const float bil_sig = cfg_.bilingual_bg ? cfg_.bilingual_bg_alpha : 0.0f;
+        if (std::fabs(bil_sig - bil_bg_last_) > 0.001f) {
+            bil_bg_last_ = bil_sig;
+            bil_last_html_[0].clear();
+            bil_last_html_[1].clear();
+            dirty_ = true;
+        }
         const int main_sz = scale_sz(40, cfg_.bilingual_font_scale);
         const int en_sz   = scale_sz(30, cfg_.bilingual_font_scale);
         const float gap   = 16.0f * cfg_.bilingual_font_scale;
@@ -2208,7 +2217,9 @@ public:
             float target_y = std::max(80.0f, cur_bottom - bil_h_[i]);
             cur_bottom = target_y - gap;
 
-            s.bg_rect_idx = -1;
+            const bool bil_bg = cfg_.bilingual_bg && (cfg_.bilingual_bg_alpha > 0.001f);
+            s.bg_rect_idx = static_cast<int16_t>(kBilBgRect[i]);
+            s.bg_alpha = bil_bg ? cfg_.bilingual_bg_alpha : 0.0f;
             s.bar_rect_idx = -1;
             s.shadow_dx = 3.0f;
             s.shadow_dy = 3.0f;
@@ -2218,14 +2229,15 @@ public:
             s.w = kBilWidth;
             s.alpha = 1.0f;
             if (fresh) {
-                s.flags = VH_TF_VISIBLE | VH_TF_SHADOW | (cfg_.reduced_motion ? 0u : VH_TF_FROM_EXPLICIT);
+                s.flags = VH_TF_VISIBLE | VH_TF_SHADOW | VH_TF_HUG_STRIP | VH_TF_BG_CENTER |
+                          (cfg_.reduced_motion ? 0u : VH_TF_FROM_EXPLICIT);
                 s.from_x = s.x;
                 s.from_y = target_y + (bil_visible_[i] ? 0.0f : 10.0f);
                 s.from_alpha = bil_visible_[i] ? 0.85f : 0.0f;
                 s.anim_dur_ms = cfg_.reduced_motion ? 0u : 110u;
                 s.anim_seq++;
             } else {
-                s.flags = VH_TF_VISIBLE | VH_TF_SHADOW;
+                s.flags = VH_TF_VISIBLE | VH_TF_SHADOW | VH_TF_HUG_STRIP | VH_TF_BG_CENTER;
             }
             bil_visible_[i] = true;
             bil_fade_until_ms_[i] = 0;
@@ -3265,7 +3277,8 @@ public:
 
         // 7. Bottom Live Preview for Custom 4K Bilingual Bar (slot 12, bottom-anchored to bilingual_bottom_y)
         shadow_mb_.texts[VH_BILINGUAL_SLOT2].flags = 0;
-        const bool show_bil_prev = cfg_.enabled && (cfg_.bilingual_dialogue || (ms.tab == 0 && (ms.row == 2 || ms.row == 3)));
+        const bool show_bil_prev = cfg_.enabled && (cfg_.bilingual_dialogue ||
+                                   (ms.tab == 0 && (ms.row == 2 || ms.row == 3 || ms.row == 6 || ms.row == 7)));
         if (show_bil_prev) {
             const int main_sz = scale_sz(40, cfg_.bilingual_font_scale);
             const int en_sz   = scale_sz(30, cfg_.bilingual_font_scale);
@@ -3277,13 +3290,16 @@ public:
                 en_sz, "#CBD5E1", prev_en, true, VH_HTML_CAP - 1);
             float est_h = estimate_bilingual_height(g_lang.tag_npc, bbuilt.kept_text, bbuilt.kept_en, main_sz, en_sz);
             float prev_y = std::max(1480.0f, cfg_.bilingual_bottom_y - est_h);
+            const bool prev_bg = cfg_.bilingual_bg && (cfg_.bilingual_bg_alpha > 0.001f);
             auto& bs = shadow_mb_.texts[VH_BILINGUAL_SLOT];
-            bs.bg_rect_idx = -1;
+            bs.bg_rect_idx = static_cast<int16_t>(kBilBgRect[0]);
+            bs.bg_alpha = prev_bg ? cfg_.bilingual_bg_alpha : 0.0f;
             bs.bar_rect_idx = -1;
             bs.shadow_dx = 3.0f;
             bs.shadow_dy = 3.0f;
             bs.shadow_alpha_mul = 0.90f;
-            set_txt(VH_BILINGUAL_SLOT, bbuilt.html, kBilX, prev_y, kBilWidth, 1.0f, VH_TF_SHADOW);
+            set_txt(VH_BILINGUAL_SLOT, bbuilt.html, kBilX, prev_y, kBilWidth, 1.0f,
+                    VH_TF_SHADOW | VH_TF_HUG_STRIP | VH_TF_BG_CENTER);
         } else {
             shadow_mb_.texts[VH_BILINGUAL_SLOT].flags = 0;
         }
@@ -3317,7 +3333,7 @@ public:
 
         // 2. Restore normal rect ownership and clear all menu/preview text flags
         have_last_flushed_ = false;
-        for (int i = 0; i < 8; ++i) shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
+        for (int i = 0; i < VH_MAX_RECTS; ++i) shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
         for (int i = 0; i < VH_MAX_TEXTS; ++i) shadow_mb_.texts[i].flags = 0;
         for (int i = 0; i < 3; ++i) {
             shadow_mb_.texts[i].bg_rect_idx = static_cast<int16_t>(i);

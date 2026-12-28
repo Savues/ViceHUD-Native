@@ -4,10 +4,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LLVM_BIN = Path(os.environ.get("LLVM_MINGW_BIN", r"E:\PS5\Toolchain\llvm-mingw-20261215-ucrt-x86_64\bin"))
-CC = str(LLVM_BIN / "clang.exe")
-LD = str(LLVM_BIN / "ld.lld.exe")
-OC = str(LLVM_BIN / "llvm-objcopy.exe")
-RE = str(LLVM_BIN / "llvm-readelf.exe")
+# Tool names carry .exe on Windows and no suffix on POSIX hosts.
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+CC = str(LLVM_BIN / ("clang" + EXE_SUFFIX))
+LD = str(LLVM_BIN / ("ld.lld" + EXE_SUFFIX))
+OC = str(LLVM_BIN / ("llvm-objcopy" + EXE_SUFFIX))
+RE = str(LLVM_BIN / ("llvm-readelf" + EXE_SUFFIX))
 
 out_dir = ROOT / "build-ps5"
 out_dir.mkdir(parents=True, exist_ok=True)
