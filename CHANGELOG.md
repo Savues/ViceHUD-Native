@@ -2,7 +2,33 @@
 
 All notable changes to **ViceHUD Native** are documented in this file.
 
-> **Database Compatibility**: Releases `v0.5.3` through `v0.11.0` share the `VHUD01LE` / `VHB1` compressed index schema. **`v0.11.0`** upgrades the bundled 4-library subtitle database to upstream **`GTAVI-LocalizationPlus-Translations v1.4.0`** (`1,265,428` cues) and adds an official **Traditional Chinese (`zh-Hant`)** subtitle pack alongside **Simplified Chinese (`zh-Hans`)**. The `zh-Hans` `v1.4.0` index remains backward-compatible with older ELFs, while the `zh-Hant` index requires **`v0.11.0+`** ELF (auto-switches police labels, tactical pills, and startup toast to Traditional Chinese).
+> **Database Compatibility**: Releases `v0.5.3` through `v0.12.0` share the `VHUD01LE` / `VHB1` compressed index schema. **`v0.12.0`** introduces **zero database changes** compared to `v0.11.0` (`v1.4.0` `zh-Hans` & `zh-Hant` indexes remain unchanged, and all `1,265,428` cues already store English originals for the new bilingual dialogue mode). Existing `v0.11.0` users only need to replace `ViceHUD-Native.elf`.
+
+---
+
+## [v0.12.0] - 2026-12-28
+
+### Added
+- **Full ASLR/PIE Support + PS5 FW 14.42 + Safe Self-Escalation** (fixes Issues [#1](https://github.com/vyouweiyou/ViceHUD-Native/issues/1) & [#2](https://github.com/vyouweiyou/ViceHUD-Native/issues/2); huge thanks to `@abendale89` and `@Savues` for live diagnostic testing!):
+  - Converted all three in-process stubs (`ps5/sub_stub.c`, `ps5/card_stub.c`, `ps5/pad_stub.c`) to 100% position-independent `-fPIE` (`gen_card_stub.py` enforces exclusively RIP-relative relocations and zero `.got`/`.plt`/`.rela`).
+  - Added runtime `get_eboot_mapbase()` + `relocate_game_profile()` (`ps5/game_profile.h`) to automatically relocate all 44 `eboot.bin` addresses for fPKG/repackaged builds loaded at arbitrary ASLR bases (live-verified on FW `14.22` `PPSA38500` at `0x61fc8000` and FW `14.42` `PPSA01547` at `0x5a8e0000`).
+  - Rebuilt payload startup against latest upstream `ps5-payload-sdk` `crt1.o` (adding FW `14.42` support) with safe optional self-escalation when `getuid() != 0`.
+- **Full-Channel Bilingual Dialogue Mode (`bilingual_dialogue`, Opt-In, Default `false`)**:
+  - Expanded Scaleform GFx protocol to **14 text slots** (`VH_BILINGUAL_SLOT = 12`, `VH_BILINGUAL_SLOT2 = 13`, bumped `VH_STATE_MAGIC` to `VHSTAT08` for seamless live hot-upgrade; `0 B` added to `card_stub.c`, `sizeof(VhMailbox) = 7,960 B <= 8,192 B`).
+  - When enabled, replaces the native bottom subtitle bar with a **custom bottom-anchored 4K bilingual bar** (up to **2 simultaneous bilingual lines** honoring `npc_max_lines = 1 / 2`, stacking cleanly **upward** from the bottom baseline using exact Scaleform `measured_h`), while also appending smaller `#CBD5E1` English originals below left police cards and experimental NPC overhead bubbles (with bilingual bounding-box layout & collision checks in `PlacementEngine`).
+  - Added customizable **`bilingual_font_scale`** (`0.70x–1.60x`, default `1.00x`) and **`bilingual_bottom_y`** (`1650–2145`, default `2100` near the screen edge to stay clear of native subtitles) in both the 4K gamepad menu (with live bottom preview!) and LAN Web UI.
+- **2-Second Story Inter-Line Cooldown (`story_hold` + `Reason::StoryCooldown`)**:
+  - Prevents radio DJ and NPC chatter from jumping into brief 0.3–1.2 s gaps between consecutive main-story lines, while keeping `story_cooldown` separate from `story_active` in `PlacementEngine` so NPC lines started during cooldown resume immediately after cooldown ends.
+- **Multi-Language Engine (`ViceLang`) + Zero-Recompile `/data/vicehud/lang.ini`**:
+  - Added `ps5/vice_lang.h` with built-in **Simplified Chinese (`zh-Hans`)**, **Traditional Chinese (`zh-Hant`, now including the full 4K gamepad menu)**, and **English (`en`, pure-ASCII safe default for any non-Chinese `.vhi` such as `:ko`/`:ja`/`:ru`, with wider 1460 px 4K menu)**.
+  - Supports external UTF-8 `/data/vicehud/lang.ini` overrides for every HUD label, 4K menu item/description, tactical alert, and `+kw1|kw2` custom tactical keyword append; added `lang/en.ini`, `lang/zh-Hans.ini`, `lang/zh-Hant.ini` templates and [`docs/MULTILANG.md`](docs/MULTILANG.md).
+  - Upgraded LAN Web UI (`ps5/web_settings.h`) with live `简体 / 繁體 / EN` switching, runtime status banner (`/api/status`: build, ASLR mapbase, DB tag, active HUD language, `lang.ini` status), `ui_lang` override, and clearer `npc_min_gain` guidance.
+  - Upgraded `tools/build_index.py` with `--lang`, `--lang-dir` auto-discovery (enforcing unique 1-to-1 channel mapping and strict missing-channel checks unless `--allow-partial-lang`), case-insensitive SQLite column resolution, and `--text-column`.
+
+### Fixed & Hardened
+- **Strict 447-Byte Scaleform HTML Budgeting (`ps5/gfx_html.h`)**: All 9 GFx HTML builders (bilingual bottom slots, police cards, overhead NPCs, lyrics, song/station banner, tactical pill, and 4K menu header/rows/footer) strictly enforce `<= 447 B` with balanced closing `</font></p>` tags and bidirectional space recycling; eliminated external format-string `snprintf` risk on `menu_more_fmt`.
+- **Native Menu & Concurrency Hardening**: Eliminated null-pointer risk on default `MenuItemView` / `MenuRenderState`, added monotonic generation counters (`gen`) to guard 60 Hz `HeadTrackerThread` commits/hides against stale snapshots, unified bottom-subtitle state resets (`clear_bottom_state`) across hot-reload / pause / menu / story transitions, and updated `StationNameCache` to accept all native BMP scripts (including Korean Hangul and Russian Cyrillic).
+- **Web HTTP & Atomic Config Persistence (`ps5/web_proto.h`, `ps5/vice_config.h`)**: Implemented full HTTP header + `Content-Length` loop reading (rejecting duplicate `Content-Length`, `Transfer-Encoding`, and oversized payloads), strict typed JSON validation (rejecting `NaN`/`Infinity`, leading-zero integers, malformed values, and partial bodies), atomic `.tmp` write-and-rename config saves serialized under `g_cfg_mtx`, UTF-8 safe `RuntimeStatus` truncation, and aligned Web gain sliders (`step=0.001`) so default `0.016` is never silently altered.
 
 ---
 

@@ -1,0 +1,780 @@
+#pragma once
+// Budget-aware Scaleform GFx HTML formatting helpers for ViceHUD Native.
+// Strictly guarantees every rendered HTML payload fits within VH_HTML_CAP - 1 (447 B)
+// without ever splitting UTF-8 codepoints, HTML entities, or closing </font></p> tags.
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+namespace vicehud_html {
+
+inline std::string truncate_utf8(const std::string& s, size_t max_bytes) {
+    if (s.size() <= max_bytes) return s;
+    size_t n = max_bytes;
+    while (n > 0 && (static_cast<uint8_t>(s[n]) & 0xc0u) == 0x80u) --n;
+    return s.substr(0, n);
+}
+
+inline std::string html_escape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 16);
+    for (char c : s) {
+        if (c == '&') out += "&amp;";
+        else if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;";
+        else if (c == '\r' || c == '\n') out.push_back(' ');
+        else out.push_back(c);
+    }
+    return out;
+}
+
+inline size_t escaped_byte_len(char c) {
+    if (c == '&') return 5;
+    if (c == '<' || c == '>') return 4;
+    return 1;
+}
+
+// Truncates raw UTF-8 text at codepoint boundaries so that html_escape(result).size() <= max_escaped_bytes.
+// Optionally appends "..." when truncated and space allows (>= 6 bytes).
+inline std::string fit_escaped_utf8(const std::string& raw, size_t max_escaped_bytes,
+                                    std::string* out_raw_kept = nullptr,
+                                    bool ellipsis_on_trunc = true) {
+    if (max_escaped_bytes == 0 || raw.empty()) {
+        if (out_raw_kept) out_raw_kept->clear();
+        return {};
+    }
+    size_t total_esc = 0;
+    for (char c : raw) total_esc += escaped_byte_len(c);
+    if (total_esc <= max_escaped_bytes) {
+        if (out_raw_kept) *out_raw_kept = raw;
+        return html_escape(raw);
+    }
+
+    const bool use_dots = ellipsis_on_trunc && max_escaped_bytes >= 6;
+    const size_t limit = use_dots ? (max_escaped_bytes - 3) : max_escaped_bytes;
+
+    size_t pos = 0;
+    size_t used_esc = 0;
+    size_t last_ok_pos = 0;
+    while (pos < raw.size()) {
+        uint8_t lead = static_cast<uint8_t>(raw[pos]);
+        size_t cp_len = 1;
+        if ((lead & 0x80u) == 0x00u) cp_len = 1;
+        else if ((lead & 0xE0u) == 0xC0u) cp_len = 2;
+        else if ((lead & 0xF0u) == 0xE0u) cp_len = 3;
+        else if ((lead & 0xF8u) == 0xF0u) cp_len = 4;
+        if (pos + cp_len > raw.size()) break;
+
+        size_t cp_esc = 0;
+        for (size_t k = 0; k < cp_len; ++k) cp_esc += escaped_byte_len(raw[pos + k]);
+        if (used_esc + cp_esc > limit) break;
+        used_esc += cp_esc;
+        pos += cp_len;
+        last_ok_pos = pos;
+    }
+
+    std::string kept = raw.substr(0, last_ok_pos);
+    while (!kept.empty() && kept.back() == ' ') kept.pop_back();
+    if (use_dots && !kept.empty()) kept += "...";
+    if (out_raw_kept) *out_raw_kept = kept;
+    return html_escape(kept);
+}
+
+// Escape multi-line text (converting '\n' to "<br/>") within max_escaped_bytes.
+inline std::string fit_escaped_multiline(const std::string& raw, size_t max_escaped_bytes,
+                                         std::string* out_raw_kept = nullptr) {
+    if (max_escaped_bytes == 0 || raw.empty()) {
+        if (out_raw_kept) out_raw_kept->clear();
+        return {};
+    }
+    std::string out;
+    std::string kept;
+    size_t pos = 0;
+    size_t used = 0;
+    while (pos < raw.size()) {
+        if (raw[pos] == '\n') {
+            if (used + 5 > max_escaped_bytes) break;
+            out += "<br/>";
+            kept.push_back('\n');
+            used += 5;
+            ++pos;
+            continue;
+        }
+        if (raw[pos] == '\r') {
+            ++pos;
+            continue;
+        }
+        uint8_t lead = static_cast<uint8_t>(raw[pos]);
+        size_t cp_len = 1;
+        if ((lead & 0x80u) == 0x00u) cp_len = 1;
+        else if ((lead & 0xE0u) == 0xC0u) cp_len = 2;
+        else if ((lead & 0xF0u) == 0xE0u) cp_len = 3;
+        else if ((lead & 0xF8u) == 0xF0u) cp_len = 4;
+        if (pos + cp_len > raw.size()) break;
+
+        size_t cp_esc = 0;
+        for (size_t k = 0; k < cp_len; ++k) cp_esc += escaped_byte_len(raw[pos + k]);
+        if (used + cp_esc > max_escaped_bytes) break;
+        for (size_t k = 0; k < cp_len; ++k) {
+            char c = raw[pos + k];
+            if (c == '&') out += "&amp;";
+            else if (c == '<') out += "&lt;";
+            else if (c == '>') out += "&gt;";
+            else out.push_back(c);
+            kept.push_back(c);
+        }
+        used += cp_esc;
+        pos += cp_len;
+    }
+    if (out_raw_kept) *out_raw_kept = kept;
+    return out;
+}
+
+inline size_t measure_escaped_multiline(const std::string& raw) {
+    size_t used = 0;
+    for (char c : raw) {
+        if (c == '\n') used += 5;
+        else if (c == '\r') continue;
+        else used += escaped_byte_len(c);
+    }
+    return used;
+}
+
+inline bool is_scaleform_safe_text(const std::string& s) {
+    if (s.empty()) return false;
+    for (size_t i = 0; i < s.size();) {
+        uint8_t c = static_cast<uint8_t>(s[i]);
+        if (c < 0x80u) {
+            ++i;
+            continue;
+        }
+        uint32_t cp = 0;
+        size_t n = 0;
+        if ((c & 0xe0u) == 0xc0u && i + 1 < s.size()) {
+            cp = ((c & 0x1fu) << 6) | (static_cast<uint8_t>(s[i + 1]) & 0x3fu);
+            n = 2;
+        } else if ((c & 0xf0u) == 0xe0u && i + 2 < s.size()) {
+            cp = ((c & 0x0fu) << 12) | ((static_cast<uint8_t>(s[i + 1]) & 0x3fu) << 6) |
+                 (static_cast<uint8_t>(s[i + 2]) & 0x3fu);
+            n = 3;
+        } else if ((c & 0xf8u) == 0xf0u && i + 3 < s.size()) {
+            cp = ((c & 0x07u) << 18) | ((static_cast<uint8_t>(s[i + 1]) & 0x3fu) << 12) |
+                 ((static_cast<uint8_t>(s[i + 2]) & 0x3fu) << 6) | (static_cast<uint8_t>(s[i + 3]) & 0x3fu);
+            n = 4;
+        } else {
+            return false;
+        }
+        bool ok = (cp <= 0x024fu) ||
+                  (cp >= 0x2000u && cp <= 0x206fu) ||
+                  (cp >= 0x3000u && cp <= 0x9fffu) ||
+                  (cp >= 0xff00u && cp <= 0xffefu);
+        if (!ok) return false;
+        i += n;
+    }
+    return true;
+}
+
+// Validates native in-game strings (e.g. radio station names read directly from GTA VI's active text_store).
+// Allows all Unicode BMP scripts (Latin, CJK, Hangul, Cyrillic, Greek, etc.) since the active game font owns them,
+// while rejecting malformed UTF-8, control chars (<0x20), and 4-byte emoji/supplementary plane codepoints.
+inline bool is_valid_native_bmp_text(const std::string& s) {
+    if (s.empty()) return false;
+    for (size_t i = 0; i < s.size();) {
+        uint8_t c = static_cast<uint8_t>(s[i]);
+        if (c < 0x20u) return false;
+        if (c < 0x80u) {
+            ++i;
+            continue;
+        }
+        if ((c & 0xe0u) == 0xc0u && i + 1 < s.size() && (static_cast<uint8_t>(s[i + 1]) & 0xc0u) == 0x80u) {
+            i += 2;
+            continue;
+        }
+        if ((c & 0xf0u) == 0xe0u && i + 2 < s.size() &&
+            (static_cast<uint8_t>(s[i + 1]) & 0xc0u) == 0x80u &&
+            (static_cast<uint8_t>(s[i + 2]) & 0xc0u) == 0x80u) {
+            i += 3;
+            continue;
+        }
+        return false; // Reject invalid UTF-8 or 4-byte supplementary/emoji
+    }
+    return true;
+}
+
+struct RenderedParts {
+    std::string html;
+    std::string kept_text;
+    std::string kept_en;
+};
+
+// Shared two-line budget allocator that recycles unused space in both directions.
+inline void allocate_bilingual_pair(const std::string& primary,
+                                    const std::string& secondary,
+                                    size_t text_budget,
+                                    size_t min_secondary,
+                                    size_t primary_pct,
+                                    std::string& out_esc_p,
+                                    std::string& out_esc_s,
+                                    std::string* kept_p = nullptr,
+                                    std::string* kept_s = nullptr) {
+    const std::string full_p = html_escape(primary);
+    const std::string full_s = html_escape(secondary);
+    if (full_p.size() + full_s.size() <= text_budget) {
+        out_esc_p = full_p;
+        out_esc_s = full_s;
+        if (kept_p) *kept_p = primary;
+        if (kept_s) *kept_s = secondary;
+        return;
+    }
+    if (full_p.size() + min_secondary <= text_budget) {
+        out_esc_p = full_p;
+        if (kept_p) *kept_p = primary;
+        out_esc_s = fit_escaped_utf8(secondary, text_budget - out_esc_p.size(), kept_s, true);
+        return;
+    }
+    if (full_s.size() + 48 <= text_budget) {
+        out_esc_s = full_s;
+        if (kept_s) *kept_s = secondary;
+        out_esc_p = fit_escaped_utf8(primary, text_budget - out_esc_s.size(), kept_p, true);
+        return;
+    }
+    size_t p_cap = std::max<size_t>(48, (text_budget * primary_pct) / 100);
+    if (p_cap + min_secondary <= text_budget) {
+        out_esc_p = fit_escaped_utf8(primary, p_cap, kept_p, true);
+        size_t s_budget = (text_budget > out_esc_p.size()) ? (text_budget - out_esc_p.size()) : 0;
+        if (s_budget >= min_secondary) {
+            out_esc_s = fit_escaped_utf8(secondary, s_budget, kept_s, true);
+            return;
+        }
+    }
+    out_esc_p = fit_escaped_utf8(primary, text_budget, kept_p, true);
+    out_esc_s.clear();
+    if (kept_s) kept_s->clear();
+}
+
+// Shared budget allocator for "<prefix_tag><text><optional_en></p>" templates.
+// Guarantees html.size() <= max_bytes with intact HTML tags & closing </font></p>.
+inline RenderedParts build_tagged_bilingual_html(const char* align,
+                                                 const std::string& tag,
+                                                 const std::string& tag_hex,
+                                                 int text_sz,
+                                                 const char* text_color,
+                                                 const std::string& text,
+                                                 int en_sz,
+                                                 const char* en_color,
+                                                 const std::string& en,
+                                                 bool want_bilingual,
+                                                 size_t max_bytes = 447) {
+    RenderedParts res{};
+    const std::string open_p = std::string("<p align=\"") + align + "\">";
+    const std::string close_p = "</p>";
+    const std::string text_open = "<font face=\"$font0\" size=\"" + std::to_string(text_sz) +
+                                  "\" color=\"" + text_color + "\">";
+    const std::string text_close = "</font>";
+    const std::string en_open = "<br/><font face=\"$font0\" size=\"" + std::to_string(en_sz) +
+                                "\" color=\"" + en_color + "\">";
+    const std::string en_close = "</font>";
+
+    std::string tag_open, tag_close;
+    std::string esc_tag;
+    if (!tag.empty()) {
+        tag_open = "<font face=\"$font1\" size=\"" + std::to_string(text_sz) +
+                   "\" color=\"" + tag_hex + "\"><b>";
+        tag_close = ": </b></font>";
+        esc_tag = fit_escaped_utf8(tag, 36, nullptr, false);
+    }
+
+    size_t base_overhead = open_p.size() + close_p.size() +
+                           (esc_tag.empty() ? 0 : (tag_open.size() + esc_tag.size() + tag_close.size())) +
+                           text_open.size() + text_close.size();
+    if (base_overhead >= max_bytes) {
+        esc_tag.clear();
+        base_overhead = open_p.size() + close_p.size() + text_open.size() + text_close.size();
+        if (base_overhead >= max_bytes) return res;
+    }
+
+    const size_t avail = max_bytes - base_overhead;
+    const bool allow_en = want_bilingual && !en.empty() && en != text && is_scaleform_safe_text(en);
+    const size_t en_overhead = en_open.size() + en_close.size();
+
+    std::string esc_text;
+    std::string esc_en;
+    if (allow_en && avail > en_overhead + 16) {
+        allocate_bilingual_pair(text, en, avail - en_overhead, 24, 58,
+                                esc_text, esc_en, &res.kept_text, &res.kept_en);
+        if (esc_en.empty()) {
+            esc_text = fit_escaped_utf8(text, avail, &res.kept_text, true);
+        }
+    } else {
+        esc_text = fit_escaped_utf8(text, avail, &res.kept_text, true);
+    }
+
+    res.html.reserve(max_bytes);
+    res.html += open_p;
+    if (!esc_tag.empty()) {
+        res.html += tag_open;
+        res.html += esc_tag;
+        res.html += tag_close;
+    }
+    res.html += text_open;
+    res.html += esc_text;
+    res.html += text_close;
+    if (!esc_en.empty()) {
+        res.html += en_open;
+        res.html += esc_en;
+        res.html += en_close;
+    }
+    res.html += close_p;
+    return res;
+}
+
+inline RenderedParts build_npc_head_html(const std::string& wrapped_text,
+                                         const std::string& wrapped_en,
+                                         int sz,
+                                         int en_sz,
+                                         bool want_bilingual,
+                                         size_t max_bytes = 447) {
+    RenderedParts res{};
+    const std::string open_p = "<p align=\"center\">";
+    const std::string close_p = "</p>";
+    const std::string text_open = "<font face=\"$font0\" size=\"" + std::to_string(sz) + "\" color=\"#FFFFFF\">";
+    const std::string text_close = "</font>";
+    const std::string en_open = "<br/><font face=\"$font0\" size=\"" + std::to_string(en_sz) + "\" color=\"#CBD5E1\">";
+    const std::string en_close = "</font>";
+
+    const size_t base_overhead = open_p.size() + close_p.size() + text_open.size() + text_close.size();
+    if (base_overhead >= max_bytes) return res;
+    const size_t avail = max_bytes - base_overhead;
+    const size_t en_overhead = en_open.size() + en_close.size();
+    const bool allow_en = want_bilingual && !wrapped_en.empty() && wrapped_en != wrapped_text &&
+                          is_scaleform_safe_text(wrapped_en);
+
+    std::string esc_text;
+    std::string esc_en;
+    if (allow_en && avail > en_overhead + 16) {
+        const size_t text_budget = avail - en_overhead;
+        const size_t full_p_len = measure_escaped_multiline(wrapped_text);
+        const size_t full_e_len = measure_escaped_multiline(wrapped_en);
+        if (full_p_len + full_e_len <= text_budget) {
+            esc_text = fit_escaped_multiline(wrapped_text, full_p_len, &res.kept_text);
+            esc_en = fit_escaped_multiline(wrapped_en, full_e_len, &res.kept_en);
+        } else if (full_p_len + 20 <= text_budget) {
+            esc_text = fit_escaped_multiline(wrapped_text, full_p_len, &res.kept_text);
+            esc_en = fit_escaped_multiline(wrapped_en, text_budget - esc_text.size(), &res.kept_en);
+        } else if (full_e_len + 48 <= text_budget) {
+            esc_en = fit_escaped_multiline(wrapped_en, full_e_len, &res.kept_en);
+            esc_text = fit_escaped_multiline(wrapped_text, text_budget - esc_en.size(), &res.kept_text);
+        } else {
+            size_t primary_cap = std::max<size_t>(48, (text_budget * 58) / 100);
+            esc_text = fit_escaped_multiline(wrapped_text, primary_cap, &res.kept_text);
+            size_t en_budget = (text_budget > esc_text.size()) ? (text_budget - esc_text.size()) : 0;
+            if (en_budget >= 20) {
+                esc_en = fit_escaped_multiline(wrapped_en, en_budget, &res.kept_en);
+            } else {
+                esc_text = fit_escaped_multiline(wrapped_text, avail, &res.kept_text);
+            }
+        }
+    } else {
+        esc_text = fit_escaped_multiline(wrapped_text, avail, &res.kept_text);
+    }
+
+    res.html.reserve(max_bytes);
+    res.html += open_p + text_open + esc_text + text_close;
+    if (!esc_en.empty()) {
+        res.html += en_open + esc_en + en_close;
+    }
+    res.html += close_p;
+    return res;
+}
+
+inline std::string build_lyric_html(const std::string& zh, const std::string& en,
+                                    int zh_sz, int en_sz, bool bold,
+                                    const char* zh_col, const char* en_col,
+                                    size_t max_bytes = 447) {
+    if (zh.empty() && en.empty()) return {};
+    const std::string open_p = "<p align=\"right\">";
+    const std::string close_p = "</p>";
+    if (!zh.empty()) {
+        const std::string z_open = std::string("<font face=\"") + (bold ? "$font1" : "$font0") + "\" size=\"" +
+                                   std::to_string(zh_sz) + "\" color=\"" + zh_col + "\">" + (bold ? "<b>" : "");
+        const std::string z_close = std::string(bold ? "</b>" : "") + "</font>";
+        const std::string e_open = "<br/><font face=\"$font0\" size=\"" + std::to_string(en_sz) +
+                                   "\" color=\"" + en_col + "\">";
+        const std::string e_close = "</font>";
+        size_t base_ov = open_p.size() + close_p.size() + z_open.size() + z_close.size();
+        if (base_ov >= max_bytes) return {};
+        size_t avail = max_bytes - base_ov;
+        bool show_en = !en.empty() && en != zh && is_scaleform_safe_text(en);
+        size_t e_ov = e_open.size() + e_close.size();
+
+        std::string esc_zh, esc_en;
+        if (show_en && avail > e_ov + 16) {
+            allocate_bilingual_pair(zh, en, avail - e_ov, 20, 56, esc_zh, esc_en);
+            if (esc_en.empty()) esc_zh = fit_escaped_utf8(zh, avail, nullptr, true);
+        } else {
+            esc_zh = fit_escaped_utf8(zh, avail, nullptr, true);
+        }
+        std::string out = open_p + z_open + esc_zh + z_close;
+        if (!esc_en.empty()) out += e_open + esc_en + e_close;
+        out += close_p;
+        return out;
+    }
+    if (is_scaleform_safe_text(en)) {
+        const std::string e_open = "<font face=\"$font0\" size=\"" + std::to_string(std::max(12, zh_sz - 2)) +
+                                   "\" color=\"" + zh_col + "\">";
+        const std::string e_close = "</font>";
+        size_t base_ov = open_p.size() + close_p.size() + e_open.size() + e_close.size();
+        if (base_ov >= max_bytes) return {};
+        return open_p + e_open + fit_escaped_utf8(en, max_bytes - base_ov, nullptr, true) + e_close + close_p;
+    }
+    return {};
+}
+
+inline std::string build_song_banner_html(const std::string& title,
+                                          const std::string& artist,
+                                          const std::string& station,
+                                          int t_sz, int s_sz,
+                                          size_t max_bytes = 447) {
+    if (title.empty() && artist.empty() && station.empty()) return {};
+    const std::string open_p = "<p align=\"right\">";
+    const std::string close_p = "</p>";
+    const std::string t_open = "<font face=\"$font1\" size=\"" + std::to_string(t_sz) + "\" color=\"#FFFFFF\"><b>";
+    const std::string t_close = "</b></font>";
+    const std::string s_open = std::string(title.empty() ? "" : "<br/>") +
+                               "<font face=\"$font0\" size=\"" + std::to_string(s_sz) + "\" color=\"#CBD5E1\">";
+    const std::string s_close = "</font>";
+    const std::string dot_sep = "  <font color=\"#38BDF8\">·</font>  ";
+    const std::string st_open = "<font color=\"#38BDF8\">";
+    const std::string st_close = "</font>";
+
+    size_t fixed = open_p.size() + close_p.size();
+    if (!title.empty()) fixed += t_open.size() + t_close.size();
+    bool has_sub = (!artist.empty() || !station.empty());
+    if (has_sub) fixed += s_open.size() + s_close.size();
+    if (!station.empty()) fixed += st_open.size() + st_close.size();
+    if (!artist.empty() && !station.empty()) fixed += dot_sep.size();
+    if (fixed >= max_bytes) return {};
+
+    size_t rem = max_bytes - fixed;
+    std::string esc_t, esc_a, esc_st;
+    if (!title.empty()) {
+        size_t reserve_sub = has_sub ? std::min<size_t>(rem / 2, 72) : 0;
+        size_t t_cap = (rem > reserve_sub) ? (rem - reserve_sub) : rem;
+        esc_t = fit_escaped_utf8(title, std::min<size_t>(t_cap, 96), nullptr, true);
+        rem -= esc_t.size();
+    }
+    if (!artist.empty() && !station.empty()) {
+        size_t st_cap = std::min<size_t>(48, rem / 2);
+        esc_st = fit_escaped_utf8(station, st_cap, nullptr, true);
+        rem -= esc_st.size();
+        esc_a = fit_escaped_utf8(artist, rem, nullptr, true);
+    } else if (!artist.empty()) {
+        esc_a = fit_escaped_utf8(artist, rem, nullptr, true);
+    } else if (!station.empty()) {
+        esc_st = fit_escaped_utf8(station, rem, nullptr, true);
+    }
+
+    std::string out = open_p;
+    if (!esc_t.empty()) out += t_open + esc_t + t_close;
+    if (!esc_a.empty() || !esc_st.empty()) {
+        out += s_open;
+        if (!esc_a.empty()) out += esc_a;
+        if (!esc_st.empty()) {
+            if (!esc_a.empty()) out += dot_sep;
+            out += st_open + esc_st + st_close;
+        }
+        out += s_close;
+    }
+    out += close_p;
+    return out;
+}
+
+inline std::string build_tactical_pill_html(const std::string& tag_hex, int pill_sz,
+                                            const std::string& title, const std::string& detail,
+                                            size_t max_bytes = 447) {
+    const std::string p1 = "<p align=\"left\"><font face=\"$font1\" size=\"" + std::to_string(pill_sz) +
+                           "\" color=\"" + tag_hex + "\"><b>";
+    const std::string p2 = "</b></font><font face=\"$font0\" size=\"" + std::to_string(pill_sz) +
+                           "\" color=\"#E5E7EB\">  ·  ";
+    const std::string p3 = "</font></p>";
+    const size_t fixed = p1.size() + p2.size() + p3.size();
+    if (fixed >= max_bytes) return {};
+    size_t rem = max_bytes - fixed;
+    std::string esc_t = fit_escaped_utf8(title, std::min<size_t>(48, rem / 3), nullptr, true);
+    rem -= esc_t.size();
+    std::string esc_d = fit_escaped_utf8(detail, rem, nullptr, true);
+    return p1 + esc_t + p2 + esc_d + p3;
+}
+
+// Safely replaces the first literal "%d" in fmt with value (never calls printf on external strings).
+inline std::string replace_first_int_placeholder(const std::string& fmt, int value) {
+    std::string out = fmt;
+    const size_t pos = out.find("%d");
+    if (pos != std::string::npos) {
+        out.replace(pos, 2, std::to_string(value));
+    }
+    return out;
+}
+
+// Budget-guaranteed Native 4K Menu Header HTML (slot 10) — strictly <= max_bytes with intact closing tags.
+inline std::string build_menu_header_html(const char* version_str,
+                                          const std::string& title_sub,
+                                          int row_1based, int total_rows,
+                                          int items_above, int items_below,
+                                          int active_tab,
+                                          const std::string tab_names[4],
+                                          size_t max_bytes = 447) {
+    const std::string p_open = std::string("<p align=\"left\"><font face=\"$font1\" size=\"34\" color=\"#38BDF8\"><b>ViceHUD Native ") +
+                               version_str + "</b></font><font face=\"$font0\" size=\"24\" color=\"#94A3B8\">  ·  ";
+    std::string counter = " (" + std::to_string(row_1based) + "/" + std::to_string(total_rows) + ")";
+    if (items_above > 0) counter += " ↑" + std::to_string(items_above);
+    if (items_below > 0) counter += " ↓" + std::to_string(items_below);
+    const std::string mid = "</font><br/><font face=\"$font0\" size=\"26\" color=\"#64748B\">";
+    const std::string sel_open = "<font face=\"$font1\" size=\"28\" color=\"#FFFFFF\"><b>[";
+    const std::string sel_close = "]</b></font>";
+    const std::string sep = "   ";
+    const std::string p_close = "</font></p>";
+
+    const size_t fixed = p_open.size() + counter.size() + mid.size() +
+                         sel_open.size() + sel_close.size() + 3 * sep.size() + p_close.size();
+    if (fixed >= max_bytes) return {};
+
+    size_t rem = max_bytes - fixed;
+    // Allocate title_sub first (up to 36 B or 28% of budget, leaving ample room for 4 tabs)
+    size_t sub_cap = std::min<size_t>(36, (rem * 28) / 100);
+    std::string esc_sub = fit_escaped_utf8(title_sub, sub_cap, nullptr, true);
+    rem -= esc_sub.size();
+
+    // Water-filling allocation across the 4 tabs so short tabs donate unused bytes to longer tabs
+    std::array<std::string, 4> esc_tabs{};
+    std::array<size_t, 4> full_lens{};
+    for (int t = 0; t < 4; ++t) full_lens[t] = html_escape(tab_names[t]).size();
+    std::array<bool, 4> done{false, false, false, false};
+    size_t tabs_rem = rem;
+    for (int pass = 0; pass < 4; ++pass) {
+        int left = 0;
+        for (int t = 0; t < 4; ++t) if (!done[t]) ++left;
+        if (left == 0) break;
+        size_t share = tabs_rem / static_cast<size_t>(left);
+        bool progressed = false;
+        for (int t = 0; t < 4; ++t) {
+            if (!done[t] && full_lens[t] <= share) {
+                esc_tabs[t] = html_escape(tab_names[t]);
+                tabs_rem -= esc_tabs[t].size();
+                done[t] = true;
+                progressed = true;
+            }
+        }
+        if (!progressed) {
+            for (int t = 0; t < 4; ++t) {
+                if (!done[t]) {
+                    size_t cap = tabs_rem / static_cast<size_t>(left);
+                    esc_tabs[t] = fit_escaped_utf8(tab_names[t], cap, nullptr, true);
+                    tabs_rem -= esc_tabs[t].size();
+                    done[t] = true;
+                    --left;
+                }
+            }
+            break;
+        }
+    }
+
+    std::string hdr = p_open + esc_sub + counter + mid;
+    for (int t = 0; t < 4; ++t) {
+        if (t > 0) hdr += sep;
+        if (t == active_tab) hdr += sel_open + esc_tabs[t] + sel_close;
+        else hdr += esc_tabs[t];
+    }
+    hdr += p_close;
+    return hdr;
+}
+
+inline std::string build_menu_header_html(const char* version_str,
+                                          const std::string& title_sub,
+                                          int row_1based, int total_rows,
+                                          int items_above, int items_below,
+                                          int active_tab,
+                                          const char* const tab_names[4],
+                                          size_t max_bytes = 447) {
+    std::string arr[4] = {
+        tab_names[0] ? tab_names[0] : "",
+        tab_names[1] ? tab_names[1] : "",
+        tab_names[2] ? tab_names[2] : "",
+        tab_names[3] ? tab_names[3] : "",
+    };
+    return build_menu_header_html(version_str, title_sub, row_1based, total_rows,
+                                  items_above, items_below, active_tab, arr, max_bytes);
+}
+
+struct MenuRowInput {
+    std::string label;
+    std::string value;
+    bool selected = false;
+};
+
+// Budget-guaranteed Native 4K Menu Row Block HTML (1-2 rows + optional dimmed peek row) — strictly <= max_bytes.
+inline std::string build_menu_row_block_html(const MenuRowInput* rows, int count,
+                                             int sel_sz, int nrm_sz,
+                                             bool has_peek,
+                                             const std::string& peek_label,
+                                             const std::string& peek_value,
+                                             const std::string& more_text,
+                                             size_t max_bytes = 447) {
+    if (count <= 0) return {};
+    if (count > 2) count = 2;
+
+    const std::string open_wrap = "<p align=\"left\"><font face=\"$font0\">";
+    const std::string close_wrap = "</font></p>";
+    const std::string row_sep = "<br/><br/>";
+
+    struct RowTags {
+        std::string l_open, l_close, v_open, v_close;
+    };
+    RowTags rt[2]{};
+    size_t rows_fixed = open_wrap.size() + close_wrap.size();
+    for (int k = 0; k < count; ++k) {
+        if (k > 0) rows_fixed += row_sep.size();
+        if (rows[k].selected) {
+            rt[k].l_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#38BDF8\"><b>&gt; ";
+            rt[k].l_close = "</b></font>    ";
+            rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#F472B6\"><b>&lt; ";
+            rt[k].v_close = " &gt;</b></font>";
+        } else {
+            rt[k].l_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"#CBD5E1\">   ";
+            rt[k].l_close = "</font>    ";
+            rt[k].v_open  = "<font size=\"" + std::to_string(nrm_sz - 1) + "\" color=\"#94A3B8\">";
+            rt[k].v_close = "</font>";
+        }
+        rows_fixed += rt[k].l_open.size() + rt[k].l_close.size() + rt[k].v_open.size() + rt[k].v_close.size();
+    }
+    if (rows_fixed >= max_bytes) return {};
+
+    // Peek line fixed tags (2-space compact gaps keep total structure tight while readable)
+    const std::string pk_open = "<br/><br/><font size=\"24\" color=\"#475569\">   ";
+    const std::string pk_sep  = "   ";
+    const std::string pk_close = "</font>";
+    const size_t peek_min_bytes = pk_open.size() + pk_close.size() + 10; // at least "more" or label
+
+    // First compute total text budget for the visible rows, reserving moderate room for peek when present
+    size_t total_avail = max_bytes - rows_fixed;
+    size_t row_text_budget = total_avail;
+    if (has_peek && total_avail > peek_min_bytes + 48) {
+        // Reserve up to 88 B total for peek (tags + text), without starving visible rows below 48 B
+        size_t peek_reserve = std::min<size_t>(total_avail - 48, pk_open.size() + pk_close.size() + 42);
+        row_text_budget = total_avail - peek_reserve;
+    }
+
+    // Water-filling across the 2*count row text slots (label/value) so short values lend bytes to longer labels!
+    const int nslots = count * 2;
+    std::array<std::string, 4> raw_slots{};
+    std::array<std::string, 4> esc_slots{};
+    std::array<size_t, 4> full_lens{};
+    std::array<bool, 4> done{false, false, false, false};
+    for (int k = 0; k < count; ++k) {
+        raw_slots[k * 2]     = rows[k].label;
+        raw_slots[k * 2 + 1] = rows[k].value;
+    }
+    for (int i = 0; i < nslots; ++i) full_lens[i] = html_escape(raw_slots[i]).size();
+
+    size_t rem_rows = row_text_budget;
+    for (int pass = 0; pass < nslots; ++pass) {
+        int left = 0;
+        for (int i = 0; i < nslots; ++i) if (!done[i]) ++left;
+        if (left == 0) break;
+        size_t share = rem_rows / static_cast<size_t>(left);
+        bool progressed = false;
+        for (int i = 0; i < nslots; ++i) {
+            if (!done[i] && full_lens[i] <= share) {
+                esc_slots[i] = html_escape(raw_slots[i]);
+                rem_rows -= esc_slots[i].size();
+                done[i] = true;
+                progressed = true;
+            }
+        }
+        if (!progressed) {
+            for (int i = 0; i < nslots; ++i) {
+                if (!done[i]) {
+                    size_t cap = rem_rows / static_cast<size_t>(left);
+                    esc_slots[i] = fit_escaped_utf8(raw_slots[i], cap, nullptr, true);
+                    rem_rows -= esc_slots[i].size();
+                    done[i] = true;
+                    --left;
+                }
+            }
+            break;
+        }
+    }
+
+    std::string body = open_wrap;
+    for (int k = 0; k < count; ++k) {
+        if (k > 0) body += row_sep;
+        body += rt[k].l_open + esc_slots[k * 2] + rt[k].l_close +
+                rt[k].v_open + esc_slots[k * 2 + 1] + rt[k].v_close;
+    }
+
+    // Dynamically fit dimmed peek row into the EXACT remaining bytes (or omit cleanly if space is exhausted)
+    if (has_peek && body.size() + close_wrap.size() + pk_open.size() + pk_close.size() < max_bytes) {
+        size_t pk_avail = max_bytes - body.size() - close_wrap.size() - pk_open.size() - pk_close.size();
+        std::string pk_inner;
+        if (pk_avail >= 10) {
+            // Priority: more_text (scroll indicator) + peek_label + optional peek_value
+            std::string esc_more = fit_escaped_utf8(more_text, std::min<size_t>(26, pk_avail), nullptr, true);
+            size_t left_for_lv = (pk_avail > esc_more.size()) ? (pk_avail - esc_more.size()) : 0;
+            std::string esc_pl, esc_pv;
+            if (left_for_lv > pk_sep.size() + 6 && !peek_label.empty()) {
+                size_t lv_avail = left_for_lv - pk_sep.size();
+                size_t full_pl = html_escape(peek_label).size();
+                size_t full_pv = html_escape(peek_value).size();
+                if (!peek_value.empty() && full_pl + pk_sep.size() + full_pv <= lv_avail) {
+                    esc_pl = html_escape(peek_label);
+                    esc_pv = html_escape(peek_value);
+                } else if (!peek_value.empty() && lv_avail > pk_sep.size() + 16) {
+                    size_t pv_cap = std::min<size_t>(16, (lv_avail - pk_sep.size()) / 3);
+                    esc_pv = fit_escaped_utf8(peek_value, pv_cap, nullptr, true);
+                    esc_pl = fit_escaped_utf8(peek_label, lv_avail - pk_sep.size() - esc_pv.size(), nullptr, true);
+                } else {
+                    esc_pl = fit_escaped_utf8(peek_label, lv_avail, nullptr, true);
+                }
+            }
+            if (!esc_pl.empty()) pk_inner += esc_pl;
+            if (!esc_pv.empty()) {
+                if (!pk_inner.empty()) pk_inner += pk_sep;
+                pk_inner += esc_pv;
+            }
+            if (!esc_more.empty()) {
+                if (!pk_inner.empty()) pk_inner += pk_sep;
+                pk_inner += esc_more;
+            }
+        }
+        if (!pk_inner.empty() &&
+            body.size() + pk_open.size() + pk_inner.size() + pk_close.size() + close_wrap.size() <= max_bytes) {
+            body += pk_open + pk_inner + pk_close;
+        }
+    }
+
+    body += close_wrap;
+    return body;
+}
+
+inline std::string build_menu_footer_html(const std::string& toast,
+                                          const std::string& selected_desc,
+                                          const std::string& menu_footer,
+                                          size_t max_bytes = 447) {
+    const std::string open_wrap = "<p align=\"left\"><font face=\"$font0\">";
+    const std::string top_open = !toast.empty()
+        ? "<font face=\"$font1\" size=\"24\" color=\"#34D399\">"
+        : "<font size=\"24\" color=\"#E2E8F0\">";
+    const std::string mid = "</font><br/><font size=\"22\" color=\"#94A3B8\">";
+    const std::string close_wrap = "</font></font></p>";
+    const size_t fixed = open_wrap.size() + top_open.size() + mid.size() + close_wrap.size();
+    if (fixed >= max_bytes) return {};
+    const std::string& top_raw = !toast.empty() ? toast : selected_desc;
+    std::string esc_top, esc_bot;
+    allocate_bilingual_pair(top_raw, menu_footer, max_bytes - fixed, 32, 54, esc_top, esc_bot);
+    return open_wrap + top_open + esc_top + mid + esc_bot + close_wrap;
+}
+
+} // namespace vicehud_html

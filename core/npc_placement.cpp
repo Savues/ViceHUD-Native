@@ -122,6 +122,7 @@ const char* reason_name(Reason r) noexcept {
         case Reason::Disabled: return "disabled";
         case Reason::ModeBar: return "mode_bar";
         case Reason::StoryPreempt: return "story_preempt";
+        case Reason::StoryCooldown: return "story_cooldown";
         case Reason::StorySkipped: return "story_skipped";
         case Reason::PausedFreeze: return "paused_freeze";
         case Reason::MenuOpen: return "menu_open";
@@ -708,6 +709,19 @@ std::vector<Decision> PlacementEngine::update(const FrameInput& in, const Placem
         return out;
     }
 
+    if (in.story_cooldown) {
+        clear_all_slots();
+        for (const auto& c : in.candidates) {
+            Decision d{};
+            d.key = c.key;
+            d.remaining_ms = c.remaining_ms;
+            d.route = Route::Hidden;
+            d.reason = Reason::StoryCooldown;
+            out.push_back(std::move(d));
+        }
+        return out;
+    }
+
     if (in.menu_open) {
         clear_all_slots();
         for (const auto& c : in.candidates) {
@@ -975,6 +989,20 @@ std::vector<Decision> PlacementEngine::update(const FrameInput& in, const Placem
         float bw = (c.measured_w > 1.0f && c.measured_w <= max_box_w * 1.05f) ? c.measured_w : wr.est_w;
         float bh = (c.measured_h > 1.0f) ? c.measured_h : wr.est_h;
 
+        std::string wrapped_sub;
+        if (!c.sub_text.empty()) {
+            const float sub_font_px = std::max(18.0f * ui_scale, std::round(font_px * 0.72f));
+            WrapResult sub_wr = wrap_overhead_text(c.sub_text, sub_font_px, max_box_w * 1.15f);
+            if (!sub_wr.fits) {
+                clear_slot(slot_idx);
+                finish_fallback(d, c, Reason::TooLongOverTwoLines, true);
+                continue;
+            }
+            bw = std::max(bw, sub_wr.est_w);
+            bh += sub_wr.est_h + 4.0f * ui_scale;
+            wrapped_sub = std::move(sub_wr.text);
+        }
+
         update_smooth(st.smooth, smp.x, smp.y, smp.observed_ms, font_px, deadzone_px, cfg.smooth_tau_ms);
 
         // First active slot keeps stability; check forbidden zones & already-placed boxes
@@ -1031,6 +1059,7 @@ std::vector<Decision> PlacementEngine::update(const FrameInput& in, const Placem
         d.alpha = std::clamp(alpha, 0.0f, 1.0f);
         d.two_lines = wr.two_lines;
         d.wrapped_text = wr.text;
+        d.wrapped_sub_text = wrapped_sub;
         d.reason = keep_reason;
 
         placed_boxes.push_back(box);
@@ -1139,6 +1168,19 @@ std::vector<Decision> PlacementEngine::update(const FrameInput& in, const Placem
         float bw = (c.measured_w > 1.0f && c.measured_w <= max_box_w * 1.05f) ? c.measured_w : wr.est_w;
         float bh = (c.measured_h > 1.0f) ? c.measured_h : wr.est_h;
 
+        std::string wrapped_sub;
+        if (!c.sub_text.empty()) {
+            const float sub_font_px = std::max(18.0f * ui_scale, std::round(font_px * 0.72f));
+            WrapResult sub_wr = wrap_overhead_text(c.sub_text, sub_font_px, max_box_w * 1.15f);
+            if (!sub_wr.fits) {
+                route_new_to_bar(Reason::TooLongOverTwoLines);
+                continue;
+            }
+            bw = std::max(bw, sub_wr.est_w);
+            bh += sub_wr.est_h + 4.0f * ui_scale;
+            wrapped_sub = std::move(sub_wr.text);
+        }
+
         // Check mutual separation against any already-placed head slot(s)
         std::vector<float> placed_anchor_xs;
         for (int p = 0; p < effective_head_cap; ++p) {
@@ -1195,6 +1237,7 @@ std::vector<Decision> PlacementEngine::update(const FrameInput& in, const Placem
         d.alpha = std::clamp(alpha, 0.0f, 1.0f);
         d.two_lines = wr.two_lines;
         d.wrapped_text = wr.text;
+        d.wrapped_sub_text = wrapped_sub;
         d.reason = Reason::HeadShown;
 
         placed_boxes.push_back(box);

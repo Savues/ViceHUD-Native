@@ -10,14 +10,16 @@
 #define VH_OLD_MBOX_ADDR  0x0628fd40ULL // Legacy v0.5.3 CAVE_A13 mailbox (for seamless hot-upgrade)
 
 #define VH_MBOX_MAGIC     0x56484D424F583036ULL // "VHMBOX06"
-#define VH_STATE_MAGIC    0x5648535441543036ULL // "VHSTAT06"
+#define VH_STATE_MAGIC    0x5648535441543038ULL // "VHSTAT08" (v0.12.0: 14 text slots incl. dual bilingual slots 12..13)
 
-#define VH_MAX_RECTS      8
-#define VH_MAX_TEXTS      12
-#define VH_LYRIC_SLOT_MIN 3  // Slots 3..7 are children of lyric_clip Sprite (5-row recycled pool)
-#define VH_LYRIC_SLOT_MAX 7
-#define VH_BANNER_SLOT    8  // Song / Artist / Station banner slot (child of root, with shadow)
-#define VH_HTML_CAP       448
+#define VH_MAX_RECTS       8
+#define VH_MAX_TEXTS       14
+#define VH_LYRIC_SLOT_MIN  3  // Slots 3..7 are children of lyric_clip Sprite (5-row recycled pool)
+#define VH_LYRIC_SLOT_MAX  7
+#define VH_BANNER_SLOT     8  // Song / Artist / Station banner slot (child of root, with shadow)
+#define VH_BILINGUAL_SLOT  12 // Dedicated 4K bilingual bottom dialogue slot 0 (bottom-most, child of root)
+#define VH_BILINGUAL_SLOT2 13 // Dedicated 4K bilingual bottom dialogue slot 1 (stacked upward above slot 12)
+#define VH_HTML_CAP        448
 
 // Text slot flags
 #define VH_TF_VISIBLE       (1u << 0)
@@ -72,7 +74,7 @@ typedef struct VhTextSlot {
     uint32_t bar_rgb;      // used when VH_TF_HUG_STRIP is set
     uint32_t pad0;
     char html[VH_HTML_CAP];
-} VhTextSlot; // 96 + 448 = 544 bytes
+} VhTextSlot; // 88 + 448 = 536 bytes
 
 typedef struct VhMailbox {
     volatile uint64_t magic;          // +0x00 VH_MBOX_MAGIC
@@ -91,8 +93,16 @@ typedef struct VhMailbox {
     volatile float clip_w;            // +0x40 lyric_clip scrollRect W
     volatile float clip_h;            // +0x44 lyric_clip scrollRect H
     VhRectSlot rects[VH_MAX_RECTS];   // +0x48 (384 bytes)
-    VhTextSlot texts[VH_MAX_TEXTS];   // +0x1c8 (6,528 bytes)
-} VhMailbox; // 6,984 bytes (fits easily in 16,384 B)
+    VhTextSlot texts[VH_MAX_TEXTS];   // +0x1c8 (7,504 bytes = 14 * 536)
+} VhMailbox; // 7,960 bytes (fits cleanly below VH_PAD_MBOX_OFFSET = 8,192 B)
+
+#ifdef __cplusplus
+static_assert(sizeof(VhTextSlot) == 536, "VhTextSlot layout mismatch");
+static_assert(sizeof(VhMailbox) <= 0x2000u, "VhMailbox exceeds VH_PAD_MBOX_OFFSET (0x2000)");
+#else
+_Static_assert(sizeof(VhTextSlot) == 536, "VhTextSlot layout mismatch");
+_Static_assert(sizeof(VhMailbox) <= 0x2000u, "VhMailbox exceeds VH_PAD_MBOX_OFFSET (0x2000)");
+#endif
 
 // Shared Gamepad Hook Mailbox inside unused tail of card_mbox_addr (+0x2000, 64 bytes)
 // Code lives in unused 320 B RX gap inside CAVE_SUB (+0x2c0..+0x3ff).

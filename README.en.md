@@ -8,6 +8,7 @@
   <a href="README.md">简体中文</a> | <b>English</b> ·
   <a href="https://github.com/vyouweiyou/ViceHUD-Native/releases">Releases</a> ·
   <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="docs/MULTILANG.md">Multi-Language Guide</a> ·
   <a href="https://github.com/vyouweiyou/ViceHUD-TV">Unmodified PS5 Android TV Edition (ViceHUD-TV)</a>
 </p>
 
@@ -21,9 +22,10 @@
 **ViceHUD Native** runs entirely on a jailbroken PS5 as a standalone payload (`ViceHUD-Native.elf`). Instead of audio fingerprinting, it reads live GTA VI audio-engine playback events and clocks directly from game memory and renders `1,265,428` supplementary cues natively on the 4K Scaleform/GFx stage (available in both **Simplified Chinese `zh-Hans`** and **Traditional Chinese `zh-Hant`**):
 
 - **100% Offline On-Device**: No PC, no capture card, no internet, works on any standard TV/monitor with zero impact on HDR or VRR.
+- **Full ASLR/PIE & FW 14.42 Support**: All in-process stubs are compiled 100% position-independent (`-fPIE`) with runtime `eboot.bin` base relocation and safe self-escalation, verified across **PS5 FW 14.22–14.42**, **`PPSA38500` & `PPSA01547`**, and ASLR-relocated fPKGs.
 - **~69 MB Total Footprint**: Event-driven lookup against a compact compressed index (`vicehud.vhi` + `vicehud_banks.vhb`), eliminating multi-gigabyte audio fingerprint databases.
-- **Simplified & Traditional Chinese Auto-Adaptation**: A single `ViceHUD-Native.elf` automatically detects whether a `zh-Hans` or `zh-Hant` index is installed and adapts police tags, tactical alerts, and startup toast text accordingly.
-- **Native 4K Offline Gamepad Menu**: Swipe **left on the DualSense touchpad** in-game to adjust layouts, font scales, modes, and thresholds with live side previews (includes input leak suppression and a 0.5 s anti-lockout watchdog). An optional LAN Web UI (`:10271`) is also built in.
+- **Multi-Language Engine (`ViceLang`) + Optional Bilingual Dialogue**: Built-in **Simplified Chinese / Traditional Chinese / English** UI & tags (any non-Chinese `.vhi` safely defaults to pure-ASCII English to avoid missing-glyph boxes), plus zero-recompile `/data/vicehud/lang.ini` overrides (see [docs/MULTILANG.md](docs/MULTILANG.md)). Optional **full-channel bilingual dialogue** renders original English under Police, NPC (including overhead), and Radio dialogue via a customizable 2-line bottom-anchored 4K bar that grows upward.
+- **Native 4K Offline Gamepad Menu**: Swipe **left on the DualSense touchpad** in-game to adjust layouts, font scales, modes, and thresholds with live left/right/bottom previews (includes input leak suppression and a 0.5 s anti-lockout watchdog). An optional multi-language LAN Web UI (`:10271`) is also built in.
 - **Experimental NPC Overhead Subtitles (Opt-In)**: Optional hybrid mode (`npc_placement=hybrid`, off by default) projects up to 2 nearby visible speakers above their heads via a read-only 60 Hz tracking thread with 3D world-space gimbal + 2D adaptive EIS stabilization.
 
 > 💡 **Using an unmodified (non-jailbroken) PS5?** Check out the sibling project [**ViceHUD-TV**](https://github.com/vyouweiyou/ViceHUD-TV) for Android smart monitors using HDMI PCM audio capture.
@@ -38,10 +40,10 @@ Plugin ELF versions and subtitle database versions are managed independently:
 
 | Scenario | Recommended File | Size | Notes |
 | :--- | :--- | :--- | :--- |
-| **First-time install (Simplified Chinese)** | `ViceHUD-Native-v0.11.0-PS5.zip` | ~69 MB | Full bundle: ELF + `v1.4.0` `zh-Hans` index + guide |
-| **First-time install (Traditional Chinese)** | `ViceHUD-Native-v0.11.0-PS5-zh-Hant.zip` | ~69 MB | Full bundle: ELF + `v1.4.0` `zh-Hant` index + guide |
-| **Upgrade ELF only** | `ViceHUD-Native.elf` | ~1.8 MB | **Drop-in ELF upgrade** — works with older and `v1.4.0` DBs |
-| **Upgrade `v1.4.0` database only** | `ViceHUD-DB-v1.4.0-zh-Hans.zip` / `ViceHUD-DB-v1.4.0-zh-Hant.zip` | ~67 MB | Standalone `v1.4.0` 4-library index (`zh-Hant` requires `v0.11.0+` ELF) |
+| **First-time install (Simplified Chinese)** | `ViceHUD-Native-v0.12.0-PS5.zip` | ~69 MB | Full bundle: ELF + `v1.4.0` `zh-Hans` index + `lang/` templates + guide |
+| **First-time install (Traditional Chinese)** | `ViceHUD-Native-v0.12.0-PS5-zh-Hant.zip` | ~69 MB | Full bundle: ELF + `v1.4.0` `zh-Hant` index + `lang/` templates + guide |
+| **Upgrade ELF only** | `ViceHUD-Native.elf` | ~2.0 MB | **Drop-in ELF upgrade** — `v0.11.0` users do not need to re-transfer the database |
+| **Upgrade `v1.4.0` database only** | `ViceHUD-DB-v1.4.0-zh-Hans.zip` / `ViceHUD-DB-v1.4.0-zh-Hant.zip` | ~67 MB | Standalone `v1.4.0` 4-library index (unchanged from `v0.11.0`) |
 
 > ⚠️ **Game Language Matching Note**: GTA VI loads locale-specific CJK glyph subsets based on the active game language. When using the **Traditional Chinese (`zh-Hant`)** subtitle pack, please also set your PS5 / GTA VI game language to **Traditional Chinese** (and Simplified Chinese for `zh-Hans`) to avoid missing glyphs.
 
@@ -53,10 +55,11 @@ Plugin ELF versions and subtitle database versions are managed independently:
    /data/vicehud/vicehud.vhi
    /data/vicehud/vicehud_banks.vhb
    ```
-2. **Load `ViceHUD-Native.elf`** via your preferred PS5 payload loader after entering GTA VI. A bottom toast **`ViceHUD Native v0.11.0 已启动 · 触摸板向左滑打开设置`** (or its Traditional Chinese equivalent) confirms it is active.
+2. **Load `ViceHUD-Native.elf`** via your preferred PS5 payload loader after entering GTA VI. A bottom toast **`ViceHUD Native v0.12.0 Active · Touchpad Left Swipe to open settings`** (localized automatically for Simplified/Traditional Chinese or custom `/data/vicehud/lang.ini`) confirms it is active.
 3. **Configure in-game**:
-   - **Offline Gamepad Menu**: Single-finger **left swipe on the DualSense touchpad** (`L1/R1` switch tabs, `D-Pad` navigate/adjust, `Triangle` reset defaults, `Circle` or left swipe to save & close).
-   - **Optional LAN Web UI**: Open `http://<PS5-LAN-IP>:10271/` from any phone or PC on the same network; changes hot-reload immediately and persist to `/data/vicehud/config.ini`.
+   - **Offline Gamepad Menu**: Single-finger **left swipe on the DualSense touchpad** (`L1/R1` switch tabs, `D-Pad` navigate/adjust, `Triangle` reset defaults, `Circle` or left swipe to save & close). Includes **Bilingual Dialogue** (replaces the native bottom bar with a custom 2-line upward-stacking 4K bilingual bar), **Bilingual Bar Scale** (`0.70x–1.60x`), and **Bilingual Bottom Y** (`1650–2145`, default `2100` near the screen edge).
+   - **Optional LAN Web UI**: Open `http://<PS5-LAN-IP>:10271/` from any phone or PC on the same network (live `简体 / 繁體 / EN` toggle + runtime ASLR/DB/language status banner); changes hot-reload immediately and persist atomically to `/data/vicehud/config.ini`.
+   - **NPC Pickup Sensitivity Tip**: Default `npc_min_gain = 0.045` favors nearby clear conversations to keep busy streets readable. Lower `npc_min_gain` (e.g., `0.015–0.025`) in the menu or Web UI to pick up more distant ambient pedestrians.
    - **Clean Unload**: Click **Safe Exit** in the Web UI or create an empty file `/data/vicehud/stop` to remove hooks and exit within 1 second.
 
 ---
@@ -66,11 +69,13 @@ Plugin ELF versions and subtitle database versions are managed independently:
 | Game / Title ID | Build | Status | Notes |
 | :--- | :--- | :--- | :--- |
 | GTA VI `PPSA38500` | `01.002.001` | ✅ Live-verified | Full support |
-| GTA VI `PPSA38500` | `01.003.001` | ✅ Live-verified | Auto-detected by the same ELF |
-| GTA VI `PPSA01547` | `01.002.001` / `01.003.001` | 🧪 Experimental | Auto-detected via read-only code signature |
-| Other same-layout `PPSA*` SKUs | `01.002.001` / `01.003.001` | 🧪 Experimental | Works out of the box if binary layout matches |
+| GTA VI `PPSA38500` | `01.003.001` | ✅ Live-verified | Fixed-base & ASLR fPKG verified (incl. FW `14.22`) |
+| GTA VI `PPSA01547` | `01.003.001` | ✅ Live-verified | US SKU + ASLR + FW `14.42` verified by community |
+| GTA VI `PPSA01547` | `01.002.001` | 🧪 Experimental | Auto-detected via read-only code signature & ASLR base |
+| Other same-layout `PPSA*` SKUs | `01.002.001` / `01.003.001` | 🧪 Experimental | Works out of the box at any ASLR base if binary layout matches |
 | Unmapped future builds (`01.004+`) | N/A | 🛡️ Safe refusal | Signature check aborts cleanly without patching memory |
 
+- **PS5 Firmware Compatibility**: Built with latest `ps5-payload-sdk` + safe optional self-escalation; verified up to **FW 14.42** (`14.22` / `14.23` / `14.40` / `14.42`).
 - **Coexistence**: Built-in LeonidaLoader startup timing gate and hook chaining (verified on `01.002.001`; note that upstream LeonidaLoader itself does not support `01.003.001`).
 - **Logs**: Runtime diagnostics are written to `/data/vicehud/vicehud.log` (capped at 512 KB).
 

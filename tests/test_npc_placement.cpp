@@ -502,6 +502,94 @@ void test_13_head_gimbal_3d() {
     check(std::fabs(pan_x - sx) < 40.0f, "eis: fast camera pan tracks responsively with low lag");
 }
 
+static void test_14_bilingual_overhead_bbox() {
+    PlacementEngine eng_mono, eng_bil;
+    PlacementConfig cfg{};
+    cfg.mode = PlacementMode::Hybrid;
+    cfg.max_lines = 1;
+    cfg.max_head_slots = 1;
+
+    FrameInput in{};
+    in.now_ms = 1000;
+    in.viewport = StageViewport::preset_2160p();
+    NpcCandidate nc{};
+    nc.key = {1, 42, 1};
+    nc.text = "快看那边！";
+    nc.remaining_ms = 2500;
+    nc.has_head_sample = true;
+    nc.sample.key = nc.key;
+    nc.sample.actor = {10, 1};
+    nc.sample.observed_ms = 1000;
+    nc.sample.x = 1200.0f;
+    nc.sample.y = 900.0f;
+    nc.sample.distance_m = 4.0f;
+    nc.sample.verified = true;
+    nc.sample.projected = true;
+    nc.sample.visibility = Visibility::Clear;
+    in.candidates.push_back(nc);
+
+    auto d_mono = eng_mono.update(in, cfg);
+    check(d_mono.size() == 1 && d_mono[0].route == Route::Head, "mono overhead fits");
+
+    in.candidates[0].sub_text = "Hey, look right over there near the beach!";
+    auto d_bil = eng_bil.update(in, cfg);
+    check(d_bil.size() == 1 && d_bil[0].route == Route::Head, "bilingual overhead fits");
+    check(d_bil[0].box_h > d_mono[0].box_h + 20.0f, "P1-03: bilingual overhead expands box_h for English line");
+    check(d_bil[0].box_w > d_mono[0].box_w, "P1-03: bilingual overhead expands box_w for wider English line");
+    check(d_bil[0].y < d_mono[0].y - 15.0f, "P1-03: bilingual overhead lifts box upward so English never covers face");
+    check(!d_bil[0].wrapped_sub_text.empty(), "P1-03: Decision carries wrapped_sub_text");
+}
+
+static void test_15_story_cooldown_vs_active() {
+    PlacementEngine eng;
+    PlacementConfig cfg{};
+    cfg.mode = PlacementMode::Hybrid;
+    cfg.max_lines = 1;
+    cfg.max_head_slots = 1;
+
+    auto make_frame = [](uint64_t now, bool story_act, bool story_cd) {
+        FrameInput in{};
+        in.now_ms = now;
+        in.viewport = StageViewport::preset_2160p();
+        in.story_active = story_act;
+        in.story_cooldown = story_cd;
+        NpcCandidate nc{};
+        nc.key = {1, 99, 1};
+        nc.text = "刚过完剧情马上开讲";
+        nc.remaining_ms = 4000;
+        nc.has_head_sample = true;
+        nc.sample.key = nc.key;
+        nc.sample.actor = {77, 1};
+        nc.sample.observed_ms = now;
+        nc.sample.x = 1400.0f;
+        nc.sample.y = 900.0f;
+        nc.sample.distance_m = 4.0f;
+        nc.sample.verified = true;
+        nc.sample.projected = true;
+        nc.sample.visibility = Visibility::Clear;
+        in.candidates.push_back(nc);
+        return in;
+    };
+
+    // During 2s story_cooldown (after story ends), NPC cue is temporarily hidden (NOT permanently StorySkipped)
+    auto d1 = eng.update(make_frame(1800, false, true), cfg);
+    check(d1.size() == 1 && d1[0].route == Route::Hidden && d1[0].reason == Reason::StoryCooldown,
+          "R2-P1-03: cue during story_cooldown is hidden with Reason::StoryCooldown");
+
+    // Once cooldown ends at 2050ms, the SAME cue resumes immediately instead of being permanently buried!
+    auto d2 = eng.update(make_frame(2050, false, false), cfg);
+    check(d2.size() == 1 && d2[0].route == Route::Head,
+          "R2-P1-03: cue started during story_cooldown resumes cleanly after cooldown ends");
+
+    // In contrast, real story_active STILL permanently skips the interrupted cue
+    auto d3 = eng.update(make_frame(2200, true, false), cfg);
+    check(d3.size() == 1 && d3[0].route == Route::Hidden && d3[0].reason == Reason::StoryPreempt,
+          "R2-P1-03: real story_active preempts active cue");
+    auto d4 = eng.update(make_frame(2500, false, false), cfg);
+    check(d4.size() == 1 && d4[0].route == Route::Hidden && d4[0].reason == Reason::StorySkipped,
+          "R2-P1-03: real story_active keeps interrupted cue StorySkipped");
+}
+
 } // namespace
 
 int main() try {
@@ -519,7 +607,9 @@ int main() try {
     test_12_invalid_data_and_clock_regression();
     run_cafe_ab_comparison();
     test_13_head_gimbal_3d();
-    std::cout << "PASS all 12 mandatory npc_placement offline tests + cafe A/B + 3D gimbal\n";
+    test_14_bilingual_overhead_bbox();
+    test_15_story_cooldown_vs_active();
+    std::cout << "PASS all 15 npc_placement offline tests + cafe A/B + 3D gimbal + bilingual + cooldown\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

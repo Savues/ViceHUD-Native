@@ -12,6 +12,7 @@
 
 #include "gfx_protocol.h"
 #include "vice_config.h"
+#include "vice_lang.h"
 
 namespace vicehud_menu {
 
@@ -24,8 +25,8 @@ static constexpr int kTabCount = 4;
 static constexpr int kVisibleRows = 6;
 
 struct MenuItemView {
-    const char* label;
-    const char* desc;
+    const char* label = "";
+    const char* desc = "";
     std::string value;
 };
 
@@ -83,11 +84,11 @@ class NativeMenuController {
 
     static int tab_row_count(int t) {
         switch (t) {
-            case 0: return 3; // 通用
-            case 1: return 10; // 滚动歌词
-            case 2: return 5; // 警务面板
-            case 3: return 7; // NPC与灵敏度 (含 v0.11.0 头顶字幕设置)
-            default: return 3;
+            case 0: return 6;  // General (incl. bilingual dialogue + bar scale + bottom Y)
+            case 1: return 10; // Scrolling Lyrics
+            case 2: return 5;  // Police Panel
+            case 3: return 7;  // NPC & Sensitivity
+            default: return 4;
         }
     }
 
@@ -103,67 +104,52 @@ class NativeMenuController {
         return buf;
     }
 
-    static const char* combo_name(int mode, bool trad = false) {
-        if (trad) {
-            switch (mode) {
-                case 0: return "觸控板向左滑";
-                case 1: return "觸控板向右滑";
-                case 2: return "觸控板向上滑";
-                case 3: return "觸控板向下滑";
-                case 4: return "L1+R1+下";
-                default: return "關閉";
-            }
-        }
-        switch (mode) {
-            case 0: return "触摸板向左滑";
-            case 1: return "触摸板向右滑";
-            case 2: return "触摸板向上滑";
-            case 3: return "触摸板向下滑";
-            case 4: return "L1+R1+下";
-            default: return "关闭";
-        }
-    }
-
-    static MenuItemView describe_item(const ViceConfig& cfg, int t, int r) {
+    static MenuItemView describe_item(const ViceConfig& cfg, const vicehud_lang::ViceLang& L, int t, int r) {
         if (t == 0) {
-            if (r == 0) return {"插件总开关", "关闭后隐藏所有附加 HUD 面板", cfg.enabled ? "开启" : "关闭"};
-            if (r == 1) return {"减少动态效果", "缩短位移改为轻量渐隐，适合开启 MEMC 的显示器", cfg.reduced_motion ? "开启" : "关闭"};
-            return {"菜单呼出方式", "支持触摸板四向滑动或 L1+R1+下 呼出离线设置面板", combo_name(cfg.menu_combo)};
+            switch (r) {
+                case 0: return {L.m_t0_label[0].c_str(), L.m_t0_desc[0].c_str(), cfg.enabled ? L.val_on : L.val_off};
+                case 1: return {L.m_t0_label[1].c_str(), L.m_t0_desc[1].c_str(), cfg.bilingual_dialogue ? L.val_on : L.val_off};
+                case 2: return {L.m_t0_label[2].c_str(), L.m_t0_desc[2].c_str(), fmt_f("%.2fx", cfg.bilingual_font_scale)};
+                case 3: return {L.m_t0_label[3].c_str(), L.m_t0_desc[3].c_str(), fmt_f("%.0f", cfg.bilingual_bottom_y)};
+                case 4: return {L.m_t0_label[4].c_str(), L.m_t0_desc[4].c_str(), cfg.reduced_motion ? L.val_on : L.val_off};
+                case 5: return {L.m_t0_label[5].c_str(), L.m_t0_desc[5].c_str(), L.combo_label(cfg.menu_combo)};
+                default: break;
+            }
         }
         if (t == 1) {
             switch (r) {
-                case 0: return {"启用右侧歌词", "支持车载电台、耳机电台与副驾驶听歌", cfg.lyrics_enabled ? "开启" : "关闭"};
-                case 1: return {"中英双语显示", "关闭后仅显示中文歌词", cfg.lyrics_bilingual ? "开启" : "关闭"};
-                case 2: return {"连续滚动动画", "开启为平滑缓动滚动，关闭为柔和切句", cfg.lyrics_scroll ? "开启" : "关闭"};
-                case 3: return {"歌词排数模式", "三排显示上/当前/下一句；双排仅显示当前与下一句", cfg.lyrics_show_prev ? "三排 (含上一句)" : "双排 (当前+下一句)"};
-                case 4: return {"切歌信息横幅", "切歌时渐入显示歌名、歌手与原生电台名", cfg.lyrics_banner ? "开启" : "关闭"};
-                case 5: return {"剧情对白时歌词", "保持显示可避免接电话/车内聊天时歌词闪烁；自动避让带 2.5s 防抖", cfg.lyrics_hide_on_story ? "自动避让" : "保持显示"};
-                case 6: return {"歌词与横幅字号", "右侧歌词与歌曲横幅同比联动缩放", fmt_f("%.2fx", cfg.lyrics_font_scale)};
-                case 7: return {"滚动动画时长", "切句平滑缓动耗时 (毫秒)", fmt_u("%u ms", cfg.lyrics_anim_ms)};
-                case 8: return {"歌词区域 X 坐标", "4K 舞台横向坐标，右侧预览同步移动", fmt_f("%.0f", cfg.lyrics_x)};
-                case 9: return {"歌词区域 Y 坐标", "4K 舞台纵向坐标，右侧预览同步移动", fmt_f("%.0f", cfg.lyrics_y)};
+                case 0: return {L.m_t1_label[0].c_str(), L.m_t1_desc[0].c_str(), cfg.lyrics_enabled ? L.val_on : L.val_off};
+                case 1: return {L.m_t1_label[1].c_str(), L.m_t1_desc[1].c_str(), cfg.lyrics_bilingual ? L.val_on : L.val_off};
+                case 2: return {L.m_t1_label[2].c_str(), L.m_t1_desc[2].c_str(), cfg.lyrics_scroll ? L.val_on : L.val_off};
+                case 3: return {L.m_t1_label[3].c_str(), L.m_t1_desc[3].c_str(), cfg.lyrics_show_prev ? L.val_3row : L.val_2row};
+                case 4: return {L.m_t1_label[4].c_str(), L.m_t1_desc[4].c_str(), cfg.lyrics_banner ? L.val_on : L.val_off};
+                case 5: return {L.m_t1_label[5].c_str(), L.m_t1_desc[5].c_str(), cfg.lyrics_hide_on_story ? L.val_story_hide : L.val_story_keep};
+                case 6: return {L.m_t1_label[6].c_str(), L.m_t1_desc[6].c_str(), fmt_f("%.2fx", cfg.lyrics_font_scale)};
+                case 7: return {L.m_t1_label[7].c_str(), L.m_t1_desc[7].c_str(), fmt_u("%u ms", cfg.lyrics_anim_ms)};
+                case 8: return {L.m_t1_label[8].c_str(), L.m_t1_desc[8].c_str(), fmt_f("%.0f", cfg.lyrics_x)};
+                case 9: return {L.m_t1_label[9].c_str(), L.m_t1_desc[9].c_str(), fmt_f("%.0f", cfg.lyrics_y)};
                 default: break;
             }
         }
         if (t == 2) {
             switch (r) {
-                case 0: return {"警务面板模式", "战术模式含滑入与态势提醒；基础模式为极简贴条", cfg.police_tactical ? "战术模式" : "基础模式"};
-                case 1: return {"警务卡字号与宽度", "字号、卡片宽度与行距同比联动防出框", fmt_f("%.2fx", cfg.police_font_scale)};
-                case 2: return {"烟熏黑底透明度", "左侧警务卡背景底框透明度", fmt_u("%u%%", static_cast<uint32_t>(std::lround(cfg.police_bg_alpha * 100.0f)))};
-                case 3: return {"警务卡 X 坐标", "4K 舞台横向坐标，左侧预览同步移动", fmt_f("%.0f", cfg.police_x)};
-                case 4: return {"警务卡 Y 坐标", "4K 舞台纵向坐标，左侧预览同步移动", fmt_f("%.0f", cfg.police_y)};
+                case 0: return {L.m_t2_label[0].c_str(), L.m_t2_desc[0].c_str(), cfg.police_tactical ? L.val_tactical : L.val_basic};
+                case 1: return {L.m_t2_label[1].c_str(), L.m_t2_desc[1].c_str(), fmt_f("%.2fx", cfg.police_font_scale)};
+                case 2: return {L.m_t2_label[2].c_str(), L.m_t2_desc[2].c_str(), fmt_u("%u%%", static_cast<uint32_t>(std::lround(cfg.police_bg_alpha * 100.0f)))};
+                case 3: return {L.m_t2_label[3].c_str(), L.m_t2_desc[3].c_str(), fmt_f("%.0f", cfg.police_x)};
+                case 4: return {L.m_t2_label[4].c_str(), L.m_t2_desc[4].c_str(), fmt_f("%.0f", cfg.police_y)};
                 default: break;
             }
         }
         if (t == 3) {
             switch (r) {
-                case 0: return {"路人字幕位置", "实验性功能：主角近处可见路人头顶显示(最多2人)，其余回落底栏", cfg.npc_placement == 1 ? "智能混合 (头顶·实验性)" : "原底栏 (默认)"};
-                case 1: return {"路人最大行数", "关闭可屏蔽路人字幕；选 2 行可在混合模式下同时显示 2 个头顶字幕", cfg.npc_max_lines == 0 ? "关闭" : (cfg.npc_max_lines == 2 ? "2 行" : "1 行 (推荐)")};
-                case 2: return {"头顶触发距离", "实验性：主角到路人进入头顶显示的距离上限 (5-15m，退出 D+1m)", fmt_u("%u 米", static_cast<uint32_t>(cfg.npc_head_distance_m))};
-                case 3: return {"头顶字号缩放", "混合模式下路人头顶中文的字号比例 (80%-140%)", fmt_u("%u%%", static_cast<uint32_t>(cfg.npc_head_scale_pct))};
-                case 4: return {"路人拾取门槛", "越高越只收录近处清晰路人 (默认 0.045)", fmt_f("%.3f", cfg.npc_min_gain)};
-                case 5: return {"警务语音门槛", "越低越灵敏，越高越过滤远处警声 (默认 0.016)", fmt_f("%.3f", cfg.pol_min_gain)};
-                case 6: return {"语音保持迟滞", "防止短暂音量波动导致字幕闪烁 (默认 650 ms)", fmt_u("%u ms", cfg.hysteresis_ms)};
+                case 0: return {L.m_t3_label[0].c_str(), L.m_t3_desc[0].c_str(), cfg.npc_placement == 1 ? L.val_npc_hybrid : L.val_npc_bar};
+                case 1: return {L.m_t3_label[1].c_str(), L.m_t3_desc[1].c_str(), cfg.npc_max_lines == 0 ? L.val_off : (cfg.npc_max_lines == 2 ? L.val_lines_2 : L.val_lines_1)};
+                case 2: return {L.m_t3_label[2].c_str(), L.m_t3_desc[2].c_str(), fmt_u("%u ", static_cast<uint32_t>(cfg.npc_head_distance_m)) + L.val_unit_m};
+                case 3: return {L.m_t3_label[3].c_str(), L.m_t3_desc[3].c_str(), fmt_u("%u%%", static_cast<uint32_t>(cfg.npc_head_scale_pct))};
+                case 4: return {L.m_t3_label[4].c_str(), L.m_t3_desc[4].c_str(), fmt_f("%.3f", cfg.npc_min_gain)};
+                case 5: return {L.m_t3_label[5].c_str(), L.m_t3_desc[5].c_str(), fmt_f("%.3f", cfg.pol_min_gain)};
+                case 6: return {L.m_t3_label[6].c_str(), L.m_t3_desc[6].c_str(), fmt_u("%u ms", cfg.hysteresis_ms)};
                 default: break;
             }
         }
@@ -173,9 +159,20 @@ class NativeMenuController {
     static bool adjust_item(ViceConfig& cfg, int t, int r, int dir) {
         if (dir == 0) return false;
         if (t == 0) {
-            if (r == 0) { cfg.enabled = !cfg.enabled; return true; }
-            if (r == 1) { cfg.reduced_motion = !cfg.reduced_motion; return true; }
-            if (r == 2) { cfg.menu_combo = (cfg.menu_combo + (dir > 0 ? 1 : 5)) % 6; return true; }
+            switch (r) {
+                case 0: cfg.enabled = !cfg.enabled; return true;
+                case 1: cfg.bilingual_dialogue = !cfg.bilingual_dialogue; return true;
+                case 2:
+                    cfg.bilingual_font_scale = std::round((cfg.bilingual_font_scale + dir * 0.05f) * 20.0f) / 20.0f;
+                    cfg.clamp_all();
+                    return true;
+                case 3:
+                    cfg.bilingual_bottom_y = std::clamp(cfg.bilingual_bottom_y + dir * 15.0f, 1650.0f, 2145.0f);
+                    return true;
+                case 4: cfg.reduced_motion = !cfg.reduced_motion; return true;
+                case 5: cfg.menu_combo = (cfg.menu_combo + (dir > 0 ? 1 : 5)) % 6; return true;
+                default: break;
+            }
         } else if (t == 1) {
             switch (r) {
                 case 0: cfg.lyrics_enabled = !cfg.lyrics_enabled; return true;
@@ -294,7 +291,6 @@ public:
         uint32_t suppress_mask = 0;
     };
 
-    static const char* combo_label(int mode, bool trad = false) { return combo_name(mode, trad); }
     bool is_open() const { return open_; }
 
     void force_close(uint64_t now) {
@@ -305,7 +301,8 @@ public:
         close_grace_until_ms_ = now + 150ULL;
     }
 
-    StepOutcome update(const PadSample& ps, bool can_open, ViceConfig& cfg, uint64_t now) {
+    StepOutcome update(const PadSample& ps, bool can_open, ViceConfig& cfg,
+                       const vicehud_lang::ViceLang& lang, uint64_t now) {
         StepOutcome out{};
         uint32_t btns = ps.connected ? ps.buttons : 0u;
         uint32_t pressed = btns & ~prev_btns_;
@@ -395,9 +392,11 @@ public:
         // Reset defaults on TRIANGLE
         if (pressed & VH_BTN_TRIANGLE) {
             int keep_combo = cfg.menu_combo;
+            std::string keep_lang = cfg.ui_lang;
             cfg = ViceConfig{};
             cfg.menu_combo = keep_combo;
-            toast_ = "已还原全部参数为默认值 (按圆圈保存退出)";
+            cfg.ui_lang = keep_lang;
+            toast_ = lang.menu_reset_toast;
             toast_until_ms_ = now + 2500ULL;
             dirty_ = true;
             out.config_changed = true;
@@ -459,21 +458,22 @@ public:
         return out;
     }
 
-    MenuRenderState build_view(const ViceConfig& cfg) const {
+    MenuRenderState build_view(const ViceConfig& cfg, const vicehud_lang::ViceLang& lang) const {
         MenuRenderState st{};
         st.tab = tab_;
         st.row = row_;
         st.scroll = scroll_;
         st.total_rows = tab_row_count(tab_);
+        for (int i = 0; i < kTabCount; ++i) st.tab_names[i] = lang.tab_names[i].c_str();
         st.visible_count = std::min(kVisibleRows, st.total_rows - scroll_);
         st.items_above = scroll_;
         st.items_below = std::max(0, st.total_rows - (scroll_ + st.visible_count));
         if (st.items_below > 0) {
             st.has_peek_next = true;
-            st.peek_next = describe_item(cfg, tab_, scroll_ + st.visible_count);
+            st.peek_next = describe_item(cfg, lang, tab_, scroll_ + st.visible_count);
         }
         for (int i = 0; i < st.visible_count; ++i) {
-            st.rows[i] = describe_item(cfg, tab_, scroll_ + i);
+            st.rows[i] = describe_item(cfg, lang, tab_, scroll_ + i);
             if (scroll_ + i == row_) st.selected_desc = st.rows[i].desc;
         }
         st.toast = toast_;

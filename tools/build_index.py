@@ -5,6 +5,7 @@ from contextlib import closing
 from itertools import groupby
 import json
 from pathlib import Path
+import re
 import sqlite3
 import struct
 import tempfile
@@ -59,8 +60,51 @@ def mappings(root, overrides=None):
     return candidates
 
 
-def compile_index(root, out, overrides=None, tag="Veyra-2026.12.7"):
+def _quote_ident(col: str) -> str:
+    return '"' + col.replace('"', '""') + '"'
+
+
+def resolve_subtitle_columns(conn: sqlite3.Connection, kind: str, text_column: str | None = None):
+    cols_lower = {row[1].lower(): row[1] for row in conn.execute("PRAGMA table_info(subtitle_cue)")}
+    if text_column:
+        actual = cols_lower.get(text_column.lower())
+        if not actual:
+            raise ValueError(
+                f"Requested --text-column '{text_column}' not found in '{kind}' subtitle_cue "
+                f"(available: {sorted(cols_lower.values())})"
+            )
+        txt_col = actual
+    else:
+        candidates = [cols_lower[c] for c in ("zh", "text", "tr", "translation") if c in cols_lower]
+        if not candidates:
+            raise ValueError(
+                f"No localized subtitle text column found in '{kind}' subtitle_cue "
+                f"(expected one of zh/text/tr/translation; available: {sorted(cols_lower.values())})"
+            )
+        if len(candidates) > 1:
+            raise ValueError(
+                f"Ambiguous subtitle text columns {candidates} in '{kind}' subtitle_cue; "
+                f"specify --text-column <name>"
+            )
+        txt_col = candidates[0]
+    src_col = cols_lower.get("src")
+    spk_col = cols_lower.get("speaker")
+    return txt_col, src_col, spk_col
+
+
+def validate_unique_overrides(overrides: dict[str, Path]) -> None:
+    by_path: dict[Path, list[str]] = defaultdict(list)
+    for kind, path in overrides.items():
+        if path:
+            by_path[Path(path).resolve()].append(kind)
+    dups = {str(p): ks for p, ks in by_path.items() if len(ks) > 1}
+    if dups:
+        raise ValueError(f"Ambiguous SQLite matched multiple channels: {dups}")
+
+
+def compile_index(root, out, overrides=None, tag="Veyra-2026.12.7", text_column=None):
     overrides = overrides or {}
+    validate_unique_overrides(overrides)
     links = mappings(root, overrides=overrides)
     conflicts = {k:sorted(v) for k,v in links.items() if len(v)!=1}
     if conflicts:
@@ -94,7 +138,15 @@ def compile_index(root, out, overrides=None, tag="Veyra-2026.12.7"):
         ov = overrides.get(kind)
         sub_ctx = closing(sqlite3.connect(ov.resolve().as_uri() + "?mode=ro", uri=True)) if ov else db(root/kind,"*subtitles.zh-Hans.sqlite")
         with sub_ctx as c:
-            rows = c.execute("SELECT audio_id,a,b,speaker,zh,src FROM subtitle_cue ORDER BY audio_id,a,b")
+            txt_col, src_col, spk_col = resolve_subtitle_columns(
+                c, kind, text_column=(text_column if ov else None)
+            )
+            info["source"] = str(ov) if ov else "default:zh-Hans"
+            info["text_column"] = txt_col
+            src_expr = _quote_ident(src_col) if src_col else "''"
+            spk_expr = _quote_ident(spk_col) if spk_col else "''"
+            txt_expr = _quote_ident(txt_col)
+            rows = c.execute(f"SELECT audio_id,a,b,{spk_expr},{txt_expr},{src_expr} FROM subtitle_cue ORDER BY audio_id,a,b")
             for asset, group in groupby(rows, lambda row:row[0]):
                 key = str(i)+asset
                 cues = bytearray()
@@ -135,22 +187,87 @@ def compile_index(root, out, overrides=None, tag="Veyra-2026.12.7"):
     return stats
 
 
+CHANNEL_FILE_HINTS = {
+    "police": ("police_unified", "police"),
+    "npc":    ("npc_ambient", "npc"),
+    "radio":  ("radio_audio", "radio"),
+    "music":  ("music",),
+}
+
+
+def _matches_channel_filename(name_lower: str, hints: tuple[str, ...]) -> bool:
+    tokens = set(re.split(r"[^a-z0-9]+", name_lower))
+    for h in hints:
+        if "_" in h:
+            if h in name_lower:
+                return True
+        elif h in tokens:
+            return True
+    return False
+
+
+def discover_lang_overrides(lang_dir: Path, lang: str) -> dict[str, Path]:
+    found: dict[str, Path] = {}
+    candidates = sorted(p for p in lang_dir.rglob("*.sqlite") if p.is_file())
+    lang_l = lang.lower()
+    for kind, hints in CHANNEL_FILE_HINTS.items():
+        matches = [
+            p for p in candidates
+            if _matches_channel_filename(p.name.lower(), hints)
+            and (f".{lang_l}." in p.name.lower() or f"_{lang_l}." in p.name.lower() or p.name.lower().endswith(f".{lang_l}.sqlite"))
+        ]
+        if len(matches) == 1:
+            found[kind] = matches[0]
+        elif len(matches) > 1:
+            raise ValueError(f"Multiple SQLites matched channel '{kind}' for lang '{lang}': {matches}")
+
+    validate_unique_overrides(found)
+    return found
+
+
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--db",type=Path,default=DB)
     parser.add_argument("--output",type=Path,default=ROOT/"local/vicehud.vhi")
-    parser.add_argument("--tag",default="Veyra-2026.12.7")
+    parser.add_argument("--tag",default=None)
+    parser.add_argument("--lang",default=None,help="Optional language code (e.g. zh-Hant, ko, ja, ru); auto-sets tag to Veyra-2026.12.7:<lang>")
+    parser.add_argument("--lang-dir",type=Path,default=None,help="Directory containing localized *.sqlite files to auto-discover for --lang")
+    parser.add_argument("--allow-partial-lang",action="store_true",help="Allow missing channels in --lang-dir / non-zh-Hans builds to fall back to zh-Hans")
+    parser.add_argument("--text-column",default=None,help="Explicit subtitle_cue column name for localized text (auto-detects zh/text/tr/translation case-insensitively)")
     for k in KINDS:
         parser.add_argument(f"--override-{k}",type=Path,default=None)
     args=parser.parse_args()
     if args.output.suffix!=".vhi":
         parser.error("Expected .vhi output")
-    overrides = {k: getattr(args, f"override_{k}") for k in KINDS if getattr(args, f"override_{k}")}
+    overrides = {}
+    if args.lang_dir:
+        if not args.lang:
+            parser.error("--lang-dir requires --lang (e.g. --lang ko)")
+        if not args.lang_dir.is_dir():
+            parser.error(f"--lang-dir does not exist or is not a directory: {args.lang_dir}")
+        overrides.update(discover_lang_overrides(args.lang_dir, args.lang))
+    for k in KINDS:
+        ov = getattr(args, f"override_{k}")
+        if ov:
+            overrides[k] = ov
+    try:
+        validate_unique_overrides(overrides)
+    except ValueError as e:
+        parser.error(str(e))
+    missing = [k for k in KINDS if k not in overrides]
+    if (args.lang_dir or (args.lang and args.lang.lower() != "zh-hans")) and missing and not args.allow_partial_lang:
+        parser.error(
+            f"Missing localized SQLite databases for channels {missing} (lang={args.lang}). "
+            f"Provide them via --lang-dir / --override-<channel>, or pass --allow-partial-lang to fall back to zh-Hans."
+        )
+    tag = args.tag
+    if not tag:
+        tag = f"Veyra-2026.12.7:{args.lang}" if (args.lang and args.lang != "zh-Hans") else "Veyra-2026.12.7"
     args.output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as work:
         temp=Path(work)/"catalog.vhi"
         with temp.open("wb") as out:
-            report=compile_index(args.db,out,overrides=overrides,tag=args.tag)
+            report=compile_index(args.db,out,overrides=overrides,tag=tag,text_column=args.text_column)
         temp.replace(args.output)
     args.output.with_suffix(".json").write_text(json.dumps(report,indent=2)+"\n",encoding="utf8")
-    print(report["bytes"],"bytes in",report["blocks"],"blocks")
+    print(report["bytes"],"bytes in",report["blocks"],"blocks (tag=",tag,")")

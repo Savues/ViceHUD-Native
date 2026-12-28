@@ -1,7 +1,11 @@
 #include "vice_config.h"
 #include "game_profile.h"
+#include "gfx_html.h"
+#include "native_menu.h"
+#include "web_proto.h"
 
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -10,7 +14,7 @@ static void check(bool ok, const char* msg) {
     if (!ok) throw std::runtime_error(msg);
 }
 
-int main() {
+int main() try {
     // 1. Defaults & clamping
     ViceConfig cfg;
     check(cfg.enabled, "default enabled");
@@ -20,10 +24,27 @@ int main() {
     cfg.npc_max_lines = -5;
     cfg.police_font_scale = 9.0f;
     cfg.menu_combo = 99;
+    cfg.bilingual_dialogue = true;
+    cfg.ui_lang = "invalid-code";
     cfg.clamp_all();
     check(cfg.npc_max_lines == 0, "npc_max_lines clamps to 0");
     check(std::fabs(cfg.police_font_scale - 2.50f) < 1e-4f, "police_font_scale clamps to 2.50");
     check(cfg.menu_combo == 5, "menu_combo clamps to 5");
+    check(cfg.ui_lang == "auto", "invalid ui_lang falls back to auto");
+
+    // 1b. Bilingual dialogue, bar scale/bottom_y & ui_lang JSON round-trip
+    check(std::fabs(cfg.bilingual_font_scale - 1.00f) < 1e-4f, "default bilingual_font_scale == 1.00");
+    check(std::fabs(cfg.bilingual_bottom_y - 2100.0f) < 1e-4f, "default bilingual_bottom_y == 2100");
+    check(cfg.apply_json("{\"bilingual_dialogue\":true,\"bilingual_font_scale\":1.25,\"bilingual_bottom_y\":2120,\"ui_lang\":\"en\"}"),
+          "apply_json accepts bilingual bar customization");
+    check(cfg.bilingual_dialogue == true, "apply_json sets bilingual_dialogue=true");
+    check(std::fabs(cfg.bilingual_font_scale - 1.25f) < 1e-4f, "apply_json sets bilingual_font_scale=1.25");
+    check(std::fabs(cfg.bilingual_bottom_y - 2120.0f) < 1e-4f, "apply_json sets bilingual_bottom_y=2120");
+    check(cfg.ui_lang == "en", "apply_json sets ui_lang=en");
+    check(cfg.to_json().find("\"bilingual_dialogue\":true") != std::string::npos, "to_json includes bilingual_dialogue");
+    check(cfg.to_json().find("\"bilingual_font_scale\":1.25") != std::string::npos, "to_json includes bilingual_font_scale");
+    check(cfg.to_json().find("\"bilingual_bottom_y\":2120") != std::string::npos, "to_json includes bilingual_bottom_y");
+    check(cfg.to_json().find("\"ui_lang\":\"en\"") != std::string::npos, "to_json includes ui_lang");
 
     // 2. npc_max_lines=0 & community npc_enabled=0 compatibility
     ViceConfig c2;
@@ -150,6 +171,297 @@ int main() {
         check(rel.old_mbox_addr == 0ULL && rel.old_state_addr == 0ULL, "ASLR keeps optional 0 addresses as 0");
     }
 
-    std::cout << "PASS vice_config, tactical classifier, lyric pool allocator & ASLR relocation\n";
+    // 7. ViceLang multi-language resolution, external lang.ini override & custom tactical keywords (v0.12.0)
+    {
+        using namespace vicehud_lang;
+        check(ViceLang::resolve_preset("auto", "Veyra-2026.12.7") == LangPreset::ZhHans, "auto bare tag -> ZhHans");
+        check(ViceLang::resolve_preset("auto", "Veyra-2026.12.7:zh-Hant") == LangPreset::ZhHant, "auto zh-Hant -> ZhHant");
+        check(ViceLang::resolve_preset("auto", "Veyra-2026.12.7:ko") == LangPreset::En, "auto :ko -> safe ASCII English");
+        check(ViceLang::resolve_preset("en", "Veyra-2026.12.7") == LangPreset::En, "explicit en overrides zh-Hans DB");
+
+        auto ko_lang = ViceLang::make_preset(LangPreset::En);
+        check(ko_lang.wide_menu == true, "English preset enables wide_menu");
+        check(ko_lang.apply_kv("code", "ko"), "apply_kv code");
+        check(ko_lang.apply_kv("tag_police", "경찰"), "apply_kv tag_police");
+        check(ko_lang.apply_kv("tac_officer_down_title", "긴급 경보"), "apply_kv tac_officer_down_title");
+        check(ko_lang.apply_kv("kw_officer_down", "+경관 부상|경찰관 쓰러짐"), "apply_kv append kw_officer_down");
+
+        auto ko_ev = classify_tactical_event("police", "경관 부상! 지원 요청!", "", ko_lang);
+        check(ko_ev.kind == PoliceTacticalKind::OfficerDown, "custom Korean keyword triggers OfficerDown");
+        check(std::string(ko_ev.status_title) == "긴급 경보", "custom Korean tactical title returned");
+
+        // Built-in English keyword still works after '+' append
+        auto en_ev = classify_tactical_event("police", "random", "We have an officer down!", ko_lang);
+        check(en_ev.kind == PoliceTacticalKind::OfficerDown, "appended kw list preserves built-in English trigger");
+
+        // P0-01 & P1-07 & P2-01 regression checks: safe placeholder replacement, code sanitization, strict item index
+        check(vicehud_html::replace_first_int_placeholder("(%d%s%n more)", 3) == "(3%s%n more)",
+              "P0-01: literal %d replacement never treats extra % specifiers as printf");
+        auto bad_lang = ViceLang::make_preset(LangPreset::En);
+        bad_lang.apply_kv("code", "ko<script>alert(1)</script>");
+        check(bad_lang.active_code.find('<') == std::string::npos && bad_lang.active_code.size() <= 24,
+              "P1-07: active_code strips HTML metacharacters and clamps length");
+        std::string orig_t0_0 = bad_lang.m_t0_label[0];
+        check(!bad_lang.apply_kv("t0_abc_label", "CORRUPT"), "P2-01: t0_abc_label rejected");
+        check(!bad_lang.apply_kv("t0__label", "CORRUPT"), "P2-01: t0__label rejected");
+        check(!bad_lang.apply_kv("t0_0abc_label", "CORRUPT"), "P2-01: t0_0abc_label rejected");
+        check(bad_lang.m_t0_label[0] == orig_t0_0, "P2-01: invalid keys do not overwrite slot 0");
+    }
+
+    // 8. P1-01 & P1-02: Budget-aware Scaleform HTML never exceeds 447 B or truncates closing tags
+    {
+        auto verify_intact_html = [&](const std::string& html, const char* label) {
+            check(!html.empty() && html.size() <= 447u, label);
+            check(html.size() >= 4 && html.substr(html.size() - 4) == "</p>", label);
+            // Count <font vs </font>
+            size_t opens = 0, closes = 0, p = 0;
+            while ((p = html.find("<font", p)) != std::string::npos) { ++opens; p += 5; }
+            p = 0;
+            while ((p = html.find("</font>", p)) != std::string::npos) { ++closes; p += 7; }
+            check(opens == closes && opens >= 1, label);
+        };
+
+        std::string long_zh = "这是一段非常非常长的测试字幕文本，里面还包含了特殊符号 & < > 并且用来验证在最极端情况下是否会超出四百四十七字节上限导致标签截断或乱码！";
+        std::string long_en = "This is an extraordinarily long English subtitle line with & < > symbols designed to exceed the 447-byte Scaleform HTML buffer if naive fixed truncation were used!";
+
+        auto bil_bot = vicehud_html::build_tagged_bilingual_html(
+            "center", "NPC", "#86EFAC", 42, "#FFFFFF", long_zh, 32, "#CBD5E1", long_en, true, 447);
+        verify_intact_html(bil_bot.html, "P1-01: bilingual bottom slot 12 <= 447B with intact closing tags");
+        check(!bil_bot.kept_text.empty() && !bil_bot.kept_en.empty(), "P1-01: keeps both primary and English text");
+
+        auto bil_pol = vicehud_html::build_tagged_bilingual_html(
+            "left", "Police", "#38BDF8", 29, "#FFFFFF", long_zh, 22, "#CBD5E1", long_en, true, 447);
+        verify_intact_html(bil_pol.html, "P1-02: bilingual police card <= 447B with intact closing tags");
+
+        auto bil_head = vicehud_html::build_npc_head_html(
+            long_zh + "\n第二行继续测试 & < >", long_en + "\nSecond line & < >", 44, 32, true, 447);
+        verify_intact_html(bil_head.html, "P1-01/03: bilingual overhead HTML <= 447B with intact closing tags");
+
+        auto lyr = vicehud_html::build_lyric_html(long_zh, long_en, 35, 26, true, "#FFFFFF", "#CBD5E1", 447);
+        verify_intact_html(lyr, "Lyric bilingual HTML <= 447B with intact closing tags");
+
+        // R2-P2-02: Recycling unused English space keeps full long primary text when pair fits
+        std::string med_zh(180, 'A');
+        auto pair_fit = vicehud_html::build_tagged_bilingual_html(
+            "center", "NPC", "#86EFAC", 42, "#FFFFFF", med_zh, 32, "#CBD5E1", "Hey!", true, 447);
+        verify_intact_html(pair_fit.html, "R2-P2-02: pair fits cleanly <= 447B");
+        check(pair_fit.kept_text == med_zh && pair_fit.kept_en == "Hey!",
+              "R2-P2-02: short English does not force truncation of long primary text");
+
+        // R2-P1-01 & R2-P1-02: Menu header, menu row block (with peek), footer, banner & tactical pill <= 447B
+        std::string huge_tabs[4] = {
+            "Allgemeine Einstellungen & Sprache",
+            "Lauftext-Liedtexte & Banner <Test>",
+            "Polizeifunk & Taktik-HUD > 100%",
+            "NPC-Untertitel & Empfindlichkeit"
+        };
+        auto mhdr = vicehud_html::build_menu_header_html(
+            "v0.12.0", "Offline-Einstellungen & Konfiguration", 7, 10, 4, 3, 2, huge_tabs, 447);
+        verify_intact_html(mhdr, "R2-P1-02: menu header with long 4 tabs & arrows <= 447B");
+
+        vicehud_html::MenuRowInput mrows[2] = {
+            {"Zweisprachige Dialog-Untertitel & Lernmodus", "Aktiviert (4K Slot 12)", true},
+            {"Polizeifunk-Empfindlichkeit & Schwellwert", "0.016 (Standard)", false}
+        };
+        auto mblk = vicehud_html::build_menu_row_block_html(
+            mrows, 2, 30, 27, true,
+            "Kopf-Untertitel Auslöseentfernung & Skala",
+            "10 Meter (Hybrid)",
+            "(↓ 3 weitere Optionen verfügbar)", 447);
+        verify_intact_html(mblk, "R2-P1-01: menu row block with long labels + peek <= 447B");
+
+        auto mftr = vicehud_html::build_menu_footer_html(
+            "", long_zh + " " + long_en, "[L1/R1] Registerkarte wechseln · [Dreieck] Standard · [Kreis] Speichern", 447);
+        verify_intact_html(mftr, "R2-P1-01: menu footer <= 447B");
+
+        auto mban = vicehud_html::build_song_banner_html(
+            "Blinding Lights (Super Extended Deluxe Edition & Remaster)",
+            "THE WEEKND feat. Special Guests <Live>",
+            "Flash FM Vice City International Super Long Custom Station Name & Radio",
+            26, 20, 447);
+        verify_intact_html(mban, "R2-P1-02: song/station banner <= 447B");
+
+        auto tpill = vicehud_html::build_tactical_pill_html("#F87171", 25, long_zh, long_en, 447);
+        verify_intact_html(tpill, "R2-P1-02: tactical pill <= 447B");
+
+        // Native BMP station name validator: allows Korean Hangul, Russian Cyrillic & CJK, rejects control chars & emoji
+        check(vicehud_html::is_valid_native_bmp_text("플래시 FM"), "BMP validator allows Korean Hangul station name");
+        check(vicehud_html::is_valid_native_bmp_text("Радио Вайс"), "BMP validator allows Russian Cyrillic station name");
+        check(vicehud_html::is_valid_native_bmp_text("闪电 FM"), "BMP validator allows CJK station name");
+        check(!vicehud_html::is_valid_native_bmp_text("Bad\nCtrl"), "BMP validator rejects control chars");
+        check(!vicehud_html::is_valid_native_bmp_text("Emoji \xF0\x9F\x94\xA5"), "BMP validator rejects 4-byte emoji");
+    }
+
+    // 9. P1-08 & R2-P1-04: Strict typed JSON parser rejects truncated, NaN, malformed, bad bool & decodes \uXXXX
+    {
+        ViceConfig c_strict;
+        c_strict.bilingual_dialogue = false;
+        c_strict.npc_max_lines = 1;
+        c_strict.pol_min_gain = 0.016f;
+        check(!c_strict.apply_json("{\"bilingual_dialogue\":true,\"npc_max_li"), "P1-08: truncated JSON rejected");
+        check(!c_strict.bilingual_dialogue && c_strict.npc_max_lines == 1, "P1-08: rejected JSON does not mutate config");
+        check(!c_strict.apply_json("not json"), "P1-08: non-JSON rejected");
+        check(!c_strict.apply_json("{\"pol_min_gain\":nan}"), "R2-P1-04: nan rejected");
+        check(!c_strict.apply_json("{\"pol_min_gain\":Infinity}"), "R2-P1-04: Infinity rejected");
+        check(!c_strict.apply_json("{\"pol_min_gain\":0.04oops}"), "R2-P1-04: trailing junk in float rejected");
+        check(!c_strict.apply_json("{\"bilingual_dialogue\":tru}"), "R2-P1-04: bad bool literal rejected");
+        check(!c_strict.apply_json("{\"bilingual_dialogue\":true,}"), "R2-P1-04: trailing comma rejected");
+        check(!c_strict.apply_json("{\"ui_lang\":\"invalid\"}"), "R2-P1-04: invalid enum rejected");
+        check(!c_strict.apply_json("{\"unknown_field\":1}"), "R2-P1-04: unknown key rejected");
+        check(!c_strict.apply_json("{\"npc_max_lines\":02}"), "R3-P2-01: leading-zero int rejected");
+        check(!c_strict.apply_json("{\"lyrics_anim_ms\":0280}"), "R3-P2-01: leading-zero uint32 rejected");
+        check(!c_strict.apply_json("{\"menu_combo\":-01}"), "R3-P2-01: negative leading-zero int rejected");
+        check(std::fabs(c_strict.pol_min_gain - 0.016f) < 1e-6f, "R2-P1-04: failed parses never mutate config");
+
+        check(c_strict.apply_json("{\"bilingual_dialogue\":true,\"npc_max_lines\":2,\"ui_lang\":\"\\u0065n\"}"),
+              "R2-P1-04: valid JSON with \\u0065n escape accepted");
+        check(c_strict.bilingual_dialogue && c_strict.npc_max_lines == 2 && c_strict.ui_lang == "en",
+              "R2-P1-04: complete typed JSON applied atomically");
+    }
+
+    // 10. R2-P1-05 & R2-P2-01: HTTP header parsing & UTF-8 safe RuntimeStatus JSON
+    {
+        auto h_dup = vicehud_web::parse_http_headers(
+            "POST /api/config HTTP/1.1\r\nContent-Length: 10\r\nContent-Length: 20");
+        check(!h_dup.ok, "R2-P1-05: duplicate Content-Length rejected");
+
+        auto h_te = vicehud_web::parse_http_headers(
+            "POST /api/config HTTP/1.1\r\nTransfer-Encoding: chunked");
+        check(h_te.ok && h_te.has_transfer_encoding, "R2-P1-05: Transfer-Encoding detected");
+
+        auto h_ok = vicehud_web::parse_http_headers(
+            "POST /api/config HTTP/1.1\r\nHost: ps5\r\nContent-Length: 42");
+        check(h_ok.ok && h_ok.has_content_length && h_ok.content_length == 42u, "R2-P1-05: valid Content-Length parsed");
+
+        vicehud_web::RuntimeStatus rs;
+        rs.vhi_tag = std::string(63, 'X') + "中"; // 63 ASCII + 3-byte UTF-8 CJK = 66 bytes
+        std::string rjs = rs.to_json();
+        // Must truncate BEFORE the 3-byte CJK char (63 'X's), leaving zero dangling UTF-8 lead bytes!
+        check(rjs.find("\"vhi_tag\":\"" + std::string(63, 'X') + "\"") != std::string::npos,
+              "R2-P2-01: RuntimeStatus truncates UTF-8 cleanly at codepoint boundary");
+    }
+
+    // 11. R3-P0-01: End-to-end NativeMenuController -> MenuRenderState -> HTML builders across ALL tabs & presets
+    {
+        auto verify_menu_html = [&](const std::string& html, const char* what) {
+            check(!html.empty() && html.size() <= 447u, what);
+            check(html.size() >= 11 && html.substr(html.size() - 11) == "</font></p>", what);
+            size_t opens = 0, closes = 0, p = 0;
+            while ((p = html.find("<font", p)) != std::string::npos) { ++opens; p += 5; }
+            p = 0;
+            while ((p = html.find("</font>", p)) != std::string::npos) { ++closes; p += 7; }
+            check(opens == closes && opens >= 1, what);
+        };
+
+        // Default-initialized MenuItemView must never carry nullptr strings
+        vicehud_menu::MenuItemView def_item{};
+        check(def_item.label != nullptr && def_item.desc != nullptr, "R3-P0-01: MenuItemView defaults non-null");
+
+        ViceConfig mcfg;
+        mcfg.menu_combo = 4; // L1+R1+Down to drive menu open deterministically in test
+        const vicehud_lang::LangPreset presets[3] = {
+            vicehud_lang::LangPreset::ZhHans,
+            vicehud_lang::LangPreset::ZhHant,
+            vicehud_lang::LangPreset::En
+        };
+        for (auto pr : presets) {
+            auto lang = vicehud_lang::ViceLang::make_preset(pr);
+            vicehud_menu::NativeMenuController ctrl;
+            uint64_t t = 1000;
+            auto step_btn = [&](uint32_t btns) {
+                vicehud_menu::PadSample ps{};
+                ps.connected = true;
+                ps.buttons = btns;
+                t += 400;
+                ctrl.update(ps, true, mcfg, lang, t);
+            };
+            // Open via L1+R1+Down hold, then release
+            step_btn(VH_BTN_L1 | VH_BTN_R1 | VH_BTN_DOWN);
+            step_btn(VH_BTN_L1 | VH_BTN_R1 | VH_BTN_DOWN);
+            step_btn(0);
+            check(ctrl.is_open(), "R3-P0-01: menu opened in integration test");
+
+            auto audit_current_view = [&]() {
+                auto ms = ctrl.build_view(mcfg, lang);
+                check(ms.peek_next.label != nullptr && ms.selected_desc != nullptr,
+                      "R3-P0-01: MenuRenderState pointers non-null");
+                auto hdr = vicehud_html::build_menu_header_html(
+                    "v0.12.0", lang.menu_title_sub, ms.row + 1, ms.total_rows,
+                    ms.items_above, ms.items_below, ms.tab, ms.tab_names, 447);
+                verify_menu_html(hdr, "R3-P0-01: live menu header HTML valid");
+                for (int blk = 0; blk < 3; ++blk) {
+                    int r0 = blk * 2;
+                    if (r0 >= ms.visible_count) continue;
+                    const bool has_peek = (blk == 2 && ms.has_peek_next);
+                    vicehud_html::MenuRowInput r_in[2]{};
+                    int rcnt = 0;
+                    for (int k = 0; k < 2 && (r0 + k) < ms.visible_count; ++k) {
+                        int idx = r0 + k;
+                        r_in[rcnt++] = {ms.rows[idx].label ? ms.rows[idx].label : "",
+                                        ms.rows[idx].value, (ms.scroll + idx == ms.row)};
+                    }
+                    std::string more = has_peek
+                        ? vicehud_html::replace_first_int_placeholder(lang.menu_more_fmt, ms.items_below)
+                        : std::string{};
+                    auto blk_html = vicehud_html::build_menu_row_block_html(
+                        r_in, rcnt, lang.wide_menu ? 30 : 33, lang.wide_menu ? 27 : 30, has_peek,
+                        has_peek ? std::string(ms.peek_next.label) : std::string{},
+                        has_peek ? ms.peek_next.value : std::string{},
+                        more, 447);
+                    verify_menu_html(blk_html, "R3-P0-01: live menu row block HTML valid");
+                }
+                auto ftr = vicehud_html::build_menu_footer_html(
+                    ms.toast, ms.selected_desc, lang.menu_footer, 447);
+                verify_menu_html(ftr, "R3-P0-01: live menu footer HTML valid");
+            };
+
+            // Audit Tab 0 (General, 4 rows, has_peek_next==false), then cycle Tabs 1..3 and scroll to bottom!
+            for (int tab = 0; tab < 4; ++tab) {
+                audit_current_view(); // Top of tab
+                for (int step = 0; step < 10; ++step) {
+                    step_btn(VH_BTN_DOWN);
+                    step_btn(0);
+                }
+                audit_current_view(); // Bottom of tab (items_below == 0, has_peek_next == false)
+                step_btn(VH_BTN_R1);
+                step_btn(0);
+            }
+        }
+    }
+
+    // 12. R3-P1-01: Atomic config save preserves existing file and cleans .tmp
+    {
+        auto dir = std::filesystem::temp_directory_path() / "vicehud_save_test";
+        std::filesystem::create_directories(dir);
+        auto cfg_file = dir / "config.ini";
+        std::filesystem::remove(cfg_file);
+        std::filesystem::remove(dir / "config.ini.tmp");
+
+        ViceConfig s1;
+        s1.npc_max_lines = 2;
+        s1.bilingual_dialogue = true;
+        check(s1.save(cfg_file.string().c_str()), "R3-P1-01: initial save succeeds");
+        check(!std::filesystem::exists(dir / "config.ini.tmp"), "R3-P1-01: .tmp cleaned after initial save");
+
+        ViceConfig s2;
+        s2.npc_max_lines = 0;
+        s2.ui_lang = "en";
+        check(s2.save(cfg_file.string().c_str()), "R3-P1-01: atomic overwrite save succeeds");
+        check(!std::filesystem::exists(dir / "config.ini.tmp"), "R3-P1-01: .tmp cleaned after overwrite");
+
+        ViceConfig loaded;
+        check(loaded.load(cfg_file.string().c_str()) && loaded.npc_max_lines == 0 && loaded.ui_lang == "en",
+              "R3-P1-01: overwritten config reloaded intact");
+
+        // Saving into a non-existent directory must fail cleanly
+        auto bad_file = dir / "no_such_subdir" / "config.ini";
+        check(!s2.save(bad_file.string().c_str()), "R3-P1-01: invalid target path returns false");
+        std::filesystem::remove_all(dir);
+    }
+
+    std::cout << "PASS vice_config, tactical classifier, lyric pool allocator, ASLR, ViceLang, HTML budget & menu E2E\n";
     return 0;
+} catch (const std::exception& e) {
+    std::cerr << "FAIL: " << e.what() << "\n";
+    return 1;
 }

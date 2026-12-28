@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -12,8 +14,20 @@
 #include <fstream>
 #include <string>
 
+#include "vice_lang.h"
+
+#ifdef _WIN32
+extern "C" __declspec(dllimport) int __stdcall MoveFileExA(const char* existing_name,
+                                                           const char* new_name,
+                                                           unsigned long flags);
+#endif
+
 struct ViceConfig {
     bool enabled = true;
+    bool bilingual_dialogue = false; // true = show English original under Police, NPC (incl. overhead), and Radio (via 4K slots 12..13)
+    float bilingual_font_scale = 1.00f; // Font scale for custom 4K bilingual bottom bar (0.70..1.60)
+    float bilingual_bottom_y = 2100.0f; // Bottom-edge baseline Y in 4K stage coords (1650..2145); extra lines stack upward
+    std::string ui_lang = "auto";    // "auto" (follow .vhi + lang.ini), "zh-Hans", "zh-Hant", "en"
     bool police_tactical = true;    // false = Basic (v0.5.3 smoke strips), true = Tactical (animations + state machine)
     float police_bg_alpha = 0.42f;
     float police_x = 86.0f;
@@ -45,26 +59,36 @@ struct ViceConfig {
     bool reduced_motion = false;    // true = gentle fade-only / minimal slide (friendly for MEMC / motion sensitivity)
     int menu_combo = 0;             // 0=触摸板左滑(默认), 1=右滑, 2=上滑, 3=下滑, 4=L1+R1+下, 5=关闭
 
+    static float sanitize_float(float v, float def_v, float lo, float hi) {
+        if (!std::isfinite(v)) return def_v;
+        return std::clamp(v, lo, hi);
+    }
+
     void clamp_all() {
-        police_bg_alpha   = std::clamp(police_bg_alpha, 0.10f, 0.85f);
-        police_x          = std::clamp(police_x, 20.0f, 1800.0f);
-        police_y          = std::clamp(police_y, 120.0f, 1600.0f);
-        police_font_scale = std::clamp(police_font_scale, 0.80f, 2.50f);
+        bilingual_font_scale = sanitize_float(bilingual_font_scale, 1.00f, 0.70f, 1.60f);
+        bilingual_bottom_y   = sanitize_float(bilingual_bottom_y, 2100.0f, 1650.0f, 2145.0f);
+        police_bg_alpha   = sanitize_float(police_bg_alpha, 0.42f, 0.10f, 0.85f);
+        police_x          = sanitize_float(police_x, 86.0f, 20.0f, 1800.0f);
+        police_y          = sanitize_float(police_y, 606.0f, 120.0f, 1600.0f);
+        police_font_scale = sanitize_float(police_font_scale, 1.0f, 0.80f, 2.50f);
         lyrics_anim_ms    = std::clamp<uint32_t>(lyrics_anim_ms, 0u, 600u);
-        lyrics_x          = std::clamp(lyrics_x, 1400.0f, 3000.0f);
-        lyrics_y          = std::clamp(lyrics_y, 200.0f, 1600.0f);
-        lyrics_font_scale = std::clamp(lyrics_font_scale, 0.80f, 2.50f);
-        npc_min_gain      = std::clamp(npc_min_gain, 0.010f, 0.300f);
-        npc_keep_gain     = std::clamp(npc_keep_gain, 0.005f, npc_min_gain);
+        lyrics_x          = sanitize_float(lyrics_x, 2480.0f, 1400.0f, 3000.0f);
+        lyrics_y          = sanitize_float(lyrics_y, 824.0f, 200.0f, 1600.0f);
+        lyrics_font_scale = sanitize_float(lyrics_font_scale, 1.0f, 0.80f, 2.50f);
+        npc_min_gain      = sanitize_float(npc_min_gain, 0.045f, 0.010f, 0.300f);
+        npc_keep_gain     = sanitize_float(npc_keep_gain, 0.022f, 0.005f, npc_min_gain);
         npc_max_lines     = std::clamp(npc_max_lines, 0, 2);
         npc_placement     = (npc_placement == 1) ? 1 : 0;
         npc_head_distance_m = std::clamp(npc_head_distance_m, 5, 15);
         npc_head_scale_pct  = std::clamp(npc_head_scale_pct, 80, 140);
-        pol_min_gain      = std::clamp(pol_min_gain, 0.005f, 0.250f);
-        pol_keep_gain     = std::clamp(pol_keep_gain, 0.003f, pol_min_gain);
+        pol_min_gain      = sanitize_float(pol_min_gain, 0.016f, 0.005f, 0.250f);
+        pol_keep_gain     = sanitize_float(pol_keep_gain, 0.007f, 0.003f, pol_min_gain);
         hysteresis_ms     = std::clamp<uint32_t>(hysteresis_ms, 100u, 2000u);
-        radio_world_gain  = std::clamp(radio_world_gain, 0.050f, 1.000f);
+        radio_world_gain  = sanitize_float(radio_world_gain, 0.350f, 0.050f, 1.000f);
         menu_combo        = std::clamp(menu_combo, 0, 5);
+        if (ui_lang != "auto" && ui_lang != "zh-Hans" && ui_lang != "zh-Hant" && ui_lang != "en") {
+            ui_lang = "auto";
+        }
     }
 
     static std::string trim(const std::string& s) {
@@ -76,6 +100,10 @@ struct ViceConfig {
 
     void apply_kv(const std::string& k, const std::string& v) {
         if (k == "enabled") enabled = (v != "0" && v != "false");
+        else if (k == "bilingual_dialogue") bilingual_dialogue = (v == "1" || v == "true");
+        else if (k == "bilingual_font_scale") bilingual_font_scale = std::strtof(v.c_str(), nullptr);
+        else if (k == "bilingual_bottom_y") bilingual_bottom_y = std::strtof(v.c_str(), nullptr);
+        else if (k == "ui_lang") ui_lang = v;
         else if (k == "police_mode") police_tactical = (v != "basic" && v != "0");
         else if (k == "police_tactical") police_tactical = (v != "0" && v != "false");
         else if (k == "police_bg_alpha") police_bg_alpha = std::strtof(v.c_str(), nullptr);
@@ -131,11 +159,17 @@ struct ViceConfig {
     }
 
     bool save(const char* path) const {
-        FILE* f = std::fopen(path, "wb");
+        if (!path || !path[0]) return false;
+        std::string tmp_path = std::string(path) + ".tmp";
+        FILE* f = std::fopen(tmp_path.c_str(), "wb");
         if (!f) return false;
-        std::fprintf(f,
-            "# ViceHUD Native v0.11.0-m1 Configuration (Hot-Reloaded)\n"
+        int n = std::fprintf(f,
+            "# ViceHUD Native v0.12.0 Configuration (Hot-Reloaded)\n"
             "enabled=%d\n"
+            "bilingual_dialogue=%d\n"
+            "bilingual_font_scale=%.2f\n"
+            "bilingual_bottom_y=%.0f\n"
+            "ui_lang=%s\n"
             "police_mode=%s\n"
             "police_bg_alpha=%.2f\n"
             "police_x=%.0f\n"
@@ -164,6 +198,9 @@ struct ViceConfig {
             "reduced_motion=%d\n"
             "menu_combo=%d\n",
             enabled ? 1 : 0,
+            bilingual_dialogue ? 1 : 0,
+            bilingual_font_scale, bilingual_bottom_y,
+            ui_lang.c_str(),
             police_tactical ? "tactical" : "basic",
             police_bg_alpha, police_x, police_y, police_font_scale,
             lyrics_enabled ? 1 : 0,
@@ -180,14 +217,33 @@ struct ViceConfig {
             pol_min_gain, pol_keep_gain, hysteresis_ms, radio_world_gain,
             reduced_motion ? 1 : 0,
             menu_combo);
-        std::fclose(f);
+        bool write_ok = (n > 0) && (std::fflush(f) == 0) && !std::ferror(f);
+        bool close_ok = (std::fclose(f) == 0);
+        if (!write_ok || !close_ok) {
+            std::remove(tmp_path.c_str());
+            return false;
+        }
+#ifdef _WIN32
+        // Atomic replace on NTFS without ever deleting destination on failure
+        if (MoveFileExA(tmp_path.c_str(), path, 0x1u /*MOVEFILE_REPLACE_EXISTING*/) == 0) {
+            std::remove(tmp_path.c_str());
+            return false;
+        }
+#else
+        // POSIX rename atomically replaces destination; on failure preserve existing config untouched
+        if (std::rename(tmp_path.c_str(), path) != 0) {
+            std::remove(tmp_path.c_str());
+            return false;
+        }
+#endif
         return true;
     }
 
     std::string to_json() const {
-        char buf[1280];
+        char buf[1536];
         std::snprintf(buf, sizeof(buf),
-            "{\"version\":\"v0.11.0\",\"enabled\":%s,\"police_tactical\":%s,"
+            "{\"version\":\"v0.12.0\",\"enabled\":%s,\"bilingual_dialogue\":%s,"
+            "\"bilingual_font_scale\":%.2f,\"bilingual_bottom_y\":%.0f,\"ui_lang\":\"%s\",\"police_tactical\":%s,"
             "\"police_bg_alpha\":%.2f,\"police_x\":%.0f,\"police_y\":%.0f,\"police_font_scale\":%.2f,"
             "\"lyrics_enabled\":%s,\"lyrics_bilingual\":%s,\"lyrics_scroll\":%s,"
             "\"lyrics_show_prev\":%s,\"lyrics_banner\":%s,\"lyrics_hide_on_story\":%s,\"lyrics_anim_ms\":%u,"
@@ -197,6 +253,9 @@ struct ViceConfig {
             "\"pol_min_gain\":%.3f,\"pol_keep_gain\":%.3f,\"hysteresis_ms\":%u,"
             "\"radio_world_gain\":%.3f,\"reduced_motion\":%s,\"menu_combo\":%d}",
             enabled ? "true" : "false",
+            bilingual_dialogue ? "true" : "false",
+            bilingual_font_scale, bilingual_bottom_y,
+            ui_lang.c_str(),
             police_tactical ? "true" : "false",
             police_bg_alpha, police_x, police_y, police_font_scale,
             lyrics_enabled ? "true" : "false",
@@ -217,35 +276,247 @@ struct ViceConfig {
         return std::string(buf);
     }
 
-    // Minimal zero-dependency flat JSON parser for {"key": val, ...}
-    void apply_json(const std::string& body) {
-        size_t i = 0, n = body.size();
-        while (i < n) {
-            size_t q1 = body.find('"', i);
-            if (q1 == std::string::npos) break;
-            size_t q2 = body.find('"', q1 + 1);
-            if (q2 == std::string::npos) break;
-            std::string key = body.substr(q1 + 1, q2 - q1 - 1);
-            size_t colon = body.find(':', q2 + 1);
-            if (colon == std::string::npos) break;
-            size_t vs = colon + 1;
-            while (vs < n && std::isspace(static_cast<unsigned char>(body[vs]))) ++vs;
-            if (vs >= n) break;
-            std::string val;
-            if (body[vs] == '"') {
-                size_t ve = body.find('"', vs + 1);
-                if (ve == std::string::npos) break;
-                val = body.substr(vs + 1, ve - vs - 1);
-                i = ve + 1;
-            } else {
-                size_t ve = vs;
-                while (ve < n && body[ve] != ',' && body[ve] != '}' && !std::isspace(static_cast<unsigned char>(body[ve]))) ++ve;
-                val = body.substr(vs, ve - vs);
-                i = ve;
-            }
-            apply_kv(key, val);
+    static bool is_valid_json_number(const std::string& v) {
+        size_t i = 0, n = v.size();
+        if (i < n && v[i] == '-') ++i;
+        if (i >= n) return false;
+        if (v[i] == '0') {
+            ++i;
+        } else if (v[i] >= '1' && v[i] <= '9') {
+            while (i < n && v[i] >= '0' && v[i] <= '9') ++i;
+        } else {
+            return false;
         }
-        clamp_all();
+        if (i < n && v[i] == '.') {
+            ++i;
+            if (i >= n || v[i] < '0' || v[i] > '9') return false;
+            while (i < n && v[i] >= '0' && v[i] <= '9') ++i;
+        }
+        if (i < n && (v[i] == 'e' || v[i] == 'E')) {
+            ++i;
+            if (i < n && (v[i] == '+' || v[i] == '-')) ++i;
+            if (i >= n || v[i] < '0' || v[i] > '9') return false;
+            while (i < n && v[i] >= '0' && v[i] <= '9') ++i;
+        }
+        return i == n;
+    }
+
+    static bool parse_strict_float(const std::string& v, bool is_string, float& out) {
+        if (is_string || !is_valid_json_number(v)) return false;
+        errno = 0;
+        char* end = nullptr;
+        float val = std::strtof(v.c_str(), &end);
+        if (end != v.c_str() + v.size() || errno == ERANGE || !std::isfinite(val)) return false;
+        out = val;
+        return true;
+    }
+
+    static bool parse_strict_int(const std::string& v, bool is_string, int& out) {
+        if (is_string || !is_valid_json_number(v)) return false;
+        int val = 0;
+        auto fc = std::from_chars(v.data(), v.data() + v.size(), val);
+        if (fc.ec != std::errc() || fc.ptr != v.data() + v.size()) return false;
+        out = val;
+        return true;
+    }
+
+    static bool parse_strict_uint32(const std::string& v, bool is_string, uint32_t& out) {
+        if (is_string || !is_valid_json_number(v) || v[0] == '-') return false;
+        uint32_t val = 0;
+        auto fc = std::from_chars(v.data(), v.data() + v.size(), val);
+        if (fc.ec != std::errc() || fc.ptr != v.data() + v.size()) return false;
+        out = val;
+        return true;
+    }
+
+    static bool parse_strict_bool(const std::string& v, bool is_string, bool& out) {
+        if (is_string) return false;
+        if (v == "true") { out = true; return true; }
+        if (v == "false") { out = false; return true; }
+        return false;
+    }
+
+    static bool parse_json_string_token(const std::string& body, size_t& i, std::string& out) {
+        const size_t n = body.size();
+        if (i >= n || body[i] != '"') return false;
+        ++i;
+        out.clear();
+        while (i < n) {
+            unsigned char uc = static_cast<unsigned char>(body[i++]);
+            if (uc < 0x20u) return false; // Unescaped control characters forbidden in JSON strings
+            if (uc == '"') return true;
+            if (uc == '\\') {
+                if (i >= n) return false;
+                char esc = body[i++];
+                switch (esc) {
+                    case '"':  out.push_back('"'); break;
+                    case '\\': out.push_back('\\'); break;
+                    case '/':  out.push_back('/'); break;
+                    case 'b':  out.push_back('\b'); break;
+                    case 'f':  out.push_back('\f'); break;
+                    case 'n':  out.push_back('\n'); break;
+                    case 'r':  out.push_back('\r'); break;
+                    case 't':  out.push_back('\t'); break;
+                    case 'u': {
+                        if (i + 4 > n) return false;
+                        uint32_t cp = 0;
+                        for (int d = 0; d < 4; ++d) {
+                            char h = body[i++];
+                            cp <<= 4;
+                            if (h >= '0' && h <= '9') cp |= static_cast<uint32_t>(h - '0');
+                            else if (h >= 'a' && h <= 'f') cp |= static_cast<uint32_t>(10 + h - 'a');
+                            else if (h >= 'A' && h <= 'F') cp |= static_cast<uint32_t>(10 + h - 'A');
+                            else return false;
+                        }
+                        if (cp >= 0xD800u && cp <= 0xDFFFu) return false; // Reject lone/surrogate escapes for config keys/enums
+                        if (cp < 0x80u) {
+                            out.push_back(static_cast<char>(cp));
+                        } else if (cp < 0x800u) {
+                            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+                            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                        } else {
+                            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+                            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                        }
+                        break;
+                    }
+                    default:
+                        return false;
+                }
+            } else {
+                out.push_back(static_cast<char>(uc));
+            }
+        }
+        return false;
+    }
+
+    bool apply_json_field(const std::string& k, const std::string& v, bool is_string) {
+        if (k == "enabled") return parse_strict_bool(v, is_string, enabled);
+        if (k == "bilingual_dialogue") return parse_strict_bool(v, is_string, bilingual_dialogue);
+        if (k == "bilingual_font_scale") return parse_strict_float(v, is_string, bilingual_font_scale);
+        if (k == "bilingual_bottom_y") return parse_strict_float(v, is_string, bilingual_bottom_y);
+        if (k == "ui_lang") {
+            if (!is_string) return false;
+            if (v != "auto" && v != "zh-Hans" && v != "zh-Hant" && v != "en") return false;
+            ui_lang = v;
+            return true;
+        }
+        if (k == "police_mode") {
+            if (!is_string) return false;
+            if (v == "tactical") { police_tactical = true; return true; }
+            if (v == "basic") { police_tactical = false; return true; }
+            return false;
+        }
+        if (k == "police_tactical") return parse_strict_bool(v, is_string, police_tactical);
+        if (k == "police_bg_alpha") return parse_strict_float(v, is_string, police_bg_alpha);
+        if (k == "police_x") return parse_strict_float(v, is_string, police_x);
+        if (k == "police_y") return parse_strict_float(v, is_string, police_y);
+        if (k == "police_font_scale") return parse_strict_float(v, is_string, police_font_scale);
+        if (k == "lyrics_enabled") return parse_strict_bool(v, is_string, lyrics_enabled);
+        if (k == "lyrics_bilingual") return parse_strict_bool(v, is_string, lyrics_bilingual);
+        if (k == "lyrics_scroll") return parse_strict_bool(v, is_string, lyrics_scroll);
+        if (k == "lyrics_show_prev") return parse_strict_bool(v, is_string, lyrics_show_prev);
+        if (k == "lyrics_banner") return parse_strict_bool(v, is_string, lyrics_banner);
+        if (k == "lyrics_hide_on_story") return parse_strict_bool(v, is_string, lyrics_hide_on_story);
+        if (k == "lyrics_anim_ms") return parse_strict_uint32(v, is_string, lyrics_anim_ms);
+        if (k == "lyrics_x") return parse_strict_float(v, is_string, lyrics_x);
+        if (k == "lyrics_y") return parse_strict_float(v, is_string, lyrics_y);
+        if (k == "lyrics_font_scale") return parse_strict_float(v, is_string, lyrics_font_scale);
+        if (k == "npc_min_gain") return parse_strict_float(v, is_string, npc_min_gain);
+        if (k == "npc_keep_gain") return parse_strict_float(v, is_string, npc_keep_gain);
+        if (k == "npc_max_lines") return parse_strict_int(v, is_string, npc_max_lines);
+        if (k == "npc_placement") {
+            if (!is_string) return false;
+            if (v == "hybrid") { npc_placement = 1; return true; }
+            if (v == "bar") { npc_placement = 0; return true; }
+            return false;
+        }
+        if (k == "npc_head_distance_m") return parse_strict_int(v, is_string, npc_head_distance_m);
+        if (k == "npc_head_scale_pct") return parse_strict_int(v, is_string, npc_head_scale_pct);
+        if (k == "npc_enabled") {
+            bool en = false;
+            if (!parse_strict_bool(v, is_string, en)) return false;
+            if (!en) npc_max_lines = 0;
+            else if (npc_max_lines == 0) npc_max_lines = 1;
+            return true;
+        }
+        if (k == "pol_min_gain") return parse_strict_float(v, is_string, pol_min_gain);
+        if (k == "pol_keep_gain") return parse_strict_float(v, is_string, pol_keep_gain);
+        if (k == "hysteresis_ms") return parse_strict_uint32(v, is_string, hysteresis_ms);
+        if (k == "radio_world_gain") return parse_strict_float(v, is_string, radio_world_gain);
+        if (k == "reduced_motion") return parse_strict_bool(v, is_string, reduced_motion);
+        if (k == "menu_combo") return parse_strict_int(v, is_string, menu_combo);
+        if (k == "version") return is_string; // Read-only metadata emitted by to_json()
+        return false; // Reject unknown fields / typos strictly
+    }
+
+    // Strict typed zero-dependency flat JSON parser for {"key": val, ...}.
+    // Rejects truncated bodies, invalid numbers (NaN/Inf/trailing chars), bad booleans,
+    // invalid enums, and unknown keys without mutating *this on failure.
+    bool apply_json(const std::string& body) {
+        size_t n = body.size();
+        size_t i = 0;
+        auto skip_ws = [&]() {
+            while (i < n && std::isspace(static_cast<unsigned char>(body[i]))) ++i;
+        };
+        skip_ws();
+        if (i >= n || body[i] != '{') return false;
+        ++i;
+        skip_ws();
+        if (i < n && body[i] == '}') {
+            ++i;
+            skip_ws();
+            return i == n;
+        }
+
+        ViceConfig tmp = *this;
+        int pairs = 0;
+        while (i < n) {
+            skip_ws();
+            std::string key;
+            if (!parse_json_string_token(body, i, key) || key.empty()) return false;
+
+            skip_ws();
+            if (i >= n || body[i] != ':') return false;
+            ++i;
+            skip_ws();
+            if (i >= n) return false;
+
+            std::string val;
+            bool is_string = false;
+            if (body[i] == '"') {
+                is_string = true;
+                if (!parse_json_string_token(body, i, val)) return false;
+            } else {
+                size_t vs = i;
+                while (i < n && body[i] != ',' && body[i] != '}' && !std::isspace(static_cast<unsigned char>(body[i]))) {
+                    ++i;
+                }
+                if (i == vs) return false;
+                val = body.substr(vs, i - vs);
+            }
+
+            if (!tmp.apply_json_field(key, val, is_string)) return false;
+            ++pairs;
+
+            skip_ws();
+            if (i >= n) return false;
+            if (body[i] == ',') {
+                ++i;
+                continue;
+            }
+            if (body[i] == '}') {
+                ++i;
+                skip_ws();
+                if (i != n || pairs <= 0) return false;
+                tmp.clamp_all();
+                *this = std::move(tmp);
+                return true;
+            }
+            return false;
+        }
+        return false;
     }
 };
 
@@ -289,86 +560,77 @@ inline bool contains_ci(const std::string& hay, const char* needle) {
 }
 
 inline PoliceTacticalUpdate classify_tactical_event(const std::string& role,
-                                                    const std::string& zh,
+                                                    const std::string& text,
                                                     const std::string& en,
-                                                    bool trad = false) {
-    auto has = [&](const char* k) -> bool {
-        return zh.find(k) != std::string::npos || contains_ci(en, k);
+                                                    const vicehud_lang::ViceLang& lang) {
+    auto has_kw = [&](const std::string& kw_list) -> bool {
+        return vicehud_lang::match_pipe_keywords(text, en, kw_list);
     };
 
     // 1. Stand down / pursuit cleared
-    if (has("全体撤离") || has("全體撤離") || has("取消追捕") || has("解除警戒") ||
-        has("停止搜寻") || has("停止搜尋") ||
-        has("stand down") || has("all clear") || has("call off the pursuit")) {
+    if (has_kw(lang.kw_stand_down)) {
         return {PoliceTacticalKind::StandDown, 0x94A3B8u, "#CBD5E1", nullptr, nullptr, 0, false, true};
     }
 
     // 2. Roadblock / Spike Strip (Red #EF4444)
-    if (has("路障") || has("刺带") || has("刺帶") || has("钉刺") || has("釘刺") ||
-        has("拦截线") || has("攔截線") || has("封锁道路") || has("封鎖道路") ||
-        has("roadblock") || has("spike strip") || has("barricade")) {
+    if (has_kw(lang.kw_roadblock)) {
         return {PoliceTacticalKind::Roadblock, 0xEF4444u, "#FCA5A5",
-                trad ? "戰術態勢" : "战术态势",
-                trad ? "前方已部署路障" : "前方已部署路障", 22000u, false, false};
+                lang.tac_roadblock_title.c_str(),
+                lang.tac_roadblock_detail.c_str(), 22000u, false, false};
     }
 
     // 3. Officer Down (Red #EF4444)
-    if (has("警员倒地") || has("警員倒地") || has("同事倒地") || has("警官倒地") ||
-        has("警员中弹") || has("警員中彈") || has("警员倒下") || has("警員倒下") ||
-        has("officer down") || has("unit down")) {
+    if (has_kw(lang.kw_officer_down)) {
         return {PoliceTacticalKind::OfficerDown, 0xEF4444u, "#FCA5A5",
-                "高危警情",
-                trad ? "警員倒地 · 火力升級" : "警员倒地 · 火力升级", 18000u, false, false};
+                lang.tac_officer_down_title.c_str(),
+                lang.tac_officer_down_detail.c_str(), 18000u, false, false};
     }
 
     // 4. Target Lost / Searching (Amber #F59E0B + breathing border/accent)
-    if (has("失去目视") || has("失去目視") || has("丢失目标") || has("丟失目標") ||
-        has("失去目标") || has("失去目標") || has("看不见嫌疑人") || has("看不見嫌疑人") ||
-        has("目标消失") || has("目標消失") || has("搜寻周边") || has("搜尋周邊") ||
-        has("搜索区域") || has("搜索區域") ||
-        has("lost visual") || has("lost eyes") || has("lost sight") || has("lost the suspect")) {
+    if (has_kw(lang.kw_target_lost)) {
         return {PoliceTacticalKind::TargetLost, 0xF59E0Bu, "#FCD34D",
-                trad ? "目標丟失" : "目标丢失",
-                trad ? "警方正在搜尋周邊" : "警方正在搜寻周边", 24000u, true, false};
+                lang.tac_target_lost_title.c_str(),
+                lang.tac_target_lost_detail.c_str(), 24000u, true, false};
     }
 
     // 5. Regained visual / active pursuit
-    if (has("重新目击") || has("重新目擊") || has("重新发现") || has("重新發現") ||
-        has("已发现嫌疑人") || has("已發現嫌疑人") || has("已锁定目标") || has("已鎖定目標") ||
-        has("regained visual") || has("visual id") || has("eyes back on")) {
+    if (has_kw(lang.kw_regained)) {
         return {PoliceTacticalKind::PursuitRegained, 0x38BDF8u, "#7DD3FC",
-                trad ? "追捕態勢" : "追捕态势",
-                trad ? "警方已重新鎖定目標" : "警方已重新锁定目标", 10000u, false, false};
+                lang.tac_regained_title.c_str(),
+                lang.tac_regained_detail.c_str(), 10000u, false, false};
     }
 
     // 6. Emergency Support / SWAT / Military (Amber #F59E0B, Military Red #EF4444)
-    if (role == "military" || contains_ci(role, "military") ||
-        has("军方") || has("軍方") || has("国民警卫队") || has("國民警衛隊")) {
+    if (role == "military" || contains_ci(role, "military") || has_kw(lang.kw_military)) {
         return {PoliceTacticalKind::EmergencySupport, 0xEF4444u, "#FCA5A5",
-                "最高警戒",
-                trad ? "軍方單位已介入" : "军方单位已介入", 22000u, false, false};
+                lang.tac_military_title.c_str(),
+                lang.tac_military_detail.c_str(), 22000u, false, false};
     }
-    if (has("特警") || has("增援") || has("紧急支援") || has("緊急支援") ||
-        has("请求支援") || has("請求支援") || has("重火力") ||
-        has("SWAT") || has("NOOSE") || has("backup") || has("reinforcement") || has("tactical unit")) {
+    if (has_kw(lang.kw_backup)) {
         return {PoliceTacticalKind::EmergencySupport, 0xF59E0Bu, "#FCD34D",
-                trad ? "緊急支援" : "紧急支援",
-                trad ? "增援單位正在趕往現場" : "增援单位正在赶往现场", 18000u, false, false};
+                lang.tac_backup_title.c_str(),
+                lang.tac_backup_detail.c_str(), 18000u, false, false};
     }
 
     // 7. Air Unit (Cyan #38BDF8) — strictly exclude central/dispatch/airport roles to avoid false triggers
     bool is_dispatch_role = contains_ci(role, "dispatch") || contains_ci(role, "central") || contains_ci(role, "airport");
-    if ((role == "air_unit" || (!is_dispatch_role && contains_ci(role, "heli"))) ||
-        has("直升机已到达") || has("直升機已到達") || has("直升机正在") || has("直升機正在") ||
-        has("空中单位已到达") || has("空中單位已到達") || has("空中监控") || has("空中監控") ||
-        has("chopper overhead") || has("air unit on scene")) {
+    if ((role == "air_unit" || (!is_dispatch_role && contains_ci(role, "heli"))) || has_kw(lang.kw_air)) {
         return {PoliceTacticalKind::AirUnit, 0x38BDF8u, "#7DD3FC",
-                trad ? "空中單位" : "空中单位",
-                trad ? "警用直升機正在空中監控" : "警用直升机正在空中监控", 14000u, false, false};
+                lang.tac_air_title.c_str(),
+                lang.tac_air_detail.c_str(), 14000u, false, false};
     }
 
     // 8. Ordinary Dispatch (Cold White #E2E8F0)
     return {PoliceTacticalKind::NormalDispatch, 0xE2E8F0u, "#E2E8F0", nullptr, nullptr, 0, false, false};
+}
+
+inline PoliceTacticalUpdate classify_tactical_event(const std::string& role,
+                                                    const std::string& zh,
+                                                    const std::string& en,
+                                                    bool trad = false) {
+    static const vicehud_lang::ViceLang kHans = vicehud_lang::ViceLang::make_preset(vicehud_lang::LangPreset::ZhHans);
+    static const vicehud_lang::ViceLang kHant = vicehud_lang::ViceLang::make_preset(vicehud_lang::LangPreset::ZhHant);
+    return classify_tactical_event(role, zh, en, trad ? kHant : kHans);
 }
 
 // ---- Collision-Free 5-Slot Virtual Lyric Pool Allocator ----

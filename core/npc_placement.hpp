@@ -59,6 +59,7 @@ enum class Reason : uint8_t {
     Disabled,
     ModeBar,
     StoryPreempt,
+    StoryCooldown,
     StorySkipped,
     PausedFreeze,
     MenuOpen,
@@ -140,7 +141,8 @@ struct HeadSample {
 
 struct NpcCandidate {
     CueKey key{};
-    std::string text;           // pure Chinese subtitle line (no speaker prefix)
+    std::string text;           // pure localized subtitle line (no speaker prefix)
+    std::string sub_text;       // optional secondary English line for bilingual overhead mode
     uint32_t remaining_ms = 0;  // remaining playback duration from audio clock
     float measured_w = 0.0f;    // optional measured text box width in stage px (0 = auto-estimate)
     float measured_h = 0.0f;    // optional measured text box height in stage px (0 = auto-estimate)
@@ -169,6 +171,7 @@ struct FrameInput {
     bool enabled = true;
     bool paused = false;
     bool story_active = false;
+    bool story_cooldown = false; // temporary inter-line suppression without permanently skipping new cues
     bool menu_open = false;
     bool player_busy_bar_only = false; // driving / aiming / combat when reliably known
     StageViewport viewport = StageViewport::preset_2160p();
@@ -193,6 +196,7 @@ struct Decision {
     uint32_t remaining_ms = 0;
     bool two_lines = false;
     std::string wrapped_text;
+    std::string wrapped_sub_text;
     Reason reason = Reason::None;
 };
 
