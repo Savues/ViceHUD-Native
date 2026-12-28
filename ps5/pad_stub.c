@@ -4,15 +4,13 @@
 #include <stdint.h>
 #include "gfx_protocol.h"
 
-#ifndef STUB_PAD_MBOX_ADDR
-#define STUB_PAD_MBOX_ADDR (VH_MBOX_ADDR + VH_PAD_MBOX_OFFSET)
-#endif
+extern VhPadMailbox sym_pad_mbox __attribute__((visibility("hidden")));
 
 typedef int (*PadReadStateFn)(int handle, uint8_t* data);
 
 __attribute__((section(".text.entry"), used))
 int pad_entry(int handle, uint8_t* data) {
-    VhPadMailbox* mb = (VhPadMailbox*)(uintptr_t)STUB_PAD_MBOX_ADDR;
+    VhPadMailbox* mb = &sym_pad_mbox;
     PadReadStateFn orig = (PadReadStateFn)(uintptr_t)mb->orig_fn;
     int ret = orig(handle, data);
     if (ret == 0 && data != (uint8_t*)0 && mb->enabled != 0u) {

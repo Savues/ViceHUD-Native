@@ -47,8 +47,9 @@ extern "C" int sceKernelGetAppInfo(int pid, void* info);
 
 namespace {
 
-// ---- Active Dual-Version GTA VI PPSA38500 Runtime Profile (auto-detected: 01.002.001 or 01.003.001) ----
-const GameProfile* g_gp = &kProfiles[0];
+// ---- Active Dual-Version GTA VI Runtime Profile (auto-detected: 01.002.001 or 01.003.001, ASLR-relocated) ----
+GameProfile g_active_gp = kProfiles[0];
+const GameProfile* g_gp = &g_active_gp;
 
 #define kAddrPlayerPedId   (g_gp->player_ped_id)
 #define kAddrHookSite      (g_gp->hook_site)
@@ -297,10 +298,28 @@ bool title_of_pid(pid_t pid, char out[16]) {
     return false;
 }
 
-const GameProfile* detect_game_profile(const GameMem& mem) {
-    uint8_t sig[8]{};
+uint64_t get_eboot_mapbase(pid_t pid) {
+    if (pid <= 0) return kNominalEbootBase;
+    uint32_t h = 0;
+    if (kernel_dynlib_handle(pid, "eboot.bin", &h) == 0) {
+        uint64_t mb = static_cast<uint64_t>(kernel_dynlib_mapbase_addr(pid, h));
+        if (mb >= 0x400000ULL) return mb;
+    }
+    uint64_t mb0 = static_cast<uint64_t>(kernel_dynlib_mapbase_addr(pid, 0));
+    if (mb0 >= 0x400000ULL) return mb0;
+    return kNominalEbootBase;
+}
+
+const GameProfile* detect_game_profile(const GameMem& mem, GameProfile* out_relocated = nullptr,
+                                       uint64_t* out_mapbase = nullptr) {
+    const uint64_t mapbase = get_eboot_mapbase(mem.pid);
+    if (out_mapbase) *out_mapbase = mapbase;
+    const int64_t slide = static_cast<int64_t>(mapbase) - static_cast<int64_t>(kNominalEbootBase);
     for (const auto& p : kProfiles) {
-        if (mem.read(p.player_ped_id, sig, 8) && std::memcmp(sig, kOrigPlayerPedPrologue, 8) == 0) {
+        uint8_t sig[8] = {0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa};
+        const uint64_t va = static_cast<uint64_t>(static_cast<int64_t>(p.player_ped_id) + slide);
+        if (mem.read(va, sig, 8) && std::memcmp(sig, kOrigPlayerPedPrologue, 8) == 0) {
+            if (out_relocated) *out_relocated = relocate_game_profile(p, mapbase);
             return &p;
         }
     }
@@ -3681,15 +3700,23 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
     GameMem mem;
     mem.pid = pid;
 
-    const GameProfile* detected = detect_game_profile(mem);
+    GameProfile relocated = kProfiles[0];
+    uint64_t mapbase = kNominalEbootBase;
+    const GameProfile* detected = detect_game_profile(mem, &relocated, &mapbase);
     if (!detected) {
         logf("Unsupported GTA VI build on PID %d (neither 01.002.001 nor 01.003.001 signature matched); retrying later",
              static_cast<int>(pid));
         log_signature_probe_diag(mem);
         return;
     }
-    g_gp = detected;
-    logf("Detected GTA VI build %s on PID %d", g_gp->version_name, static_cast<int>(pid));
+    g_active_gp = relocated;
+    g_gp = &g_active_gp;
+    const int64_t slide = static_cast<int64_t>(mapbase) - static_cast<int64_t>(kNominalEbootBase);
+    logf("Detected GTA VI build %s on PID %d (mapbase=0x%llx, slide=%s0x%llx)",
+         g_gp->version_name, static_cast<int>(pid),
+         static_cast<unsigned long long>(mapbase),
+         slide < 0 ? "-" : "+",
+         static_cast<unsigned long long>(slide < 0 ? -slide : slide));
 
     SubtitleBridge bridge(mem);
     PoliceCardBridge card(mem, cfg);
@@ -4864,10 +4891,34 @@ int main() {
     signal(SIGTERM, on_signal);
     signal(SIGINT, on_signal);
 
+    // Safe optional self-escalation for loaders that do not launch payloads as root/debugger.
+    // No-op when elfldr/pldmgr already elevated the process (getuid() == 0).
+    pid_t my_pid = getpid();
+    if (getuid() != 0 && KERNEL_ADDRESS_ALLPROC != 0) {
+        kernel_set_ucred_uid(my_pid, 0);
+        kernel_set_ucred_ruid(my_pid, 0);
+        kernel_set_ucred_svuid(my_pid, 0);
+        intptr_t rv = kernel_get_root_vnode();
+        if (rv != 0) {
+            kernel_set_proc_rootdir(my_pid, rv);
+            kernel_set_proc_jaildir(my_pid, rv);
+        }
+        kernel_set_ucred_authid(my_pid, 0x4801000000000013ULL);
+        const uint8_t full_caps[16] = {
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+        };
+        kernel_set_ucred_caps(my_pid, full_caps);
+        uint8_t attrs[32]{};
+        if (kernel_get_ucred_attrs(my_pid, attrs) == 0) {
+            attrs[0] = 0x80;
+            kernel_set_ucred_attrs(my_pid, attrs);
+        }
+    }
+
     mkdir("/data/vicehud", 0777);
 
     // Singleton guard: gracefully stop any previous ViceHUD-Native instance before taking over
-    pid_t my_pid = getpid();
     {
         FILE* pf = fopen(kPidPath, "rb");
         if (pf) {

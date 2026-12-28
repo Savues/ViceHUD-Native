@@ -7,31 +7,6 @@
 #include <stdbool.h>
 #include "gfx_protocol.h"
 
-#ifndef GAME_UI_GET_MEMBER
-#define GAME_UI_GET_MEMBER    0x02149810ULL
-#endif
-#ifndef GAME_UI_SET_MEMBER
-#define GAME_UI_SET_MEMBER    0x0214c170ULL
-#endif
-#ifndef GAME_UI_CREATE_OBJECT
-#define GAME_UI_CREATE_OBJECT 0x0214f9b0ULL
-#endif
-#ifndef GAME_UI_INVOKE_METHOD
-#define GAME_UI_INVOKE_METHOD 0x021516d0ULL
-#endif
-#ifndef GAME_UI_FIND_OBJECT
-#define GAME_UI_FIND_OBJECT   0x091df110ULL
-#endif
-#ifndef GAME_TIME_MS_ADDR
-#define GAME_TIME_MS_ADDR     0x0eb99610ULL
-#endif
-#ifndef STUB_MBOX_ADDR
-#define STUB_MBOX_ADDR        VH_MBOX_ADDR
-#endif
-#ifndef STUB_STATE_ADDR
-#define STUB_STATE_ADDR       VH_STATE_ADDR
-#endif
-
 typedef struct UiValue {
     uint64_t r0, r1, r2;
     uint32_t type, pad;
@@ -39,10 +14,16 @@ typedef struct UiValue {
     uint64_t extra;
 } UiValue;
 
-typedef bool (*UiMemberFn)(void* movie, uintptr_t obj, const char* name, UiValue* val, int z0, int z1);
-typedef bool (*UiCreateFn)(void* movie, UiValue* out, const char* cls, UiValue* args, int cnt, int z0);
-typedef bool (*UiInvokeFn)(void* movie, uintptr_t obj, void* res, const char* method, UiValue* args, int cnt);
 typedef void (*AcqFn)(uintptr_t object);
+
+// Hidden linker-defined game symbols: compiled with -fPIE -fvisibility=hidden
+// so every call and data access is 100% RIP-relative (ASLR-safe for any mapbase).
+extern bool sym_ui_get_member(void* movie, uintptr_t obj, const char* name, UiValue* val, int z0, int z1) __attribute__((visibility("hidden")));
+extern bool sym_ui_set_member(void* movie, uintptr_t obj, const char* name, UiValue* val, int z0, int z1) __attribute__((visibility("hidden")));
+extern bool sym_ui_create_object(void* movie, UiValue* out, const char* cls, UiValue* args, int cnt, int z0) __attribute__((visibility("hidden")));
+extern bool sym_ui_invoke_method(void* movie, uintptr_t obj, void* res, const char* method, UiValue* args, int cnt) __attribute__((visibility("hidden")));
+extern bool sym_ui_find_object(void* movie, UiValue* out, const char* cls, UiValue* args, int cnt, int z0) __attribute__((visibility("hidden")));
+extern volatile uint32_t sym_game_time_ms __attribute__((visibility("hidden")));
 
 typedef struct AnimTrack {
     float cur_x, cur_y, cur_a;
@@ -76,6 +57,9 @@ typedef struct VhState {
     AnimTrack text_anim[VH_MAX_TEXTS];
 } VhState;
 
+extern VhMailbox sym_mbox __attribute__((visibility("hidden")));
+extern VhState sym_state __attribute__((visibility("hidden")));
+
 static __attribute__((noinline)) UiValue* ui_val(UiValue* v, uint32_t type, uint64_t bits) {
     v->r0 = ~0ULL;
     v->r1 = ~0ULL;
@@ -88,8 +72,12 @@ static __attribute__((noinline)) UiValue* ui_val(UiValue* v, uint32_t type, uint
 }
 
 static __attribute__((noinline)) void ui_set(void* movie, uintptr_t obj, const char* name, uint32_t type, uint64_t bits) {
-    VhState* st = (VhState*)(uintptr_t)STUB_STATE_ADDR;
-    ((UiMemberFn)(uintptr_t)GAME_UI_SET_MEMBER)(movie, obj, name, ui_val(&st->scratch, type, bits), 0, 0);
+    VhState* st = &sym_state;
+    sym_ui_set_member(movie, obj, name, ui_val(&st->scratch, type, bits), 0, 0);
+}
+
+static __attribute__((noinline)) void ui_bool(void* movie, uintptr_t obj, const char* name, uint64_t bits) {
+    ui_set(movie, obj, name, 2, bits);
 }
 
 static __attribute__((noinline)) void ui_num(void* movie, uintptr_t obj, const char* name, float v) {
@@ -104,24 +92,24 @@ static __attribute__((noinline)) void place_tf(void* movie, UiValue* f, float x,
     ui_num(movie, o, "x", x);
     ui_num(movie, o, "y", y);
     ui_num(movie, o, "alpha", a);
-    ui_set(movie, o, "visible", 2, 1);
+    ui_bool(movie, o, "visible", 1);
 }
 
 static __attribute__((noinline)) void hide_tf(void* movie, UiValue* f) {
-    if (f->type) ui_set(movie, f->value, "visible", 2, 0);
+    if (f->type) ui_bool(movie, f->value, "visible", 0);
 }
 
 static __attribute__((noinline)) void make_tf(void* movie, UiValue* parent, UiValue* out, uint32_t embed, bool wrap) {
     ui_val(out, 0, 0);
-    if (!((UiCreateFn)(uintptr_t)GAME_UI_CREATE_OBJECT)(movie, out, "flash.text.TextField", 0, 0, 0))
+    if (!sym_ui_create_object(movie, out, "flash.text.TextField", 0, 0, 0))
         return;
-    ui_set(movie, out->value, "embedFonts", 2, embed ? 1 : 0);
-    ui_set(movie, out->value, "visible", 2, 0);
+    ui_bool(movie, out->value, "embedFonts", embed ? 1 : 0);
+    ui_bool(movie, out->value, "visible", 0);
     if (wrap) {
-        ui_set(movie, out->value, "wordWrap", 2, 1);
-        ui_set(movie, out->value, "multiline", 2, 1);
+        ui_bool(movie, out->value, "wordWrap", 1);
+        ui_bool(movie, out->value, "multiline", 1);
     }
-    ((UiInvokeFn)(uintptr_t)GAME_UI_INVOKE_METHOD)(movie, parent->value, 0, "addChild", out, 1);
+    sym_ui_invoke_method(movie, parent->value, 0, "addChild", out, 1);
 }
 
 static __attribute__((noinline)) void apply_clip(void* movie, VhState* st, VhMailbox* mb) {
@@ -136,8 +124,8 @@ static __attribute__((noinline)) void apply_clip(void* movie, VhState* st, VhMai
     b[0].d = 0.0; b[1].d = 0.0; b[2].d = (double)cw; b[3].d = (double)ch;
     for (int i = 0; i < 4; ++i) ui_val(&args[i], 5, b[i].u);
     ui_val(&st->clip_rect, 0, 0);
-    if (((UiCreateFn)(uintptr_t)GAME_UI_CREATE_OBJECT)(movie, &st->clip_rect, "flash.geom.Rectangle", args, 4, 0)) {
-        ((UiMemberFn)(uintptr_t)GAME_UI_SET_MEMBER)(movie, st->lyric_clip.value, "scrollRect", &st->clip_rect, 0, 0);
+    if (sym_ui_create_object(movie, &st->clip_rect, "flash.geom.Rectangle", args, 4, 0)) {
+        sym_ui_set_member(movie, st->lyric_clip.value, "scrollRect", &st->clip_rect, 0, 0);
     }
 }
 
@@ -145,31 +133,36 @@ static __attribute__((noinline)) void draw_rect(void* movie, UiValue* f, uint32_
     if (!f->type) return;
     uintptr_t o = f->value;
     if (!vis) {
-        ui_set(movie, o, "visible", 2, 0);
+        ui_bool(movie, o, "visible", 0);
         return;
     }
     ui_num(movie, o, "width", w);
     ui_num(movie, o, "height", h);
-    ui_set(movie, o, "background", 2, 1);
+    ui_bool(movie, o, "background", 1);
     ui_num(movie, o, "backgroundColor", (float)rgb);
     ui_set(movie, o, "htmlText", 6, (uintptr_t)"");
     place_tf(movie, f, x, y, a);
 }
 
 static __attribute__((noinline)) void make_shadow_html(char* dst, const char* src, int cap) {
+    static const char kPat[8] = {'c','o','l','o','r','=','"','#'};
     int i = 0;
     while (src[i] && i < cap - 1) {
         dst[i] = src[i];
-        if (i >= 7 &&
-            src[i - 7] == 'c' && src[i - 6] == 'o' && src[i - 5] == 'l' && src[i - 4] == 'o' &&
-            src[i - 3] == 'r' && src[i - 2] == '=' && src[i - 1] == '"' && src[i] == '#') {
-            int k = 1;
-            while (k <= 6 && src[i + k] && i + k < cap - 1) {
-                dst[i + k] = '0';
-                ++k;
+        if (i >= 7) {
+            int m = 1;
+            for (int j = 0; j < 8; ++j) {
+                if (src[i - 7 + j] != kPat[j]) { m = 0; break; }
             }
-            i += k;
-            continue;
+            if (m) {
+                int k = 1;
+                while (k <= 6 && src[i + k] && i + k < cap - 1) {
+                    dst[i + k] = '0';
+                    ++k;
+                }
+                i += k;
+                continue;
+            }
         }
         ++i;
     }
@@ -177,9 +170,9 @@ static __attribute__((noinline)) void make_shadow_html(char* dst, const char* sr
 }
 
 static __attribute__((noinline)) float measure_member(void* movie, uintptr_t o, const char* prop, float def_v, float lo, float hi) {
-    VhState* st = (VhState*)(uintptr_t)STUB_STATE_ADDR;
+    VhState* st = &sym_state;
     ui_val(&st->scratch, 0, 0);
-    if (((UiMemberFn)(uintptr_t)GAME_UI_GET_MEMBER)(movie, o, prop, &st->scratch, 0, 0) && st->scratch.type == 5) {
+    if (sym_ui_get_member(movie, o, prop, &st->scratch, 0, 0) && st->scratch.type == 5) {
         union { uint64_t u; double d; } v;
         v.u = st->scratch.value;
         float fv = (float)v.d;
@@ -191,7 +184,7 @@ static __attribute__((noinline)) float measure_member(void* movie, uintptr_t o, 
 static __attribute__((noinline)) void set_text_html(void* movie, UiValue* f, const char* html, float w, uint32_t emb, float* out_w, float* out_h) {
     if (!f->type) return;
     uintptr_t o = f->value;
-    ui_set(movie, o, "embedFonts", 2, emb ? 1 : 0);
+    ui_bool(movie, o, "embedFonts", emb ? 1 : 0);
     ui_num(movie, o, "width", w);
     ui_num(movie, o, "height", 420.0f);
     ui_set(movie, o, "htmlText", 6, (uintptr_t)html);
@@ -264,8 +257,8 @@ static __attribute__((noinline)) void hide_all(void* movie, VhState* st) {
 }
 
 static void card_tick(uintptr_t hud) {
-    VhMailbox* mb = (VhMailbox*)(uintptr_t)STUB_MBOX_ADDR;
-    VhState* st = (VhState*)(uintptr_t)STUB_STATE_ADDR;
+    VhMailbox* mb = &sym_mbox;
+    VhState* st = &sym_state;
 
     uintptr_t holder = *(uintptr_t*)(hud + 0xc0);
     if (!holder) return;
@@ -274,13 +267,13 @@ static void card_tick(uintptr_t hud) {
 
     if (st->magic != VH_STATE_MAGIC || st->hud != hud) {
         ui_val(&st->root, 0, 0);
-        if (!((UiCreateFn)(uintptr_t)GAME_UI_FIND_OBJECT)(movie, &st->root, "root", 0, 0, 0))
+        if (!sym_ui_find_object(movie, &st->root, "root", 0, 0, 0))
             return;
 
         ui_val(&st->lyric_clip, 0, 0);
         st->clip_ok = 0;
-        if (((UiCreateFn)(uintptr_t)GAME_UI_CREATE_OBJECT)(movie, &st->lyric_clip, "flash.display.Sprite", 0, 0, 0)) {
-            ((UiInvokeFn)(uintptr_t)GAME_UI_INVOKE_METHOD)(movie, st->root.value, 0, "addChild", &st->lyric_clip, 1);
+        if (sym_ui_create_object(movie, &st->lyric_clip, "flash.display.Sprite", 0, 0, 0)) {
+            sym_ui_invoke_method(movie, st->root.value, 0, "addChild", &st->lyric_clip, 1);
             st->clip_ok = 1;
             apply_clip(movie, st, mb);
         }
@@ -330,7 +323,7 @@ static void card_tick(uintptr_t hud) {
         st->last_clip_seq = mb->clip_seq;
     }
 
-    uint32_t now_ms = *(volatile uint32_t*)(uintptr_t)GAME_TIME_MS_ADDR;
+    uint32_t now_ms = sym_game_time_ms;
     uint32_t emb = mb->embed_fonts;
     uint8_t any_anim = 0;
 
@@ -448,7 +441,7 @@ static void card_tick(uintptr_t hud) {
 
 __attribute__((section(".text.entry"), used))
 void acq_entry(uintptr_t object) {
-    VhMailbox* mb = (VhMailbox*)(uintptr_t)STUB_MBOX_ADDR;
+    VhMailbox* mb = &sym_mbox;
     AcqFn orig = (AcqFn)(uintptr_t)mb->orig_acq;
     if (orig) orig(object);
     if (mb->hud_obj && object == mb->hud_obj) {

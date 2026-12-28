@@ -1,19 +1,12 @@
 #include <stdint.h>
 
-#ifndef ADDR_NATIVE_LOCK_ASM
-#define ADDR_NATIVE_LOCK_ASM "0x00401050"
-#endif
-#ifndef ADDR_SUB_ADD
-#define ADDR_SUB_ADD       0x01246d90ULL
-#endif
-#ifndef ADDR_SUB_MGR_PTR
-#define ADDR_SUB_MGR_PTR   0x0d172590ULL
-#endif
-#ifndef ADDR_GAME_TIME_MS
-#define ADDR_GAME_TIME_MS  0x0eb99610ULL
-#endif
-
-typedef uint32_t (*SubAddFn)(uintptr_t mgr, void* rec, uint8_t flag);
+// All external game functions/globals are resolved as hidden linker symbols
+// (compiled with -fPIE -fvisibility=hidden) so every call/jmp/data access is
+// 100% RIP-relative and invariant under any PS5 ASLR eboot.bin mapbase.
+extern uint32_t sym_sub_add(uintptr_t mgr, void* rec, uint8_t flag) __attribute__((visibility("hidden")));
+extern volatile uintptr_t sym_sub_mgr_ptr __attribute__((visibility("hidden")));
+extern volatile uint32_t sym_game_time_ms __attribute__((visibility("hidden")));
+extern void sym_native_lock(void) __attribute__((visibility("hidden")));
 
 typedef struct {
     volatile uint32_t cmd;        // +0x00: 0=idle, 1=add, 2=remove
@@ -37,7 +30,7 @@ void process_mailbox(Mailbox* mb) {
     uint32_t c = mb->cmd;
     if (c == 0) return;
 
-    uintptr_t mgr = *(volatile uintptr_t*)ADDR_SUB_MGR_PTR;
+    uintptr_t mgr = sym_sub_mgr_ptr;
     if (!mgr) {
         mb->status = 2;
         mb->cmd = 0;
@@ -86,12 +79,11 @@ void process_mailbox(Mailbox* mb) {
         *(uint32_t*)(rec + 0x48) = mb->duration;
         *(uint32_t*)(rec + 0x4c) = 0x4200u;
         *(uint32_t*)(rec + 0x50) = 0u;
-        *(uint32_t*)(rec + 0x54) = *(volatile uint32_t*)ADDR_GAME_TIME_MS;
+        *(uint32_t*)(rec + 0x54) = sym_game_time_ms;
         rec[0x58] = 3u;
         *(uint32_t*)(rec + 0x59) = 0x01000001u;
 
-        SubAddFn add_fn = (SubAddFn)ADDR_SUB_ADD;
-        mb->result_id = add_fn(mgr, rec, 1);
+        mb->result_id = sym_sub_add(mgr, rec, 1);
         mb->status = 1;
         mb->cmd = 0;
         mb->seq++;
@@ -142,7 +134,6 @@ void hook_entry(void) {
         "pop %rdx\n\t"
         "pop %rsi\n\t"
         "pop %rdi\n\t"
-        "movabs $" ADDR_NATIVE_LOCK_ASM ", %rax\n\t"
-        "jmp *%rax\n\t"
+        "jmp sym_native_lock\n\t"
     );
 }

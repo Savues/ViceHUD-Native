@@ -1,5 +1,5 @@
 #pragma once
-// Dual-Version GTA VI (PPSA38500) Runtime Address Profiles (base 0x400000, no ASLR)
+// Dual-Version GTA VI Runtime Address Profiles (nominal base 0x400000, dynamically relocated for ASLR/PIE)
 // Supports both 01.002.001 (legacy) and 01.003.001 (live-verified on PS5) automatically.
 
 #include <cstddef>
@@ -7,6 +7,8 @@
 #include "sub_stub_bin.h"
 #include "card_stub_bin.h"
 #include "pad_stub_bin.h"
+
+constexpr uint64_t kNominalEbootBase = 0x400000ULL;
 
 struct GameProfile {
     const char* version_name;
@@ -132,3 +134,57 @@ static constexpr GameProfile kProfiles[2] = {
         kPadStub01003001Bytes, sizeof(kPadStub01003001Bytes),
     },
 };
+
+inline GameProfile relocate_game_profile(const GameProfile& base, uint64_t mapbase) {
+    GameProfile r = base;
+    if (mapbase == 0 || mapbase == kNominalEbootBase) return r;
+    const int64_t slide = static_cast<int64_t>(mapbase) - static_cast<int64_t>(kNominalEbootBase);
+    auto shift = [slide](uint64_t& addr) {
+        if (addr != 0ULL) addr = static_cast<uint64_t>(static_cast<int64_t>(addr) + slide);
+    };
+    shift(r.player_ped_id);
+    shift(r.hook_site);
+    shift(r.cave_sub);
+    shift(r.cave_card);
+    shift(r.card_mbox_addr);
+    shift(r.card_state_addr);
+    shift(r.old_mbox_addr);
+    shift(r.old_state_addr);
+    shift(r.acq_slot);
+    shift(r.acq_orig);
+    shift(r.hud_list);
+    shift(r.hud_ready);
+    shift(r.sub_mgr_ptr);
+    shift(r.game_time_ms);
+    shift(r.code_paused);
+    shift(r.user_paused);
+    shift(r.sys_paused);
+    shift(r.wave_pool);
+    shift(r.active_mask);
+    shift(r.node_kinds);
+    shift(r.wave_vtable);
+    shift(r.recv_vtable);
+    shift(r.bank_pool_ptr);
+    shift(r.audio_engine);
+    shift(r.edge_table);
+    shift(r.radio_mgr_ptr);
+    shift(r.text_obj_vtable);
+    shift(r.text_store_pool);
+    shift(r.text_store_stride);
+    shift(r.text_store_count);
+    shift(r.text_store_bitmap);
+    shift(r.pad_call_site);
+    shift(r.pad_plt);
+    shift(r.local_ped_ptr);
+    shift(r.ped_pool_ptr);
+    shift(r.ecs_ped_step);
+    shift(r.ecs_ped_vt170);
+    shift(r.speech_store);
+    shift(r.snd_pools);
+    shift(r.snd_step_ab8);
+    shift(r.ecs_master);
+    shift(r.vp_idx_base);
+    shift(r.vp_array_base);
+    shift(r.vp_override);
+    return r;
+}

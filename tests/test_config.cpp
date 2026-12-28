@@ -1,4 +1,5 @@
 #include "vice_config.h"
+#include "game_profile.h"
 
 #include <cmath>
 #include <iostream>
@@ -131,6 +132,24 @@ int main() {
     auto a4 = assign_lyric_pool_slots(pool3, 0x3333u, false, 0, true, 1, true, 2);
     check(a4.prev == -1 && a4.cur >= 0 && a4.nxt >= 0 && a4.cur != a4.nxt, "2-row mode allocates both cur & nxt");
 
-    std::cout << "PASS vice_config, tactical classifier & lyric pool allocator\n";
+    // 6. Runtime ASLR GameProfile relocation (regression test for Issue #1 / #2)
+    {
+        auto id0 = relocate_game_profile(kProfiles[1], kNominalEbootBase);
+        check(id0.player_ped_id == kProfiles[1].player_ped_id, "ASLR slide=0 preserves player_ped_id");
+        check(id0.card_mbox_addr == kProfiles[1].card_mbox_addr, "ASLR slide=0 preserves card_mbox_addr");
+
+        // Exact mapbase observed on FW 14.22 PPSA38500 01.003.001 (Issue #1)
+        const uint64_t mb = 0x61fc8000ULL;
+        const int64_t slide = static_cast<int64_t>(mb) - static_cast<int64_t>(kNominalEbootBase);
+        auto rel = relocate_game_profile(kProfiles[1], mb);
+        check(rel.player_ped_id == 0x68b60eb0ULL, "ASLR shifts 01.003.001 player_ped_id to 0x68b60eb0");
+        check(rel.cave_sub - rel.hook_site == kProfiles[1].cave_sub - kProfiles[1].hook_site,
+              "ASLR preserves relative branch delta cave_sub - hook_site");
+        check(rel.pad_plt == kProfiles[1].pad_plt + static_cast<uint64_t>(slide), "ASLR shifts pad_plt");
+        check(rel.vp_override == kProfiles[1].vp_override + static_cast<uint64_t>(slide), "ASLR shifts vp_override");
+        check(rel.old_mbox_addr == 0ULL && rel.old_state_addr == 0ULL, "ASLR keeps optional 0 addresses as 0");
+    }
+
+    std::cout << "PASS vice_config, tactical classifier, lyric pool allocator & ASLR relocation\n";
     return 0;
 }

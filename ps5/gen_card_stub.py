@@ -7,15 +7,36 @@ LLVM_BIN = Path(os.environ.get("LLVM_MINGW_BIN", r"E:\PS5\Toolchain\llvm-mingw-2
 CC = str(LLVM_BIN / "clang.exe")
 LD = str(LLVM_BIN / "ld.lld.exe")
 OC = str(LLVM_BIN / "llvm-objcopy.exe")
+RE = str(LLVM_BIN / "llvm-readelf.exe")
 
 out_dir = ROOT / "build-ps5"
 out_dir.mkdir(parents=True, exist_ok=True)
 
 
-def build_bin(tag: str, src: Path, entry: str, base_va: int, defs: list[str], max_size: int) -> bytes:
+def verify_position_independent(tag: str, obj: Path, elf: Path) -> None:
+    rel_out = subprocess.check_output([RE, "-r", str(obj)], text=True)
+    allowed = {"R_X86_64_PC32", "R_X86_64_PLT32"}
+    bad = []
+    for line in rel_out.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[2].startswith("R_X86_64_"):
+            if parts[2] not in allowed:
+                bad.append(line.strip())
+    assert not bad, f"{tag} has non-RIP-relative relocations (not ASLR-safe!):\n" + "\n".join(bad)
+
+    sec_out = subprocess.check_output([RE, "-S", str(elf)], text=True)
+    for forbidden in (".got", ".plt", ".rela", ".dynamic"):
+        for line in sec_out.splitlines():
+            if f" {forbidden} " in line or line.strip().endswith(f" {forbidden}"):
+                raise AssertionError(f"{tag} contains forbidden section {forbidden}: {line}")
+
+
+def build_bin(tag: str, src: Path, entry: str, base_va: int, syms: dict[str, int], max_size: int) -> bytes:
+    sym_lines = "\n".join(f"PROVIDE({k} = {v:#x});" for k, v in syms.items())
     ld_path = out_dir / f"{tag}.ld"
     ld_path.write_text(
         f"ENTRY({entry})\n"
+        f"{sym_lines}\n"
         f"SECTIONS {{\n"
         f"    . = {base_va:#x};\n"
         f"    .text : {{\n"
@@ -33,16 +54,19 @@ def build_bin(tag: str, src: Path, entry: str, base_va: int, defs: list[str], ma
     binf = out_dir / f"{tag}.bin"
     cmd = [
         CC, "-target", "x86_64-unknown-none-elf", "-Oz",
-        "-fno-pic", "-fno-pie", "-fno-stack-protector", "-mno-red-zone", "-ffreestanding",
+        "-fPIE", "-fvisibility=hidden", "-mcmodel=small",
+        "-fno-stack-protector", "-mno-red-zone", "-ffreestanding",
         "-fno-asynchronous-unwind-tables", "-fmerge-all-constants",
         "-I", str(ROOT / "ps5"),
-    ] + [f"-D{d}" for d in defs] + ["-c", str(src), "-o", str(obj)]
+        "-c", str(src), "-o", str(obj),
+    ]
     subprocess.check_call(cmd)
     subprocess.check_call([LD, "-T", str(ld_path), str(obj), "-o", str(elf)])
+    verify_position_independent(tag, obj, elf)
     subprocess.check_call([OC, "-O", "binary", str(elf), str(binf)])
     data = binf.read_bytes()
     assert len(data) <= max_size, f"{tag} too big: {len(data)} > {max_size}"
-    print(f"  {tag:22s}: {len(data):5d} / {max_size:5d} bytes ({max_size - len(data)} free)")
+    print(f"  {tag:22s}: {len(data):5d} / {max_size:5d} bytes ({max_size - len(data)} free) [100% PIE OK]")
     return data
 
 
@@ -56,30 +80,30 @@ def fmt_array(name: str, data: bytes) -> list[str]:
 
 
 def main() -> None:
-    print("Building dual-version in-process stubs (01.002.001 + 01.003.001)...")
+    print("Building 100% position-independent dual-version in-process stubs (01.002.001 + 01.003.001)...")
     # 1. Bottom subtitle bridge stubs (sub_stub.c)
     sub_02 = build_bin(
         "sub_stub_01002001", ROOT / "ps5/sub_stub.c", "hook_entry", 0x08a0fea0,
-        [
-            'ADDR_NATIVE_LOCK_ASM="0x00401050"',
-            "ADDR_SUB_ADD=0x01246d90ULL",
-            "ADDR_SUB_MGR_PTR=0x0d172590ULL",
-            "ADDR_GAME_TIME_MS=0x0eb99610ULL",
-        ],
+        {
+            "sym_native_lock":  0x00401050,
+            "sym_sub_add":      0x01246d90,
+            "sym_sub_mgr_ptr":  0x0d172590,
+            "sym_game_time_ms": 0x0eb99610,
+        },
         0x400,
     )
     sub_03 = build_bin(
         "sub_stub_01003001", ROOT / "ps5/sub_stub.c", "hook_entry", 0x06054a20,
-        [
-            'ADDR_NATIVE_LOCK_ASM="0x00401040"',
-            "ADDR_SUB_ADD=0x037cad00ULL",
-            "ADDR_SUB_MGR_PTR=0x0d08dd30ULL",
-            "ADDR_GAME_TIME_MS=0x0eab5d30ULL",
-        ],
+        {
+            "sym_native_lock":  0x00401040,
+            "sym_sub_add":      0x037cad00,
+            "sym_sub_mgr_ptr":  0x0d08dd30,
+            "sym_game_time_ms": 0x0eab5d30,
+        },
         0x400,
     )
     sub_hdr = [
-        "// Auto-generated from ps5/sub_stub.c — Dual-Version (01.002.001 + 01.003.001) Subtitle Stubs",
+        "// Auto-generated from ps5/sub_stub.c — Dual-Version PIE (01.002.001 + 01.003.001) Subtitle Stubs",
         "#pragma once",
         "#include <cstddef>",
         "#include <cstdint>",
@@ -90,34 +114,34 @@ def main() -> None:
     # 2. Generic GFx microkernel stubs (card_stub.c)
     card_02 = build_bin(
         "card_stub_01002001", ROOT / "ps5/card_stub.c", "acq_entry", 0x050c6f00,
-        [
-            "GAME_UI_GET_MEMBER=0x02149810ULL",
-            "GAME_UI_SET_MEMBER=0x0214c170ULL",
-            "GAME_UI_CREATE_OBJECT=0x0214f9b0ULL",
-            "GAME_UI_INVOKE_METHOD=0x021516d0ULL",
-            "GAME_UI_FIND_OBJECT=0x091df110ULL",
-            "GAME_TIME_MS_ADDR=0x0eb99610ULL",
-            "STUB_MBOX_ADDR=0x0e4d8000ULL",
-            "STUB_STATE_ADDR=0x0e4dc000ULL",
-        ],
+        {
+            "sym_ui_get_member":    0x02149810,
+            "sym_ui_set_member":    0x0214c170,
+            "sym_ui_create_object": 0x0214f9b0,
+            "sym_ui_invoke_method": 0x021516d0,
+            "sym_ui_find_object":   0x091df110,
+            "sym_game_time_ms":     0x0eb99610,
+            "sym_mbox":             0x0e4d8000,
+            "sym_state":            0x0e4dc000,
+        },
         4832,
     )
     card_03 = build_bin(
         "card_stub_01003001", ROOT / "ps5/card_stub.c", "acq_entry", 0x05a6a240,
-        [
-            "GAME_UI_GET_MEMBER=0x00735fd0ULL",
-            "GAME_UI_SET_MEMBER=0x0226a0c0ULL",
-            "GAME_UI_CREATE_OBJECT=0x0227b2b0ULL",
-            "GAME_UI_INVOKE_METHOD=0x0279d040ULL",
-            "GAME_UI_FIND_OBJECT=0x09143eb0ULL",
-            "GAME_TIME_MS_ADDR=0x0eab5d30ULL",
-            "STUB_MBOX_ADDR=0x0e3f4000ULL",
-            "STUB_STATE_ADDR=0x0e3f8000ULL",
-        ],
+        {
+            "sym_ui_get_member":    0x00735fd0,
+            "sym_ui_set_member":    0x0226a0c0,
+            "sym_ui_create_object": 0x0227b2b0,
+            "sym_ui_invoke_method": 0x0279d040,
+            "sym_ui_find_object":   0x09143eb0,
+            "sym_game_time_ms":     0x0eab5d30,
+            "sym_mbox":             0x0e3f4000,
+            "sym_state":            0x0e3f8000,
+        },
         7500,
     )
     card_hdr = [
-        "// Auto-generated from ps5/card_stub.c — Dual-Version (01.002.001 + 01.003.001) Generic GFx Microkernel",
+        "// Auto-generated from ps5/card_stub.c — Dual-Version PIE (01.002.001 + 01.003.001) Generic GFx Microkernel",
         "#pragma once",
         "#include <cstddef>",
         "#include <cstdint>",
@@ -128,12 +152,12 @@ def main() -> None:
     # 3. Gamepad scePadReadState hook stubs (pad_stub.c -> CAVE_SUB + 0x2c0, max 320 B)
     pad_02 = build_bin(
         "pad_stub_01002001", ROOT / "ps5/pad_stub.c", "pad_entry", 0x08a0fea0 + 0x2c0,
-        ["STUB_PAD_MBOX_ADDR=0x0e4da000ULL"],
+        {"sym_pad_mbox": 0x0e4da000},
         0x140,
     )
     pad_03 = build_bin(
         "pad_stub_01003001", ROOT / "ps5/pad_stub.c", "pad_entry", 0x06054a20 + 0x2c0,
-        ["STUB_PAD_MBOX_ADDR=0x0e3f6000ULL"],
+        {"sym_pad_mbox": 0x0e3f6000},
         0x140,
     )
     pad_hdr = [
