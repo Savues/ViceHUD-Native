@@ -84,7 +84,7 @@ class NativeMenuController {
 
     static int tab_row_count(int t) {
         switch (t) {
-            case 0: return 8;  // General (incl. bilingual dialogue + bar scale + bottom Y + backdrop on/opacity)
+            case 0: return 9;  // General (incl. bilingual dialogue + bar scale + bottom Y + backdrop on/opacity + anim)
             case 1: return 10; // Scrolling Lyrics
             case 2: return 5;  // Police Panel
             case 3: return 7;  // NPC & Sensitivity
@@ -115,6 +115,7 @@ class NativeMenuController {
                 case 5: return {L.m_t0_label[5].c_str(), L.m_t0_desc[5].c_str(), L.combo_label(cfg.menu_combo)};
                 case 6: return {L.m_t0_label[6].c_str(), L.m_t0_desc[6].c_str(), cfg.bilingual_bg ? L.val_on : L.val_off};
                 case 7: return {L.m_t0_label[7].c_str(), L.m_t0_desc[7].c_str(), fmt_f("%.0f%%", cfg.bilingual_bg_alpha * 100.0f)};
+                case 8: return {L.m_t0_label[8].c_str(), L.m_t0_desc[8].c_str(), cfg.bilingual_anim ? L.val_on : L.val_off};
                 default: break;
             }
         }
@@ -174,6 +175,7 @@ class NativeMenuController {
                 case 4: cfg.reduced_motion = !cfg.reduced_motion; return true;
                 case 5: cfg.menu_combo = (cfg.menu_combo + (dir > 0 ? 1 : 5)) % 6; return true;
                 case 6: cfg.bilingual_bg = !cfg.bilingual_bg; return true;
+                case 8: cfg.bilingual_anim = !cfg.bilingual_anim; return true;
                 case 7:
                     cfg.bilingual_bg_alpha = std::round(std::clamp(cfg.bilingual_bg_alpha + dir * 0.05f, 0.0f, 0.85f) * 20.0f) / 20.0f;
                     return true;

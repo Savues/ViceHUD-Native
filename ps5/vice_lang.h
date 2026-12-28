@@ -135,7 +135,7 @@ struct ViceLang {
     std::string prev_lyric_nxt;
 
     // Menu items: Tab 0 (6), Tab 1 (10), Tab 2 (5), Tab 3 (7)
-    std::string m_t0_label[8], m_t0_desc[8];
+    std::string m_t0_label[9], m_t0_desc[9];
     std::string m_t1_label[10], m_t1_desc[10];
     std::string m_t2_label[5], m_t2_desc[5];
     std::string m_t3_label[7], m_t3_desc[7];
@@ -270,6 +270,7 @@ struct ViceLang {
             L.m_t0_label[5] = "菜单呼出方式";      L.m_t0_desc[5] = "支持触摸板四向滑动或 L1+R1+下 呼出离线设置面板";
             L.m_t0_label[6] = "双语底栏背景";      L.m_t0_desc[6] = "为自绘 4K 双语底栏绘制黑色背景 (底部同步预览)";
             L.m_t0_label[7] = "背景不透明度";      L.m_t0_desc[7] = "双语底栏黑色背景的不透明度 (0%-85%，默认 55%)";
+            L.m_t0_label[8] = "入场动画";          L.m_t0_desc[8] = "双语底栏出现时的 10px 上滑 + 淡入；关闭后瞬间出现（同原生字幕）";
 
             L.m_t1_label[0] = "启用右侧歌词";      L.m_t1_desc[0] = "支持车载电台、耳机电台与副驾驶听歌";
             L.m_t1_label[1] = "歌词双语显示";      L.m_t1_desc[1] = "关闭后仅显示译文歌词";
@@ -372,6 +373,7 @@ struct ViceLang {
             L.m_t0_label[5] = "選單呼出方式";      L.m_t0_desc[5] = "支援觸控板四向滑動或 L1+R1+下 開啟離線設定面板";
             L.m_t0_label[6] = "雙語底欄背景";      L.m_t0_desc[6] = "為自繪 4K 雙語底欄繪製黑色背景 (底部同步預覽)";
             L.m_t0_label[7] = "背景不透明度";      L.m_t0_desc[7] = "雙語底欄黑色背景的不透明度 (0%-85%，預設 55%)";
+            L.m_t0_label[8] = "入場動畫";          L.m_t0_desc[8] = "雙語底欄出現時的 10px 上滑 + 淡入；關閉後瞬間出現（同原生字幕）";
 
             L.m_t1_label[0] = "啟用右側歌詞";      L.m_t1_desc[0] = "支援車載電台、耳機電台與副駕駛聽歌";
             L.m_t1_label[1] = "歌詞雙語顯示";      L.m_t1_desc[1] = "關閉後僅顯示譯文歌詞";
@@ -474,6 +476,7 @@ struct ViceLang {
         L.m_t0_label[5] = "Menu Trigger";         L.m_t0_desc[5] = "Touchpad 4-way swipe or L1+R1+Down to open offline menu";
         L.m_t0_label[6] = "Bilingual Backdrop";   L.m_t0_desc[6] = "Draw a black backdrop behind the custom 4K bilingual bar (live preview below)";
         L.m_t0_label[7] = "Backdrop Opacity";     L.m_t0_desc[7] = "Opacity of the bilingual bar backdrop (0%-85%, default 55%)";
+        L.m_t0_label[8] = "Entrance Animation";   L.m_t0_desc[8] = "10 px slide-up + fade when a line appears; off = appear instantly (like the native bar)";
 
         L.m_t1_label[0] = "Right Lyrics";         L.m_t1_desc[0] = "Works in driver seat, passenger seat & in-game headphones";
         L.m_t1_label[1] = "Bilingual Lyrics";     L.m_t1_desc[1] = "Show original English lyric line below translation";
@@ -627,7 +630,7 @@ struct ViceLang {
             if (suf == "desc") { descs[idx] = v; return true; }
             return false;
         };
-        if (parse_item("t0_", m_t0_label, m_t0_desc, 8)) return true;
+        if (parse_item("t0_", m_t0_label, m_t0_desc, 9)) return true;
         if (parse_item("t1_", m_t1_label, m_t1_desc, 10)) return true;
         if (parse_item("t2_", m_t2_label, m_t2_desc, 5)) return true;
         if (parse_item("t3_", m_t3_label, m_t3_desc, 7)) return true;

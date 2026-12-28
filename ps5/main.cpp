@@ -1786,15 +1786,18 @@ class PoliceCardBridge {
                     s.measured_seq = mseq;
                     if (vicehud_lyric::is_valid_measured_height(mh)) {
                         s.measured_h = mh;
-                        if (std::fabs(mh - bil_h_[i]) > 3.0f) {
-                            bil_h_[i] = mh;
-                            need_bil_reflow = true;
+                        // Never re-position a slot that is already on screen. A late
+                        // height correction used to move the text under the reader,
+                        // which looked like a jump even with the entrance animation off.
+                        // The entry estimate stays authoritative for this cue.
+                        if (std::fabs(mh - bil_h_[i]) > 24.0f) {
+                            logf("BIL_H_DRIFT slot=%d est=%.1f measured=%.1f (kept)", i, bil_h_[i], mh);
                         }
                     }
                 }
             }
         }
-        if (need_bil_reflow) layout_bilingual_slots(false);
+        if (need_bil_reflow) layout_bilingual_slots(cfg_.bilingual_anim && !cfg_.reduced_motion);
         if (need_reflow) reflow_lyric_targets(160u, now);
     }
 
@@ -2228,16 +2231,17 @@ public:
             s.y = target_y;
             s.w = kBilWidth;
             s.alpha = 1.0f;
+            const bool bil_anim = cfg_.bilingual_anim && !cfg_.reduced_motion;
             if (fresh) {
-                s.flags = VH_TF_VISIBLE | VH_TF_SHADOW | VH_TF_HUG_STRIP | VH_TF_BG_CENTER |
-                          (cfg_.reduced_motion ? 0u : VH_TF_FROM_EXPLICIT);
+                s.flags = VH_TF_VISIBLE | VH_TF_SHADOW | VH_TF_HUG_STRIP | VH_TF_BG_CENTER | VH_TF_BG_TIGHT |
+                          (bil_anim ? VH_TF_FROM_EXPLICIT : 0u);
                 s.from_x = s.x;
-                s.from_y = target_y + (bil_visible_[i] ? 0.0f : 10.0f);
-                s.from_alpha = bil_visible_[i] ? 0.85f : 0.0f;
-                s.anim_dur_ms = cfg_.reduced_motion ? 0u : 110u;
+                s.from_y = target_y + (bil_anim && !bil_visible_[i] ? 10.0f : 0.0f);
+                s.from_alpha = bil_anim ? (bil_visible_[i] ? 0.85f : 0.0f) : 1.0f;
+                s.anim_dur_ms = bil_anim ? 110u : 0u;
                 s.anim_seq++;
             } else {
-                s.flags = VH_TF_VISIBLE | VH_TF_SHADOW | VH_TF_HUG_STRIP | VH_TF_BG_CENTER;
+                s.flags = VH_TF_VISIBLE | VH_TF_SHADOW | VH_TF_HUG_STRIP | VH_TF_BG_CENTER | VH_TF_BG_TIGHT;
             }
             bil_visible_[i] = true;
             bil_fade_until_ms_[i] = 0;
@@ -3278,7 +3282,7 @@ public:
         // 7. Bottom Live Preview for Custom 4K Bilingual Bar (slot 12, bottom-anchored to bilingual_bottom_y)
         shadow_mb_.texts[VH_BILINGUAL_SLOT2].flags = 0;
         const bool show_bil_prev = cfg_.enabled && (cfg_.bilingual_dialogue ||
-                                   (ms.tab == 0 && (ms.row == 2 || ms.row == 3 || ms.row == 6 || ms.row == 7)));
+                                   (ms.tab == 0 && (ms.row == 2 || ms.row == 3 || ms.row == 6 || ms.row == 7 || ms.row == 8)));
         if (show_bil_prev) {
             const int main_sz = scale_sz(40, cfg_.bilingual_font_scale);
             const int en_sz   = scale_sz(30, cfg_.bilingual_font_scale);
@@ -3299,7 +3303,7 @@ public:
             bs.shadow_dy = 3.0f;
             bs.shadow_alpha_mul = 0.90f;
             set_txt(VH_BILINGUAL_SLOT, bbuilt.html, kBilX, prev_y, kBilWidth, 1.0f,
-                    VH_TF_SHADOW | VH_TF_HUG_STRIP | VH_TF_BG_CENTER);
+                    VH_TF_SHADOW | VH_TF_HUG_STRIP | VH_TF_BG_CENTER | VH_TF_BG_TIGHT);
         } else {
             shadow_mb_.texts[VH_BILINGUAL_SLOT].flags = 0;
         }

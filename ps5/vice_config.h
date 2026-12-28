@@ -28,6 +28,7 @@ struct ViceConfig {
     float bilingual_font_scale = 1.00f; // Font scale for custom 4K bilingual bottom bar (0.70..1.60)
     float bilingual_bottom_y = 2100.0f; // Bottom-edge baseline Y in 4K stage coords (1650..2145); extra lines stack upward
     bool  bilingual_bg = true;         // Draw a backdrop behind the 4K bilingual bar
+    bool  bilingual_anim = true;       // 10 px slide-up + fade entrance for the bilingual bar
     float bilingual_bg_alpha = 0.55f;   // Backdrop opacity behind the 4K bilingual bar (0..0.85)
     std::string ui_lang = "auto";    // "auto" (follow .vhi + lang.ini), "zh-Hans", "zh-Hant", "en"
     bool police_tactical = true;    // false = Basic (v0.5.3 smoke strips), true = Tactical (animations + state machine)
@@ -108,6 +109,7 @@ struct ViceConfig {
         else if (k == "bilingual_bottom_y") bilingual_bottom_y = std::strtof(v.c_str(), nullptr);
         else if (k == "bilingual_bg_alpha") bilingual_bg_alpha = std::strtof(v.c_str(), nullptr);
         else if (k == "bilingual_bg") bilingual_bg = (v == "1" || v == "true");
+        else if (k == "bilingual_anim") bilingual_anim = (v == "1" || v == "true");
         else if (k == "ui_lang") ui_lang = v;
         else if (k == "police_mode") police_tactical = (v != "basic" && v != "0");
         else if (k == "police_tactical") police_tactical = (v != "0" && v != "false");
@@ -176,6 +178,7 @@ struct ViceConfig {
             "bilingual_bottom_y=%.0f\n"
             "bilingual_bg_alpha=%.2f\n"
             "bilingual_bg=%d\n"
+            "bilingual_anim=%d\n"
             "ui_lang=%s\n"
             "police_mode=%s\n"
             "police_bg_alpha=%.2f\n"
@@ -208,6 +211,7 @@ struct ViceConfig {
             bilingual_dialogue ? 1 : 0,
             bilingual_font_scale, bilingual_bottom_y, bilingual_bg_alpha,
             bilingual_bg ? 1 : 0,
+            bilingual_anim ? 1 : 0,
             ui_lang.c_str(),
             police_tactical ? "tactical" : "basic",
             police_bg_alpha, police_x, police_y, police_font_scale,
@@ -251,7 +255,7 @@ struct ViceConfig {
         char buf[1536];
         std::snprintf(buf, sizeof(buf),
             "{\"version\":\"v0.12.1\",\"enabled\":%s,\"bilingual_dialogue\":%s,"
-            "\"bilingual_font_scale\":%.2f,\"bilingual_bottom_y\":%.0f,\"bilingual_bg_alpha\":%.2f,\"bilingual_bg\":%s,\"ui_lang\":\"%s\",\"police_tactical\":%s,"
+            "\"bilingual_font_scale\":%.2f,\"bilingual_bottom_y\":%.0f,\"bilingual_bg_alpha\":%.2f,\"bilingual_bg\":%s,\"bilingual_anim\":%s,\"ui_lang\":\"%s\",\"police_tactical\":%s,"
             "\"police_bg_alpha\":%.2f,\"police_x\":%.0f,\"police_y\":%.0f,\"police_font_scale\":%.2f,"
             "\"lyrics_enabled\":%s,\"lyrics_bilingual\":%s,\"lyrics_scroll\":%s,"
             "\"lyrics_show_prev\":%s,\"lyrics_banner\":%s,\"lyrics_hide_on_story\":%s,\"lyrics_anim_ms\":%u,"
@@ -264,6 +268,7 @@ struct ViceConfig {
             bilingual_dialogue ? "true" : "false",
             bilingual_font_scale, bilingual_bottom_y, bilingual_bg_alpha,
             bilingual_bg ? "true" : "false",
+            bilingual_anim ? "true" : "false",
             ui_lang.c_str(),
             police_tactical ? "true" : "false",
             police_bg_alpha, police_x, police_y, police_font_scale,
@@ -407,6 +412,7 @@ struct ViceConfig {
         if (k == "bilingual_bottom_y") return parse_strict_float(v, is_string, bilingual_bottom_y);
         if (k == "bilingual_bg_alpha") return parse_strict_float(v, is_string, bilingual_bg_alpha);
         if (k == "bilingual_bg") return parse_strict_bool(v, is_string, bilingual_bg);
+        if (k == "bilingual_anim") return parse_strict_bool(v, is_string, bilingual_anim);
         if (k == "ui_lang") {
             if (!is_string) return false;
             if (v != "auto" && v != "zh-Hans" && v != "zh-Hant" && v != "en") return false;

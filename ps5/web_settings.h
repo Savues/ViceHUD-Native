@@ -98,6 +98,7 @@ button.btn{border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-
     <div class="row"><div><div class="lbl" data-i="l_bilingual_dialogue">对话双语字幕（学习模式）</div><div class="sub" data-i="d_bilingual_dialogue">开启后底部对话将改用自绘 4K 双语底栏（不再使用游戏原生字幕栏），支持 2 行向上堆叠与字号/位置自定义；警务与路人(含头顶)同步附英文</div></div><div class="ctl"><input type="checkbox" id="bilingual_dialogue"/></div></div>
     <div class="row"><div><div class="lbl" data-i="l_bil_scale">双语底栏字号缩放</div><div class="sub" data-i="d_bil_scale">自绘 4K 双语底栏字号比例（0.70x-1.60x）</div></div><div class="ctl"><input type="range" id="bilingual_font_scale" min="0.70" max="1.60" step="0.05"/><span class="val" id="v_bilingual_font_scale"></span></div></div>
     <div class="row"><div><div class="lbl" data-i="l_bil_y">双语底栏贴边位置 Y</div><div class="sub" data-i="d_bil_y">4K 画面底边基准高度（1650-2145，默认 2100 贴近下沿，多行自动向上堆叠）</div></div><div class="ctl"><input type="range" id="bilingual_bottom_y" min="1650" max="2145" step="5"/><span class="val" id="v_bilingual_bottom_y"></span></div></div>
+    <div class="row"><div><div class="lbl" data-i="l_bil_anim">双语底栏入场动画</div><div class="sub" data-i="d_bil_anim">关闭后字幕瞬间出现（和游戏原生字幕一致），不再有 10px 上滑 + 淡入</div></div><div class="ctl"><input type="checkbox" id="bilingual_anim"/></div></div>
     <div class="row"><div><div class="lbl" data-i="l_bil_bg_on">双语底栏背景</div><div class="sub" data-i="d_bil_bg_on">在自绘 4K 双语底栏后绘制黑色背景（不透明度见下一项）</div></div><div class="ctl"><input type="checkbox" id="bilingual_bg"/></div></div>
     <div class="row"><div><div class="lbl" data-i="l_bil_bg">双语底栏背景不透明度</div><div class="sub" data-i="d_bil_bg">自绘 4K 双语底栏的黑色背景（0% = 关闭，默认 55%，最高 85%）</div></div><div class="ctl"><input type="range" id="bilingual_bg_alpha" min="0" max="0.85" step="0.05"/><span class="val" id="v_bilingual_bg_alpha"></span></div></div>
     <div class="row"><div><div class="lbl" data-i="l_ui_lang">游戏内 HUD / 菜单语言</div><div class="sub" data-i="d_ui_lang">默认自动跟随字幕库及 /data/vicehud/lang.ini（非中文库自动回退英文防方块）；强制指定可跳过 lang.ini</div></div><div class="ctl"><select id="ui_lang"><option value="auto" data-i="o_lang_auto">自动 (推荐)</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="en">English (ASCII)</option></select></div></div>
@@ -151,7 +152,7 @@ const I18N={
   subtitle:'PS5 GTA VI 独立离线字幕与 HUD 增强 · 实时热重载',
   tab_gen:'通用',tab_lyr:'滚动歌词',tab_pol:'警务面板',tab_aud:'NPC 与灵敏度',
   l_enabled:'总开关',d_enabled:'关闭后隐藏所有附加 HUD 面板',
-  l_bil_bg_on:'双语底栏背景',d_bil_bg_on:'在自绘 4K 双语底栏后绘制黑色背景',l_bil_bg:'双语底栏背景不透明度',d_bil_bg:'自绘 4K 双语底栏的黑色背景（0% = 关闭，默认 55%）',l_bilingual_dialogue:'对话双语字幕（学习模式）',d_bilingual_dialogue:'开启后底部对话将改用自绘 4K 双语底栏（不再使用游戏原生字幕栏），支持 2 行向上堆叠与字号/位置自定义；警务与路人(含头顶)同步附英文',
+  l_bil_anim:'双语底栏入场动画',d_bil_anim:'关闭后字幕瞬间出现（和游戏原生字幕一致），不再有 10px 上滑 + 淡入',l_bil_bg_on:'双语底栏背景',d_bil_bg_on:'在自绘 4K 双语底栏后绘制黑色背景',l_bil_bg:'双语底栏背景不透明度',d_bil_bg:'自绘 4K 双语底栏的黑色背景（0% = 关闭，默认 55%）',l_bilingual_dialogue:'对话双语字幕（学习模式）',d_bilingual_dialogue:'开启后底部对话将改用自绘 4K 双语底栏（不再使用游戏原生字幕栏），支持 2 行向上堆叠与字号/位置自定义；警务与路人(含头顶)同步附英文',
   l_bil_scale:'双语底栏字号缩放',d_bil_scale:'自绘 4K 双语底栏字号比例（0.70x-1.60x）',
   l_bil_y:'双语底栏贴边位置 Y',d_bil_y:'4K 画面底边基准高度（1650-2145，默认 2100 贴近下沿，多行自动向上堆叠）',
   l_ui_lang:'游戏内 HUD / 菜单语言',d_ui_lang:'默认自动跟随字幕库及 /data/vicehud/lang.ini（非中文库自动回退英文防方块）；强制指定可跳过 lang.ini',
@@ -190,7 +191,7 @@ const I18N={
   subtitle:'PS5 GTA VI 獨立離線字幕與 HUD 增強 · 即時熱重載',
   tab_gen:'通用',tab_lyr:'滾動歌詞',tab_pol:'警務面板',tab_aud:'NPC 與靈敏度',
   l_enabled:'總開關',d_enabled:'關閉後隱藏所有附加 HUD 面板',
-  l_bil_bg_on:'雙語底欄背景',d_bil_bg_on:'在自繪 4K 雙語底欄後繪製黑色背景',l_bil_bg:'雙語底欄背景不透明度',d_bil_bg:'自繪 4K 雙語底欄的黑色背景（0% = 關閉，預設 55%）',l_bilingual_dialogue:'對話雙語字幕（學習模式）',d_bilingual_dialogue:'開啟後底部對話將改用自繪 4K 雙語底欄（不再使用遊戲原生字幕欄），支援 2 行向上堆疊與字號/位置自訂；警務與路人(含頭頂)同步附英文',
+  l_bil_anim:'雙語底欄入場動畫',d_bil_anim:'關閉後字幕瞬間出現（和遊戲原生字幕一致），不再有 10px 上滑 + 淡入',l_bil_bg_on:'雙語底欄背景',d_bil_bg_on:'在自繪 4K 雙語底欄後繪製黑色背景',l_bil_bg:'雙語底欄背景不透明度',d_bil_bg:'自繪 4K 雙語底欄的黑色背景（0% = 關閉，預設 55%）',l_bilingual_dialogue:'對話雙語字幕（學習模式）',d_bilingual_dialogue:'開啟後底部對話將改用自繪 4K 雙語底欄（不再使用遊戲原生字幕欄），支援 2 行向上堆疊與字號/位置自訂；警務與路人(含頭頂)同步附英文',
   l_bil_scale:'雙語底欄字號縮放',d_bil_scale:'自繪 4K 雙語底欄字號比例（0.70x-1.60x）',
   l_bil_y:'雙語底欄貼邊位置 Y',d_bil_y:'4K 畫面底邊基準高度（1650-2145，預設 2100 貼近下沿，多行自動向上堆疊）',
   l_ui_lang:'遊戲內 HUD / 選單語言',d_ui_lang:'預設自動跟隨字幕庫與 /data/vicehud/lang.ini（非中文庫自動回退英文防方框）；強制指定可略過 lang.ini',
@@ -229,7 +230,7 @@ const I18N={
   subtitle:'PS5 GTA VI Offline Subtitles & Native 4K HUD · Live Hot-Reload',
   tab_gen:'General',tab_lyr:'Lyrics',tab_pol:'Police HUD',tab_aud:'NPC & Gain',
   l_enabled:'Master Enable',d_enabled:'Hide all supplementary HUD overlays when unchecked',
-  l_bil_bg_on:'Bilingual Bar Backdrop',d_bil_bg_on:'Draw a black backdrop behind the custom 4K bilingual bar (opacity below)',l_bil_bg:'Bilingual Bar Backdrop Opacity',d_bil_bg:'Black backdrop behind the custom 4K bilingual bottom bar (0% = off, default 55%)',l_bilingual_dialogue:'Bilingual Dialogue (Language Learning)',d_bilingual_dialogue:'Replaces the native bottom bar with a custom 4K bilingual bar (up to 2 lines growing upward, customizable scale & Y) and adds English under Police/NPC/Radio',
+  l_bil_anim:'Bilingual Bar Entrance Animation',d_bil_anim:'Off = subtitles appear instantly like the native bar (no 10 px slide-up + fade)',l_bil_bg_on:'Bilingual Bar Backdrop',d_bil_bg_on:'Draw a black backdrop behind the custom 4K bilingual bar (opacity below)',l_bil_bg:'Bilingual Bar Backdrop Opacity',d_bil_bg:'Black backdrop behind the custom 4K bilingual bottom bar (0% = off, default 55%)',l_bilingual_dialogue:'Bilingual Dialogue (Language Learning)',d_bilingual_dialogue:'Replaces the native bottom bar with a custom 4K bilingual bar (up to 2 lines growing upward, customizable scale & Y) and adds English under Police/NPC/Radio',
   l_bil_scale:'Bilingual Bar Font Scale',d_bil_scale:'Font scale for custom 4K bottom bilingual bar (0.70x-1.60x)',
   l_bil_y:'Bilingual Bar Bottom Y',d_bil_y:'Bottom baseline Y on 4K stage (1650-2145, default 2100 near edge; extra lines grow upward)',
   l_ui_lang:'In-Game HUD / Menu Language',d_ui_lang:'Auto follows .vhi tag & /data/vicehud/lang.ini (non-Chinese DBs default to safe English ASCII)',
@@ -273,7 +274,7 @@ function setWebLang(l){
   ['zh-Hans','zh-Hant','en'].forEach(k=>document.getElementById('lb-'+k).classList.toggle('active',k===l));
 }
 function t(k){return (I18N[curLang]&&I18N[curLang][k])||k;}
-const checks=['enabled','bilingual_dialogue','bilingual_bg','reduced_motion','lyrics_enabled','lyrics_bilingual','lyrics_scroll','lyrics_banner'];
+const checks=['enabled','bilingual_dialogue','bilingual_bg','bilingual_anim','reduced_motion','lyrics_enabled','lyrics_bilingual','lyrics_scroll','lyrics_banner'];
 const ranges=['bilingual_font_scale','bilingual_bottom_y','bilingual_bg_alpha','lyrics_font_scale','lyrics_anim_ms','lyrics_x','lyrics_y','police_font_scale','police_bg_alpha','police_x','police_y','npc_head_distance_m','npc_head_scale_pct','npc_min_gain','pol_min_gain','hysteresis_ms'];
 function showTab(id,el){document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));document.getElementById('tab-'+id).classList.add('active');el.classList.add('active');}
 function fmt(id,v){if(id.endsWith('_scale'))return Number(v).toFixed(2)+'x';if(id.endsWith('_gain'))return Number(v).toFixed(3);if(id==='police_bg_alpha'||id==='bilingual_bg_alpha')return Math.round(Number(v)*100)+'%';if(id==='npc_head_distance_m')return v+'m';if(id==='npc_head_scale_pct')return v+'%';return v;}

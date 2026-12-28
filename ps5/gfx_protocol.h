@@ -28,6 +28,7 @@
 #define VH_TF_FADE_HIDE     (1u << 3) // auto-hide once animation ends at alpha <= 0.01
 #define VH_TF_FROM_EXPLICIT (1u << 4) // on new anim_seq, start from (from_x, from_y, from_alpha) instead of live cur
 #define VH_TF_BG_CENTER     (1u << 5) // center the hugged backdrop inside the slot width (centered text)
+#define VH_TF_BG_TIGHT       (1u << 6) // hug the text with a smaller backdrop padding
 
 // Rect slot flags
 #define VH_RF_VISIBLE       (1u << 0)
