@@ -33,7 +33,8 @@ def verify_position_independent(tag: str, obj: Path, elf: Path) -> None:
                 raise AssertionError(f"{tag} contains forbidden section {forbidden}: {line}")
 
 
-def build_bin(tag: str, src: Path, entry: str, base_va: int, syms: dict[str, int], max_size: int) -> bytes:
+def build_bin(tag: str, src: Path, entry: str, base_va: int, syms: dict[str, int], max_size: int,
+              extra: list[str] | None = None) -> bytes:
     sym_lines = "\n".join(f"PROVIDE({k} = {v:#x});" for k, v in syms.items())
     ld_path = out_dir / f"{tag}.ld"
     ld_path.write_text(
@@ -61,7 +62,7 @@ def build_bin(tag: str, src: Path, entry: str, base_va: int, syms: dict[str, int
         "-fno-asynchronous-unwind-tables", "-fmerge-all-constants",
         "-I", str(ROOT / "ps5"),
         "-c", str(src), "-o", str(obj),
-    ]
+    ] + (extra or [])
     subprocess.check_call(cmd)
     subprocess.check_call([LD, "-T", str(ld_path), str(obj), "-o", str(elf)])
     verify_position_independent(tag, obj, elf)
@@ -114,6 +115,9 @@ def main() -> None:
     (ROOT / "ps5/sub_stub_bin.h").write_text("\n".join(sub_hdr) + "\n", encoding="utf-8")
 
     # 2. Generic GFx microkernel stubs (card_stub.c)
+    # 01.002.001: its 4,832 B cave cannot hold the centered/tight bilingual backdrop code,
+    # so that build gets the plain hug geometry (VH_STUB_LEGACY_HUG); the payload keeps the
+    # bilingual backdrop disabled on this game build.
     card_02 = build_bin(
         "card_stub_01002001", ROOT / "ps5/card_stub.c", "acq_entry", 0x050c6f00,
         {
@@ -126,7 +130,7 @@ def main() -> None:
             "sym_mbox":             0x0e4d8000,
             "sym_state":            0x0e4dc000,
         },
-        4832,
+        4832, ["-DVH_STUB_LEGACY_HUG"],
     )
     card_03 = build_bin(
         "card_stub_01003001", ROOT / "ps5/card_stub.c", "acq_entry", 0x05a6a240,
@@ -154,12 +158,12 @@ def main() -> None:
     # 3. Gamepad scePadReadState hook stubs (pad_stub.c -> CAVE_SUB + 0x2c0, max 320 B)
     pad_02 = build_bin(
         "pad_stub_01002001", ROOT / "ps5/pad_stub.c", "pad_entry", 0x08a0fea0 + 0x2c0,
-        {"sym_pad_mbox": 0x0e4da000},
+        {"sym_pad_mbox": 0x0e4db800},
         0x140,
     )
     pad_03 = build_bin(
         "pad_stub_01003001", ROOT / "ps5/pad_stub.c", "pad_entry", 0x06054a20 + 0x2c0,
-        {"sym_pad_mbox": 0x0e3f6000},
+        {"sym_pad_mbox": 0x0e3f7800},
         0x140,
     )
     pad_hdr = [

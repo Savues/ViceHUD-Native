@@ -386,17 +386,24 @@ static void card_tick(uintptr_t hud) {
                 hide_tf(movie, &st->text_sh[i]);
             }
             if (s->flags & VH_TF_HUG_STRIP) {
-                const bool tight = (s->flags & VH_TF_BG_TIGHT) != 0;
                 float rh = tr->meas_h + 16.0f;
-                float rh_bg = tight ? (tr->meas_h + 6.0f) : rh;
-                float bg_y = tight ? (py - 3.0f) : (py - 6.0f);
                 float sw = tr->meas_w + 32.0f;
                 if (sw > s->w + 32.0f) sw = s->w + 32.0f;
                 if (s->bg_rect_idx >= 0 && s->bg_rect_idx < VH_MAX_RECTS) {
+#ifdef VH_STUB_LEGACY_HUG
+                    // 01.002.001: its 4,832-byte cave cannot hold the centered/tight bilingual
+                    // backdrop, so this build keeps the plain hug geometry.
+                    draw_rect(movie, &st->rect_tf[s->bg_rect_idx], 0x000000u,
+                              px - 14.0f, py - 6.0f, sw, rh, s->bg_alpha * pa, true);
+#else
+                    const bool tight = (s->flags & VH_TF_BG_TIGHT) != 0;
+                    float rh_bg = tight ? (tr->meas_h + 6.0f) : rh;
+                    float bg_y = tight ? (py - 3.0f) : (py - 6.0f);
                     float bx = px - 14.0f;
-                    if (s->flags & VH_TF_BG_CENTER) bx += (s->w - sw) * 0.5f;
+                    if (tight) bx += (s->w - sw) * 0.5f;
                     draw_rect(movie, &st->rect_tf[s->bg_rect_idx], 0x000000u,
                               bx, bg_y, sw, rh_bg, s->bg_alpha * pa, true);
+#endif
                 }
                 if (s->bar_rect_idx >= 0 && s->bar_rect_idx < VH_MAX_RECTS) {
                     draw_rect(movie, &st->rect_tf[s->bar_rect_idx], s->bar_rgb,

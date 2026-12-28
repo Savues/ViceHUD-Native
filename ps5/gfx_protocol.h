@@ -9,17 +9,18 @@
 #define VH_STATE_ADDR     0x0e4dc000ULL // 16 KiB RW internal GFx handle + anim state (0x0e4dc000..0x0e4e0000)
 #define VH_OLD_MBOX_ADDR  0x0628fd40ULL // Legacy v0.5.3 CAVE_A13 mailbox (for seamless hot-upgrade)
 
-#define VH_MBOX_MAGIC     0x56484D424F583036ULL // "VHMBOX06"
-#define VH_STATE_MAGIC    0x5648535441543038ULL // "VHSTAT08" (v0.12.0: 14 text slots incl. dual bilingual slots 12..13)
+#define VH_MBOX_MAGIC     0x56484D424F583037ULL // "VHMBOX07" (16 text slots / 12 rects)
+#define VH_STATE_MAGIC    0x5648535441543039ULL // "VHSTAT09" (16 text slots / 12 rects)
 
-#define VH_MAX_RECTS       10
-#define VH_MAX_TEXTS       14
+#define VH_MAX_RECTS       12
+#define VH_MAX_TEXTS       16
 #define VH_LYRIC_SLOT_MIN  3  // Slots 3..7 are children of lyric_clip Sprite (5-row recycled pool)
 #define VH_LYRIC_SLOT_MAX  7
 #define VH_BANNER_SLOT     8  // Song / Artist / Station banner slot (child of root, with shadow)
 #define VH_BILINGUAL_SLOT  12 // Dedicated 4K bilingual bottom dialogue slot 0 (bottom-most, child of root)
 #define VH_BILINGUAL_SLOT2 13 // Dedicated 4K bilingual bottom dialogue slot 1 (stacked upward above slot 12)
-#define VH_HTML_CAP        448
+#define VH_PILL_SLOT       14 // Menu-only preview of the police tactical pill (rect 10 bg, rect 11 bar)
+#define VH_HTML_CAP        640
 
 // Text slot flags
 #define VH_TF_VISIBLE       (1u << 0)
@@ -27,8 +28,7 @@
 #define VH_TF_HUG_STRIP     (1u << 2) // auto-hug bg_rect_idx & bar_rect_idx to measured_w/h (police strips)
 #define VH_TF_FADE_HIDE     (1u << 3) // auto-hide once animation ends at alpha <= 0.01
 #define VH_TF_FROM_EXPLICIT (1u << 4) // on new anim_seq, start from (from_x, from_y, from_alpha) instead of live cur
-#define VH_TF_BG_CENTER     (1u << 5) // center the hugged backdrop inside the slot width (centered text)
-#define VH_TF_BG_TIGHT       (1u << 6) // hug the text with a smaller backdrop padding
+#define VH_TF_BG_TIGHT       (1u << 6) // centered 4K bilingual bar backdrop: tighter padding, centered on the text
 
 // Rect slot flags
 #define VH_RF_VISIBLE       (1u << 0)
@@ -94,22 +94,22 @@ typedef struct VhMailbox {
     volatile float clip_y;            // +0x3c lyric_clip Sprite Y
     volatile float clip_w;            // +0x40 lyric_clip scrollRect W
     volatile float clip_h;            // +0x44 lyric_clip scrollRect H
-    VhRectSlot rects[VH_MAX_RECTS];   // +0x48 (384 bytes)
-    VhTextSlot texts[VH_MAX_TEXTS];   // +0x1c8 (7,504 bytes = 14 * 536)
-} VhMailbox; // 7,960 bytes (fits cleanly below VH_PAD_MBOX_OFFSET = 8,192 B)
+    VhRectSlot rects[VH_MAX_RECTS];   // +0x48 (576 bytes = 12 * 48)
+    VhTextSlot texts[VH_MAX_TEXTS];   // +0x288 (11,648 bytes = 16 * 728)
+} VhMailbox; // 12,296 bytes (fits below VH_PAD_MBOX_OFFSET = 14,336 B)
 
 #ifdef __cplusplus
-static_assert(sizeof(VhTextSlot) == 536, "VhTextSlot layout mismatch");
-static_assert(sizeof(VhMailbox) <= 0x2000u, "VhMailbox exceeds VH_PAD_MBOX_OFFSET (0x2000)");
+static_assert(sizeof(VhTextSlot) == 728, "VhTextSlot layout mismatch");
+static_assert(sizeof(VhMailbox) <= 0x3800u, "VhMailbox exceeds VH_PAD_MBOX_OFFSET (0x3800)");
 #else
-_Static_assert(sizeof(VhTextSlot) == 536, "VhTextSlot layout mismatch");
-_Static_assert(sizeof(VhMailbox) <= 0x2000u, "VhMailbox exceeds VH_PAD_MBOX_OFFSET (0x2000)");
+_Static_assert(sizeof(VhTextSlot) == 728, "VhTextSlot layout mismatch");
+_Static_assert(sizeof(VhMailbox) <= 0x3800u, "VhMailbox exceeds VH_PAD_MBOX_OFFSET (0x3800)");
 #endif
 
 // Shared Gamepad Hook Mailbox inside unused tail of card_mbox_addr (+0x2000, 64 bytes)
 // Code lives in unused 320 B RX gap inside CAVE_SUB (+0x2c0..+0x3ff).
 #define VH_PAD_STUB_OFFSET 0x2c0ULL
-#define VH_PAD_MBOX_OFFSET 0x2000ULL
+#define VH_PAD_MBOX_OFFSET 0x3800ULL
 #define VH_PAD_MAGIC       0x5648504144313030ULL // "VHPAD100"
 
 // Standard PS5 DualSense ScePadData.buttons bitmasks (+0x00)

@@ -22,7 +22,7 @@ static constexpr uint32_t kMenuSuppressMask =
     VH_BTN_TRIANGLE | VH_BTN_CIRCLE | VH_BTN_CROSS | VH_BTN_SQUARE;
 
 static constexpr int kTabCount = 4;
-static constexpr int kVisibleRows = 6;
+static constexpr int kVisibleRows = 10;
 
 struct MenuItemView {
     const char* label = "";
@@ -61,6 +61,7 @@ class NativeMenuController {
     int tab_ = 0;
     int row_ = 0;
     int scroll_ = 0;
+    int sub_ = 0;   // 0 = tabs, 1 = bilingual submenu
 
     uint32_t prev_btns_ = 0;
     uint64_t combo_hold_start_ms_ = 0;
@@ -83,8 +84,9 @@ class NativeMenuController {
     bool dirty_ = true;
 
     static int tab_row_count(int t) {
+        if (t == 100) return 3;   // bilingual submenu
         switch (t) {
-            case 0: return 9;  // General (incl. bilingual dialogue + bar scale + bottom Y + backdrop on/opacity + anim)
+            case 0: return 7;  // General (incl. bilingual dialogue + bar scale + bottom Y + 'Bilingual Subtitles' submenu)
             case 1: return 10; // Scrolling Lyrics
             case 2: return 5;  // Police Panel
             case 3: return 7;  // NPC & Sensitivity
@@ -105,6 +107,13 @@ class NativeMenuController {
     }
 
     static MenuItemView describe_item(const ViceConfig& cfg, const vicehud_lang::ViceLang& L, int t, int r) {
+        if (t == 100) {
+            switch (r) {
+                case 0: return {L.m_t0_label[6].c_str(), L.m_t0_desc[6].c_str(), cfg.bilingual_bg ? L.val_on : L.val_off};
+                case 1: return {L.m_t0_label[7].c_str(), L.m_t0_desc[7].c_str(), fmt_f("%.0f%%", cfg.bilingual_bg_alpha * 100.0f)};
+                case 2: return {L.m_t0_label[8].c_str(), L.m_t0_desc[8].c_str(), cfg.bilingual_anim ? L.val_on : L.val_off};
+            }
+        }
         if (t == 0) {
             switch (r) {
                 case 0: return {L.m_t0_label[0].c_str(), L.m_t0_desc[0].c_str(), cfg.enabled ? L.val_on : L.val_off};
@@ -113,7 +122,7 @@ class NativeMenuController {
                 case 3: return {L.m_t0_label[3].c_str(), L.m_t0_desc[3].c_str(), fmt_f("%.0f", cfg.bilingual_bottom_y)};
                 case 4: return {L.m_t0_label[4].c_str(), L.m_t0_desc[4].c_str(), cfg.reduced_motion ? L.val_on : L.val_off};
                 case 5: return {L.m_t0_label[5].c_str(), L.m_t0_desc[5].c_str(), L.combo_label(cfg.menu_combo)};
-                case 6: return {L.m_t0_label[6].c_str(), L.m_t0_desc[6].c_str(), cfg.bilingual_bg ? L.val_on : L.val_off};
+                case 6: return {L.m_t0_label[9].c_str(), L.m_t0_desc[9].c_str(), "\u203a"};
                 case 7: return {L.m_t0_label[7].c_str(), L.m_t0_desc[7].c_str(), fmt_f("%.0f%%", cfg.bilingual_bg_alpha * 100.0f)};
                 case 8: return {L.m_t0_label[8].c_str(), L.m_t0_desc[8].c_str(), cfg.bilingual_anim ? L.val_on : L.val_off};
                 default: break;
@@ -125,7 +134,9 @@ class NativeMenuController {
                 case 1: return {L.m_t1_label[1].c_str(), L.m_t1_desc[1].c_str(), cfg.lyrics_bilingual ? L.val_on : L.val_off};
                 case 2: return {L.m_t1_label[2].c_str(), L.m_t1_desc[2].c_str(), cfg.lyrics_scroll ? L.val_on : L.val_off};
                 case 3: return {L.m_t1_label[3].c_str(), L.m_t1_desc[3].c_str(), cfg.lyrics_show_prev ? L.val_3row : L.val_2row};
-                case 4: return {L.m_t1_label[4].c_str(), L.m_t1_desc[4].c_str(), cfg.lyrics_banner ? L.val_on : L.val_off};
+                case 4: return {L.m_t1_label[4].c_str(), L.m_t1_desc[4].c_str(),
+                               !cfg.lyrics_banner ? L.val_off
+                                                  : (cfg.lyrics_station_keep ? L.val_station_keep.c_str() : L.val_on.c_str())};
                 case 5: return {L.m_t1_label[5].c_str(), L.m_t1_desc[5].c_str(), cfg.lyrics_hide_on_story ? L.val_story_hide : L.val_story_keep};
                 case 6: return {L.m_t1_label[6].c_str(), L.m_t1_desc[6].c_str(), fmt_f("%.2fx", cfg.lyrics_font_scale)};
                 case 7: return {L.m_t1_label[7].c_str(), L.m_t1_desc[7].c_str(), fmt_u("%u ms", cfg.lyrics_anim_ms)};
@@ -160,6 +171,14 @@ class NativeMenuController {
     }
 
     static bool adjust_item(ViceConfig& cfg, int t, int r, int dir) {
+        if (t == 100) {
+            switch (r) {
+                case 0: cfg.bilingual_bg = !cfg.bilingual_bg; return true;
+                case 1: cfg.bilingual_bg_alpha = std::clamp(cfg.bilingual_bg_alpha + dir * 0.05f, 0.0f, 0.85f); return true;
+                case 2: cfg.bilingual_anim = !cfg.bilingual_anim; return true;
+            }
+            return false;
+        }
         if (dir == 0) return false;
         if (t == 0) {
             switch (r) {
@@ -174,11 +193,7 @@ class NativeMenuController {
                     return true;
                 case 4: cfg.reduced_motion = !cfg.reduced_motion; return true;
                 case 5: cfg.menu_combo = (cfg.menu_combo + (dir > 0 ? 1 : 5)) % 6; return true;
-                case 6: cfg.bilingual_bg = !cfg.bilingual_bg; return true;
-                case 8: cfg.bilingual_anim = !cfg.bilingual_anim; return true;
-                case 7:
-                    cfg.bilingual_bg_alpha = std::round(std::clamp(cfg.bilingual_bg_alpha + dir * 0.05f, 0.0f, 0.85f) * 20.0f) / 20.0f;
-                    return true;
+                case 6: return false;   // opens the "Bilingual Subtitles" submenu on CROSS
                 default: break;
             }
         } else if (t == 1) {
@@ -187,7 +202,11 @@ class NativeMenuController {
                 case 1: cfg.lyrics_bilingual = !cfg.lyrics_bilingual; return true;
                 case 2: cfg.lyrics_scroll = !cfg.lyrics_scroll; return true;
                 case 3: cfg.lyrics_show_prev = !cfg.lyrics_show_prev; return true;
-                case 4: cfg.lyrics_banner = !cfg.lyrics_banner; return true;
+                case 4:  // off -> cut-in banner -> station always on -> off
+                    if (!cfg.lyrics_banner) { cfg.lyrics_banner = true; cfg.lyrics_station_keep = false; }
+                    else if (!cfg.lyrics_station_keep) { cfg.lyrics_station_keep = true; }
+                    else { cfg.lyrics_banner = false; cfg.lyrics_station_keep = false; }
+                    return true;
                 case 5: cfg.lyrics_hide_on_story = !cfg.lyrics_hide_on_story; return true;
                 case 6: cfg.lyrics_font_scale = std::round((cfg.lyrics_font_scale + dir * 0.05f) * 20.0f) / 20.0f; cfg.clamp_all(); return true;
                 case 7: {
@@ -278,7 +297,7 @@ class NativeMenuController {
     }
 
     void clamp_scroll() {
-        int cnt = tab_row_count(tab_);
+        int cnt = tab_row_count(sub_ ? 100 : tab_);
         if (row_ < 0) row_ = cnt - 1;
         if (row_ >= cnt) row_ = 0;
         if (cnt <= kVisibleRows) {
@@ -390,6 +409,13 @@ public:
         // Close & save on CIRCLE or repeating the configured touchpad swipe
         bool swipe_close = (cfg.menu_combo >= 0 && cfg.menu_combo <= 3 && swipe_dir == cfg.menu_combo);
         if ((pressed & VH_BTN_CIRCLE) || swipe_close) {
+            if (sub_ != 0) {
+                sub_ = 0;
+                row_ = 6;
+                clamp_scroll();
+                dirty_ = true;
+                return out;
+            }
             open_ = false;
             repeat_btn_ = 0;
             close_grace_until_ms_ = now + 260ULL;
@@ -411,12 +437,12 @@ public:
         }
 
         // Switch tabs on L1 / R1
-        if (pressed & VH_BTN_L1) {
+        if (sub_ == 0 && (pressed & VH_BTN_L1)) {
             tab_ = (tab_ + kTabCount - 1) % kTabCount;
             row_ = 0;
             scroll_ = 0;
             dirty_ = true;
-        } else if (pressed & VH_BTN_R1) {
+        } else if (sub_ == 0 && (pressed & VH_BTN_R1)) {
             tab_ = (tab_ + 1) % kTabCount;
             row_ = 0;
             scroll_ = 0;
@@ -448,12 +474,19 @@ public:
             clamp_scroll();
             dirty_ = true;
         } else if (fire & VH_BTN_LEFT) {
-            if (adjust_item(cfg, tab_, row_, -1)) {
+            if (adjust_item(cfg, sub_ ? 100 : tab_, row_, -1)) {
                 out.config_changed = true;
                 dirty_ = true;
             }
         } else if (fire & (VH_BTN_RIGHT | VH_BTN_CROSS)) {
-            if (adjust_item(cfg, tab_, row_, +1)) {
+            if (sub_ == 0 && tab_ == 0 && row_ == 6 && (fire & VH_BTN_CROSS)) {
+                sub_ = 1;
+                row_ = 0;
+                scroll_ = 0;
+                dirty_ = true;
+                return out;
+            }
+            if (adjust_item(cfg, sub_ ? 100 : tab_, row_, +1)) {
                 out.config_changed = true;
                 dirty_ = true;
             }
@@ -471,17 +504,19 @@ public:
         st.tab = tab_;
         st.row = row_;
         st.scroll = scroll_;
-        st.total_rows = tab_row_count(tab_);
+        const int eff = sub_ ? 100 : tab_;
+        st.total_rows = tab_row_count(eff);
         for (int i = 0; i < kTabCount; ++i) st.tab_names[i] = lang.tab_names[i].c_str();
+        if (sub_) st.tab_names[tab_] = lang.m_t0_label[9].c_str();
         st.visible_count = std::min(kVisibleRows, st.total_rows - scroll_);
         st.items_above = scroll_;
         st.items_below = std::max(0, st.total_rows - (scroll_ + st.visible_count));
         if (st.items_below > 0) {
             st.has_peek_next = true;
-            st.peek_next = describe_item(cfg, lang, tab_, scroll_ + st.visible_count);
+            st.peek_next = describe_item(cfg, lang, eff, scroll_ + st.visible_count);
         }
         for (int i = 0; i < st.visible_count; ++i) {
-            st.rows[i] = describe_item(cfg, lang, tab_, scroll_ + i);
+            st.rows[i] = describe_item(cfg, lang, eff, scroll_ + i);
             if (scroll_ + i == row_) st.selected_desc = st.rows[i].desc;
         }
         st.toast = toast_;

@@ -115,6 +115,7 @@ struct ViceLang {
     std::string val_on;
     std::string val_off;
     std::string val_tactical;
+    std::string val_station_keep;
     std::string val_basic;
     std::string val_3row;
     std::string val_2row;
@@ -129,13 +130,14 @@ struct ViceLang {
     // Menu preview strings
     std::string prev_police_line;
     std::string prev_bil_line;
+    std::string prev_bil_line2;
     std::string prev_lyric_station;
     std::string prev_lyric_prev;
     std::string prev_lyric_cur;
     std::string prev_lyric_nxt;
 
     // Menu items: Tab 0 (6), Tab 1 (10), Tab 2 (5), Tab 3 (7)
-    std::string m_t0_label[9], m_t0_desc[9];
+    std::string m_t0_label[10], m_t0_desc[10];
     std::string m_t1_label[10], m_t1_desc[10];
     std::string m_t2_label[5], m_t2_desc[5];
     std::string m_t3_label[7], m_t3_desc[7];
@@ -244,6 +246,7 @@ struct ViceLang {
             L.val_on = "开启";
             L.val_off = "关闭";
             L.val_tactical = "战术模式";
+            L.val_station_keep = "常驻电台名";
             L.val_basic = "基础模式";
             L.val_3row = "三排 (含上一句)";
             L.val_2row = "双排 (当前+下一句)";
@@ -257,6 +260,7 @@ struct ViceLang {
 
             L.prev_police_line = "2-L-4 收到，空中单位已就位，前往华盛顿海滩拦截。";
             L.prev_bil_line = "这辆车酷毙了，回头率绝对拉满！";
+            L.prev_bil_line2 = "刚才那辆车开得也太快了，差点撞到我。";
             L.prev_lyric_station = "闪电 FM";
             L.prev_lyric_prev = "我一直在试图联系你";
             L.prev_lyric_cur = "我说哦，我被炫目的灯光照晕了眼";
@@ -270,6 +274,7 @@ struct ViceLang {
             L.m_t0_label[5] = "菜单呼出方式";      L.m_t0_desc[5] = "支持触摸板四向滑动或 L1+R1+下 呼出离线设置面板";
             L.m_t0_label[6] = "双语底栏背景";      L.m_t0_desc[6] = "为自绘 4K 双语底栏绘制黑色背景 (底部同步预览)";
             L.m_t0_label[7] = "背景不透明度";      L.m_t0_desc[7] = "双语底栏黑色背景的不透明度 (0%-85%，默认 55%)";
+            L.m_t0_label[9] = "双语字幕";          L.m_t0_desc[9] = "底栏背景、不透明度与入场动画";
             L.m_t0_label[8] = "入场动画";          L.m_t0_desc[8] = "双语底栏出现时的 10px 上滑 + 淡入；关闭后瞬间出现（同原生字幕）";
 
             L.m_t1_label[0] = "启用右侧歌词";      L.m_t1_desc[0] = "支持车载电台、耳机电台与副驾驶听歌";
@@ -347,6 +352,7 @@ struct ViceLang {
             L.val_on = "開啟";
             L.val_off = "關閉";
             L.val_tactical = "戰術模式";
+            L.val_station_keep = "常駐電台名";
             L.val_basic = "基礎模式";
             L.val_3row = "三排 (含上一句)";
             L.val_2row = "雙排 (目前+下一句)";
@@ -360,6 +366,7 @@ struct ViceLang {
 
             L.prev_police_line = "2-L-4 收到，空中單位已就位，前往華盛頓海灘攔截。";
             L.prev_bil_line = "這輛車酷斃了，回頭率絕對拉滿！";
+            L.prev_bil_line2 = "剛才那輛車開得也太快了，差點撞到我。";
             L.prev_lyric_station = "閃電 FM";
             L.prev_lyric_prev = "我一直在試圖聯繫你";
             L.prev_lyric_cur = "我說哦，我被炫目的燈光照暈了眼";
@@ -373,6 +380,7 @@ struct ViceLang {
             L.m_t0_label[5] = "選單呼出方式";      L.m_t0_desc[5] = "支援觸控板四向滑動或 L1+R1+下 開啟離線設定面板";
             L.m_t0_label[6] = "雙語底欄背景";      L.m_t0_desc[6] = "為自繪 4K 雙語底欄繪製黑色背景 (底部同步預覽)";
             L.m_t0_label[7] = "背景不透明度";      L.m_t0_desc[7] = "雙語底欄黑色背景的不透明度 (0%-85%，預設 55%)";
+            L.m_t0_label[9] = "雙語字幕";          L.m_t0_desc[9] = "底欄背景、不透明度與入場動畫";
             L.m_t0_label[8] = "入場動畫";          L.m_t0_desc[8] = "雙語底欄出現時的 10px 上滑 + 淡入；關閉後瞬間出現（同原生字幕）";
 
             L.m_t1_label[0] = "啟用右側歌詞";      L.m_t1_desc[0] = "支援車載電台、耳機電台與副駕駛聽歌";
@@ -450,6 +458,7 @@ struct ViceLang {
         L.val_on = "On";
         L.val_off = "Off";
         L.val_tactical = "Tactical";
+        L.val_station_keep = "Station always";
         L.val_basic = "Basic";
         L.val_3row = "3 Rows (Prev+Cur+Next)";
         L.val_2row = "2 Rows (Cur+Next)";
@@ -463,6 +472,7 @@ struct ViceLang {
 
         L.prev_police_line = "2-L-4 copy, Air Unit on station heading to Washington Beach.";
         L.prev_bil_line = "That ride is clean, turning heads all down the strip!";
+        L.prev_bil_line2 = "That car was flying, almost ran right into me.";
         L.prev_lyric_station = "Flash FM";
         L.prev_lyric_prev = "I've been tryna call";
         L.prev_lyric_cur = "I said, ooh, I'm blinded by the lights";
@@ -476,6 +486,7 @@ struct ViceLang {
         L.m_t0_label[5] = "Menu Trigger";         L.m_t0_desc[5] = "Touchpad 4-way swipe or L1+R1+Down to open offline menu";
         L.m_t0_label[6] = "Bilingual Backdrop";   L.m_t0_desc[6] = "Draw a black backdrop behind the custom 4K bilingual bar (live preview below)";
         L.m_t0_label[7] = "Backdrop Opacity";     L.m_t0_desc[7] = "Opacity of the bilingual bar backdrop (0%-85%, default 55%)";
+        L.m_t0_label[9] = "Bilingual Subtitles";  L.m_t0_desc[9] = "Backdrop, opacity and entrance animation";
         L.m_t0_label[8] = "Entrance Animation";   L.m_t0_desc[8] = "10 px slide-up + fade when a line appears; off = appear instantly (like the native bar)";
 
         L.m_t1_label[0] = "Right Lyrics";         L.m_t1_desc[0] = "Works in driver seat, passenger seat & in-game headphones";
@@ -630,7 +641,7 @@ struct ViceLang {
             if (suf == "desc") { descs[idx] = v; return true; }
             return false;
         };
-        if (parse_item("t0_", m_t0_label, m_t0_desc, 9)) return true;
+        if (parse_item("t0_", m_t0_label, m_t0_desc, 10)) return true;
         if (parse_item("t1_", m_t1_label, m_t1_desc, 10)) return true;
         if (parse_item("t2_", m_t2_label, m_t2_desc, 5)) return true;
         if (parse_item("t3_", m_t3_label, m_t3_desc, 7)) return true;

@@ -42,6 +42,7 @@ struct ViceConfig {
     bool lyrics_scroll = true;
     bool lyrics_show_prev = true;   // true = prev+cur+next scrolling, false = cur+next only
     bool lyrics_banner = true;
+    bool lyrics_station_keep = false;   // keep the native station name on screen while lyrics play
     bool lyrics_hide_on_story = false; // false = keep lyrics during phone calls / story dialogue (default), true = auto-hide with 2.5s debounce
     uint32_t lyrics_anim_ms = 280u;
     float lyrics_x = 2480.0f;
@@ -122,6 +123,7 @@ struct ViceConfig {
         else if (k == "lyrics_scroll") lyrics_scroll = (v != "0" && v != "false");
         else if (k == "lyrics_show_prev") lyrics_show_prev = (v != "0" && v != "false");
         else if (k == "lyrics_banner") lyrics_banner = (v != "0" && v != "false");
+        else if (k == "lyrics_station_keep") lyrics_station_keep = (v != "0" && v != "false");
         else if (k == "lyrics_hide_on_story") lyrics_hide_on_story = (v == "1" || v == "true");
         else if (k == "lyrics_anim_ms") lyrics_anim_ms = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
         else if (k == "lyrics_x") lyrics_x = std::strtof(v.c_str(), nullptr);
@@ -190,6 +192,7 @@ struct ViceConfig {
             "lyrics_scroll=%d\n"
             "lyrics_show_prev=%d\n"
             "lyrics_banner=%d\n"
+            "lyrics_station_keep=%d\n"
             "lyrics_hide_on_story=%d\n"
             "lyrics_anim_ms=%u\n"
             "lyrics_x=%.0f\n"
@@ -220,6 +223,7 @@ struct ViceConfig {
             lyrics_scroll ? 1 : 0,
             lyrics_show_prev ? 1 : 0,
             lyrics_banner ? 1 : 0,
+            lyrics_station_keep ? 1 : 0,
             lyrics_hide_on_story ? 1 : 0,
             lyrics_anim_ms,
             lyrics_x, lyrics_y, lyrics_font_scale,
@@ -258,7 +262,7 @@ struct ViceConfig {
             "\"bilingual_font_scale\":%.2f,\"bilingual_bottom_y\":%.0f,\"bilingual_bg_alpha\":%.2f,\"bilingual_bg\":%s,\"bilingual_anim\":%s,\"ui_lang\":\"%s\",\"police_tactical\":%s,"
             "\"police_bg_alpha\":%.2f,\"police_x\":%.0f,\"police_y\":%.0f,\"police_font_scale\":%.2f,"
             "\"lyrics_enabled\":%s,\"lyrics_bilingual\":%s,\"lyrics_scroll\":%s,"
-            "\"lyrics_show_prev\":%s,\"lyrics_banner\":%s,\"lyrics_hide_on_story\":%s,\"lyrics_anim_ms\":%u,"
+            "\"lyrics_show_prev\":%s,\"lyrics_banner\":%s,\"lyrics_station_keep\":%s,\"lyrics_hide_on_story\":%s,\"lyrics_anim_ms\":%u,"
             "\"lyrics_x\":%.0f,\"lyrics_y\":%.0f,\"lyrics_font_scale\":%.2f,"
             "\"npc_min_gain\":%.3f,\"npc_keep_gain\":%.3f,\"npc_max_lines\":%d,"
             "\"npc_placement\":\"%s\",\"npc_head_distance_m\":%d,\"npc_head_scale_pct\":%d,"
@@ -277,6 +281,7 @@ struct ViceConfig {
             lyrics_scroll ? "true" : "false",
             lyrics_show_prev ? "true" : "false",
             lyrics_banner ? "true" : "false",
+            lyrics_station_keep ? "true" : "false",
             lyrics_hide_on_story ? "true" : "false",
             lyrics_anim_ms,
             lyrics_x, lyrics_y, lyrics_font_scale,
@@ -435,6 +440,7 @@ struct ViceConfig {
         if (k == "lyrics_scroll") return parse_strict_bool(v, is_string, lyrics_scroll);
         if (k == "lyrics_show_prev") return parse_strict_bool(v, is_string, lyrics_show_prev);
         if (k == "lyrics_banner") return parse_strict_bool(v, is_string, lyrics_banner);
+        if (k == "lyrics_station_keep") return parse_strict_bool(v, is_string, lyrics_station_keep);
         if (k == "lyrics_hide_on_story") return parse_strict_bool(v, is_string, lyrics_hide_on_story);
         if (k == "lyrics_anim_ms") return parse_strict_uint32(v, is_string, lyrics_anim_ms);
         if (k == "lyrics_x") return parse_strict_float(v, is_string, lyrics_x);

@@ -1500,6 +1500,8 @@ class PoliceCardBridge {
     static constexpr float kBannerY = 736.0f;
 
     struct LyricPoolSlot {
+        
+        int tries = 0;
         int slot_idx = 0; // VH_LYRIC_SLOT_MIN..VH_LYRIC_SLOT_MAX (3..7)
         uint32_t track_id = 0;
         size_t cue_idx = static_cast<size_t>(-1);
@@ -1568,6 +1570,125 @@ class PoliceCardBridge {
 
     // In-game native GFx settings menu state (reuses existing 12 text + 8 rect slots, 0 B added to card_stub.c)
     bool menu_mode_ = false;
+
+    // Menu-only police tactical pill preview: cycles through the real event palette so the
+    // operator can see how each tactical event colours the card + pill.
+    int pill_sample_idx_ = 0;
+    uint64_t pill_sample_next_ms_ = 0;
+
+    // Real lines seen in this session (police radio / NPC dialogue). The menu preview picks
+    // one at random each time it opens, so the demo shows genuine in-game text.
+    struct RealLine {
+        std::string zh;
+        std::string en;
+        float h = 0.0f;        // measured height of this exact line while it was on screen
+    };
+
+    void remember_height(const std::string& zh, float h) {
+        if (zh.empty() || h < 20.0f) return;
+        for (auto& e : recent_npc_) if (e.zh == zh) { e.h = h; return; }
+    }
+
+    std::vector<RealLine> recent_police_, recent_npc_;
+    int menu_line_police_ = -1, menu_line_npc_ = -1, menu_line_npc2_ = -1;
+    uint32_t rng_state_ = 0x12345678u;
+
+    // Used when a first-time user opens the menu before any real line has been captured.
+    static constexpr int kFallbackCount = 4;
+    static constexpr const char* kFbPoliceZh[kFallbackCount] = {
+        "2-L-4 收到，前方路口已封锁，注意来车。",
+        "所有单位注意，目标车辆正沿主路向东行驶。",
+        "空中单位报告，目标停在海滩停车场。",
+        "请求增援，现场警力不足以控制局面。"};
+    static constexpr const char* kFbPoliceEn[kFallbackCount] = {
+        "2-L-4 copy, intersection blocked, watch for traffic.",
+        "All units, the vehicle is heading east on the main road.",
+        "Air unit reports the vehicle stopped at the beach lot.",
+        "Requesting backup, we can't hold the scene."};
+    static constexpr const char* kFbNpcZh[kFallbackCount] = {
+        "这条路今天怎么这么堵，我都迟到半小时了。",
+        "听说海滩那边出事了，警车一辆接一辆。",
+        "你看见刚才那辆车了吗？开得跟飞一样。",
+        "别急，等我拍张照发朋友圈。"};
+    static constexpr const char* kFbNpcEn[kFallbackCount] = {
+        "Traffic is insane today, I'm half an hour late.",
+        "Something happened at the beach - cops everywhere.",
+        "Did you see that car? It was flying.",
+        "Hold on, let me get a picture for my feed."};
+    int fb_police_ = 0, fb_npc_ = 0, fb_npc2_ = 1;
+    float prev_h_[2] = {0.0f, 0.0f};        // measured heights of the two bilingual preview lines
+    float dbg_y1_ = -1.0f, dbg_y2_ = -1.0f, dbg_h1_ = -1.0f, dbg_h2_ = -1.0f;
+    float prev_est_h_[2] = {0.0f, 0.0f};
+    int prev_wait_ = 0;
+    bool prev_measured_[2] = {false, false};
+    uint32_t prev_h_seq_[2] = {0u, 0u};
+
+    uint32_t rnd() {
+        rng_state_ ^= rng_state_ << 13;
+        rng_state_ ^= rng_state_ >> 17;
+        rng_state_ ^= rng_state_ << 5;
+        return rng_state_;
+    }
+
+    static void remember(std::vector<RealLine>& vec, const std::string& zh, const std::string& en) {
+        if (zh.empty()) return;
+        for (const auto& e : vec) {
+            if (e.zh == zh) return;
+        }
+        vec.push_back({zh, en});
+        if (vec.size() > 24) vec.erase(vec.begin());
+    }
+
+    struct PolicePillSample {
+        const std::string* title;
+        const std::string* detail;
+        uint32_t bar_rgb;
+        const char* hex;
+        const char* card_zh;   // radio dialogue shown on the police card preview
+        const char* card_en;
+    };
+
+    PolicePillSample current_police_pill_sample() const {
+        const vicehud_lang::ViceLang& L = g_lang;
+        switch (pill_sample_idx_ % 6) {
+            case 1: return {&L.tac_officer_down_title, &L.tac_officer_down_detail, 0xEF4444u, "#FCA5A5",
+                            "警员倒地！请求紧急支援，所有单位立刻响应！",
+                            "Officer down! Requesting immediate backup, all units respond!"};
+            case 2: return {&L.tac_target_lost_title,  &L.tac_target_lost_detail,  0xF59E0Bu, "#FCD34D",
+                            "目标脱离视线，正在搜索最后目击区域。",
+                            "Lost visual on the suspect, searching the last known area."};
+            case 3: return {&L.tac_regained_title,    &L.tac_regained_detail,     0x38BDF8u, "#7DD3FC",
+                            "重新发现目标，正在尾随，请求空中支援。",
+                            "Visual reacquired, following the vehicle, requesting air support."};
+            case 4: return {&L.tac_backup_title,      &L.tac_backup_detail,       0xF59E0Bu, "#FCD34D",
+                            "增援单位已出发，预计两分钟内抵达现场。",
+                            "Backup units rolling, ETA two minutes to your location."};
+            case 5: return {&L.tac_air_title,         &L.tac_air_detail,          0x38BDF8u, "#7DD3FC",
+                            "空中单位就位，正在高空跟踪目标车辆。",
+                            "Air unit on station, tracking the target from above."};
+            default: return {&L.tac_roadblock_title,  &L.tac_roadblock_detail,   0xEF4444u, "#FCA5A5",
+                             "2-L-4 收到，前方设卡，所有单位减速通过。",
+                             "2-L-4 copy, roadblock ahead, all units slow it down."};
+        }
+    }
+
+public:
+    bool preview_tick(uint64_t now) {
+        if (!installed || !menu_mode_) return false;
+        bool changed = false;
+        if (cfg_.enabled && (bil_pending_[0] || bil_pending_[1])) {
+            poll_measured_heights();                 // poll only: repainting here would bump the
+                                                     // revision every 20 ms and the stub would
+                                                     // never catch up to it
+            if (!(bil_pending_[0] || bil_pending_[1])) changed = true;   // measured -> repaint once
+        }
+        if (cfg_.enabled && cfg_.police_tactical && now >= pill_sample_next_ms_) {
+            ++pill_sample_idx_;
+            pill_sample_next_ms_ = now + 2600ULL;
+            changed = true;
+        }
+        return changed;
+    }
     std::array<std::string, VH_MAX_TEXTS> menu_last_html_{};
 
     // v0.11.0-m2 Dual-NPC Overhead Subtitle state (reuses unused gameplay root text slots 10 & 11)
@@ -1596,8 +1717,13 @@ class PoliceCardBridge {
     static constexpr float kBilX = 600.0f;
     static constexpr int   kBilBgRect[2] = {8, 9};  // backdrops for bilingual slots 12/13
     bool bil_visible_[2] = {false, false};
+    bool bil_pending_[2] = {false, false};      // written but not measured yet
+    uint64_t bil_pending_since_[2] = {0, 0};
     std::string bil_last_html_[2];
     float bil_h_[2] = {92.0f, 92.0f};
+    std::string bil_shown_zh_[2];
+    float bil_est_[2] = {0.0f, 0.0f};      // estimate used when the line was written
+    float bil_calib_ = 1.10f;              // measured/estimate ratio, learned at runtime
     float bil_bg_last_ = -1.0f;  // last applied bilingual_bg_alpha (forces redraw on change)
     uint64_t bil_expire_ms_ = 0;
     uint64_t bil_fade_until_ms_[2] = {0, 0};
@@ -1719,6 +1845,71 @@ class PoliceCardBridge {
         return std::min(1500.0f, 728.0f * std::max(1.0f, cfg_.police_font_scale));
     }
 
+    std::string format_station_html() const {
+        if (banner_station_.empty()) return {};
+        int s_sz = scale_sz(20, cfg_.lyrics_font_scale);
+        return vicehud_html::build_song_banner_html({}, {}, banner_station_, s_sz, s_sz, VH_HTML_CAP - 1);
+    }
+
+    void show_station_chip(uint64_t now) {
+        std::string html = format_station_html();
+        if (html.empty()) { hide_banner_smooth(300u); return; }
+        auto& b = shadow_mb_.texts[VH_BANNER_SLOT];
+        copy_cstr(b.html, sizeof(b.html), html);
+        b.html_seq++;
+        b.flags = VH_TF_VISIBLE | VH_TF_SHADOW;
+        b.x = cfg_.lyrics_x;
+        b.y = cfg_.lyrics_y - 88.0f * std::min(cfg_.lyrics_font_scale, 1.8f);
+        b.w = kLyrW;
+        b.alpha = 0.72f;
+        b.anim_dur_ms = 0u;
+        b.anim_seq++;
+        banner_visible_ = true;
+        banner_interlude_mode_ = true;   // no auto-hide from here; radio-off hides it
+        banner_hide_at_ms_ = 0;
+        dirty_ = true;
+    }
+
+    void refresh_banner_in_place() {
+        std::string html = format_banner_html();
+        if (html.empty()) return;
+        auto& b = shadow_mb_.texts[VH_BANNER_SLOT];
+        copy_cstr(b.html, sizeof(b.html), html);
+        b.html_seq++;
+        b.flags = VH_TF_VISIBLE | VH_TF_SHADOW;
+        b.x = cfg_.lyrics_x;
+        b.y = cfg_.lyrics_y - 88.0f * std::min(cfg_.lyrics_font_scale, 1.8f);
+        b.w = kLyrW;
+        b.alpha = 0.94f;
+        b.anim_dur_ms = 0u;
+        b.anim_seq++;
+        banner_visible_ = true;
+        banner_interlude_mode_ = false;
+        banner_hide_at_ms_ = 0;      // persistent
+        dirty_ = true;
+    }
+
+    void show_banner_persistent() {
+        std::string html = format_banner_html();
+        if (html.empty()) { hide_banner_smooth(300u); return; }
+        auto& b = shadow_mb_.texts[VH_BANNER_SLOT];
+        copy_cstr(b.html, sizeof(b.html), html);
+        b.html_seq++;
+        b.flags = VH_TF_VISIBLE | VH_TF_SHADOW | (cfg_.reduced_motion ? 0u : VH_TF_FROM_EXPLICIT);
+        b.x = cfg_.lyrics_x;
+        b.y = cfg_.lyrics_y - 88.0f * std::min(cfg_.lyrics_font_scale, 1.8f);
+        b.w = kLyrW;
+        b.alpha = 0.94f;
+        b.from_alpha = 0.0f;
+        b.from_y = b.y + 14.0f;
+        b.anim_dur_ms = cfg_.reduced_motion ? 180u : kBannerFadeInMs;
+        b.anim_seq++;
+        banner_visible_ = true;
+        banner_interlude_mode_ = false;
+        banner_hide_at_ms_ = 0;
+        dirty_ = true;
+    }
+
     std::string format_banner_html() const {
         if (banner_title_.empty() && banner_artist_.empty() && banner_station_.empty()) return {};
         int t_sz = scale_sz(26, cfg_.lyrics_font_scale);
@@ -1730,6 +1921,7 @@ class PoliceCardBridge {
     void poll_measured_heights(uint64_t now) {
         if (!installed) return;
         bool need_reflow = false;
+        // Lyric rows 3..7: the stub measures every text field it lays out, so use the real
         // Check police rows 0..2
         for (int i = 0; i < 3; ++i) {
             auto& s = shadow_mb_.texts[i];
@@ -1782,22 +1974,64 @@ class PoliceCardBridge {
                 uint32_t mseq = 0;
                 float mh = 0.0f;
                 if (mem_.get(base + offsetof(VhTextSlot, measured_seq), mseq) && mseq == s.html_seq &&
-                    mem_.get(base + offsetof(VhTextSlot, measured_h), mh)) {
+                    mem_.get(base + offsetof(VhTextSlot, measured_h), mh) &&
+                    vicehud_lyric::is_valid_measured_height(mh)) {
                     s.measured_seq = mseq;
-                    if (vicehud_lyric::is_valid_measured_height(mh)) {
-                        s.measured_h = mh;
-                        // Never re-position a slot that is already on screen. A late
-                        // height correction used to move the text under the reader,
-                        // which looked like a jump even with the entrance animation off.
-                        // The entry estimate stays authoritative for this cue.
-                        if (std::fabs(mh - bil_h_[i]) > 24.0f) {
-                            logf("BIL_H_DRIFT slot=%d est=%.1f measured=%.1f (kept)", i, bil_h_[i], mh);
+                    s.measured_h = mh;
+                    if (bil_pending_[i]) {
+                        bil_h_[i] = mh;                  // real height, taken before reveal
+                        bil_pending_[i] = false;
+                        if (bil_est_[i] > 30.0f) {
+                            const float r = mh / bil_est_[i];
+                            if (r > 0.8f && r < 1.4f) bil_calib_ = bil_calib_ * 0.6f + r * 0.4f;
                         }
+                        remember_height(bil_shown_zh_[i], mh);
+                        need_bil_reflow = true;
+                    } else if (std::fabs(mh - bil_h_[i]) > 2.0f) {
+                        // A measurement can arrive AFTER the 250 ms fallback already revealed
+                        // the line with the estimate; adopt it and re-flow instead of keeping
+                        // the wrong spacing for the lifetime of that line.
+                        bil_h_[i] = mh;
+                        if (bil_est_[i] > 30.0f) {
+                            const float r = mh / bil_est_[i];
+                            if (r > 0.8f && r < 1.4f) bil_calib_ = bil_calib_ * 0.6f + r * 0.4f;
+                        }
+                        remember_height(bil_shown_zh_[i], mh);
+                        need_bil_reflow = true;
+                    }
+                }
+            }
+            if (bil_pending_[i] && mono_ms() - bil_pending_since_[i] > 250ull) {
+                bil_pending_[i] = false;                 // fallback: reveal with the estimate
+                need_bil_reflow = true;
+                logf("BIL_MEASURE_TIMEOUT slot=%d", i);
+            }
+        }
+        if (need_bil_reflow) {
+            bool any_pending = false;
+            for (int i = 0; i < 2; ++i) if (bil_visible_[i] && bil_pending_[i]) any_pending = true;
+            layout_bilingual_slots(false);
+            if (!any_pending) {
+                const bool bil_anim2 = cfg_.bilingual_anim && !cfg_.reduced_motion;
+                for (int i = 0; i < 2; ++i) {
+                    if (!bil_visible_[i] || bil_pending_[i]) continue;
+                    auto& s = shadow_mb_.texts[kBilSlots[i]];
+                    if (s.alpha < 0.5f) {
+                        s.alpha = 1.0f;
+                        if (bil_anim2) {
+                            s.flags |= VH_TF_FROM_EXPLICIT;
+                            s.from_x = s.x; s.from_y = s.y; s.from_alpha = 0.0f;
+                            s.anim_dur_ms = 110u;
+                        } else {
+                            s.flags &= ~VH_TF_FROM_EXPLICIT;
+                            s.anim_dur_ms = 0u;
+                        }
+                        s.anim_seq++;
+                        dirty_ = true;
                     }
                 }
             }
         }
-        if (need_bil_reflow) layout_bilingual_slots(cfg_.bilingual_anim && !cfg_.reduced_motion);
         if (need_reflow) reflow_lyric_targets(160u, now);
     }
 
@@ -2151,6 +2385,7 @@ public:
                 return;
             }
         }
+        remember(recent_police_, text, en);
         entries_.push_front({next_police_uid_++, role_kind, custom_tag, text, en, tag_hex, bar_rgb, urgency, exp});
         if (entries_.size() > 3) entries_.pop_back();
         dirty_ = true;
@@ -2161,14 +2396,23 @@ public:
         std::string tag_hex;
         std::string text;
         std::string en;
+        float h_hint = 0.0f;   // menu preview: height the game measured for THIS very line
     };
 
     bool is_bilingual_bottom_visible() const { return bil_visible_[0] || bil_visible_[1]; }
 
+    // The 01.002.001 card stub is built with VH_STUB_LEGACY_HUG (its 4,832 B cave cannot hold
+    // the centered/tight backdrop code), so the bilingual backdrop stays off on that build.
+    static bool stub_has_tight_backdrop() {
+        return std::strcmp(g_gp->version_name, "01.002.001") != 0;
+    }
+
     void set_bilingual_bottom(const std::vector<BilBottomLine>& items,
                               uint32_t hold_ms, uint64_t now) {
-        if (!installed || menu_mode_ || items.empty()) return;
-        const float bil_sig = cfg_.bilingual_bg ? cfg_.bilingual_bg_alpha : 0.0f;
+        if (!installed || items.empty()) return;
+        if (!menu_mode_) for (const auto& ln : items) remember(recent_npc_, ln.text, ln.en);
+        const bool bil_bg_ok = stub_has_tight_backdrop();
+        const float bil_sig = (bil_bg_ok && cfg_.bilingual_bg) ? cfg_.bilingual_bg_alpha : 0.0f;
         if (std::fabs(bil_sig - bil_bg_last_) > 0.001f) {
             bil_bg_last_ = bil_sig;
             bil_last_html_[0].clear();
@@ -2211,17 +2455,29 @@ public:
 
             bool html_changed = (built.html != bil_last_html_[i]);
             bool fresh = (!bil_visible_[i] || html_changed);
+            bil_shown_zh_[i] = ln.text;
             if (html_changed) {
                 copy_cstr(s.html, sizeof(s.html), built.html);
                 s.html_seq++;
                 bil_last_html_[i] = built.html;
-                bil_h_[i] = estimate_bilingual_height(ln.tag, built.kept_text, built.kept_en, main_sz, en_sz);
+                const float est_h = estimate_bilingual_height(ln.tag, built.kept_text, built.kept_en, main_sz, en_sz);
+                bil_est_[i] = est_h;
+                if (menu_mode_) {
+                    // Preview never waits for a measurement: the game is paused, so use the
+                    // height this exact text was measured with, else the calibrated estimate.
+                    bil_h_[i] = (ln.h_hint > 20.0f) ? ln.h_hint : est_h * bil_calib_;
+                    bil_pending_[i] = false;
+                } else {
+                    bil_h_[i] = est_h;
+                    bil_pending_[i] = true;          // measure first, then place
+                    bil_pending_since_[i] = now;
+                }
             }
             float target_y = std::max(80.0f, cur_bottom - bil_h_[i]);
             cur_bottom = target_y - gap;
 
-            const bool bil_bg = cfg_.bilingual_bg && (cfg_.bilingual_bg_alpha > 0.001f);
-            s.bg_rect_idx = static_cast<int16_t>(kBilBgRect[i]);
+            const bool bil_bg = bil_bg_ok && cfg_.bilingual_bg && (cfg_.bilingual_bg_alpha > 0.001f);
+            s.bg_rect_idx = static_cast<int16_t>(bil_bg_ok ? kBilBgRect[i] : -1);
             s.bg_alpha = bil_bg ? cfg_.bilingual_bg_alpha : 0.0f;
             s.bar_rect_idx = -1;
             s.shadow_dx = 3.0f;
@@ -2230,18 +2486,18 @@ public:
             s.x = kBilX;
             s.y = target_y;
             s.w = kBilWidth;
-            s.alpha = 1.0f;
+            s.alpha = bil_pending_[i] ? 0.0f : 1.0f;   // invisible until measured
             const bool bil_anim = cfg_.bilingual_anim && !cfg_.reduced_motion;
             if (fresh) {
-                s.flags = VH_TF_VISIBLE | VH_TF_SHADOW | VH_TF_HUG_STRIP | VH_TF_BG_CENTER | VH_TF_BG_TIGHT |
+                s.flags = VH_TF_VISIBLE | VH_TF_SHADOW | VH_TF_HUG_STRIP | (bil_bg_ok ? VH_TF_BG_TIGHT : 0u) |
                           (bil_anim ? VH_TF_FROM_EXPLICIT : 0u);
                 s.from_x = s.x;
-                s.from_y = target_y + (bil_anim && !bil_visible_[i] ? 10.0f : 0.0f);
-                s.from_alpha = bil_anim ? (bil_visible_[i] ? 0.85f : 0.0f) : 1.0f;
-                s.anim_dur_ms = bil_anim ? 110u : 0u;
+                s.from_y = target_y;
+                s.from_alpha = 0.0f;
+                s.anim_dur_ms = 0u;                  // reveal happens after measurement
                 s.anim_seq++;
             } else {
-                s.flags = VH_TF_VISIBLE | VH_TF_SHADOW | VH_TF_HUG_STRIP | VH_TF_BG_CENTER | VH_TF_BG_TIGHT;
+                s.flags = VH_TF_VISIBLE | VH_TF_SHADOW | VH_TF_HUG_STRIP | (bil_bg_ok ? VH_TF_BG_TIGHT : 0u);
             }
             bil_visible_[i] = true;
             bil_fade_until_ms_[i] = 0;
@@ -2266,6 +2522,7 @@ public:
                 s.anim_dur_ms = 140u;
                 s.anim_seq++;
                 bil_visible_[i] = false;
+                bil_pending_[i] = false;
                 bil_fade_until_ms_[i] = now + 200u;
             }
             dirty_ = true;
@@ -2344,7 +2601,14 @@ public:
         banner_artist_ = artist;
         banner_station_ = station;
         if (cfg_.lyrics_enabled && cfg_.lyrics_banner) {
-            show_banner(0.94f, !cfg_.reduced_motion, now + 6500ULL);
+            if (cfg_.lyrics_station_keep) {
+                // Persistent banner: a song change must not restart the timer or re-animate,
+                // it only replaces the text with the new title/artist/station.
+                if (banner_visible_) refresh_banner_in_place();
+                else show_banner_persistent();
+            } else {
+                show_banner(0.94f, !cfg_.reduced_motion, now + 6500ULL);
+            }
         }
     }
 
@@ -2656,7 +2920,19 @@ public:
 
         // Auto-fade song banner after initial hold
         if (banner_visible_ && banner_hide_at_ms_ != 0 && now >= banner_hide_at_ms_) {
-            hide_banner_smooth(500u);
+            if (cfg_.lyrics_station_keep && cfg_.lyrics_banner && cfg_.lyrics_enabled) {
+                // Keep the COMPLETE banner (title / artist / station) on screen for as long as
+                // the song plays; it is only removed by the song-stop path.
+                auto& b = shadow_mb_.texts[VH_BANNER_SLOT];
+                b.alpha = 0.90f;
+                b.anim_dur_ms = 0u;
+                b.anim_seq++;
+                banner_hide_at_ms_ = 0;
+                banner_visible_ = true;
+                dirty_ = true;
+            } else {
+                hide_banner_smooth(500u);
+            }
         }
 
         // Update Tactical Status Pill (slot 9): expiration, breathing pulse, and post-fade cleanup
@@ -3088,19 +3364,53 @@ public:
         for (int r : {1, 2, 4, 5, 6, 7}) {
             shadow_mb_.rects[r].flags = 0;
         }
-        // Clear unused lyric slots 6..7 and bilingual bottom slots 12..13
+        // Clear unused lyric slots 6..7, bilingual bottom slots 12..13 and the pill preview
         shadow_mb_.texts[6].flags = 0;
         shadow_mb_.texts[7].flags = 0;
         shadow_mb_.texts[VH_BILINGUAL_SLOT].flags = 0;
         shadow_mb_.texts[VH_BILINGUAL_SLOT2].flags = 0;
         have_last_flushed_ = false;
+        shadow_mb_.texts[VH_PILL_SLOT].flags = 0;
+        shadow_mb_.texts[15].flags = 0;
+        // The live bar keeps real measured heights; reuse them, they are the same layout
+        // (same font sizes and width) so the preview starts out with the correct spacing.
+        prev_h_[0] = (bil_h_[0] > 20.0f) ? bil_h_[0] : 0.0f;
+        prev_h_[1] = (bil_h_[1] > 20.0f) ? bil_h_[1] : 0.0f;
+        prev_h_seq_[0] = prev_h_seq_[1] = 0u;
+        prev_est_h_[0] = prev_est_h_[1] = 0.0f;
+        prev_wait_ = 0;
+        prev_measured_[0] = prev_measured_[1] = false;
+        pill_sample_idx_ = static_cast<int>(rnd() % 6u);
+        pill_sample_next_ms_ = 0;
+        menu_line_police_ = recent_police_.empty() ? -1 : static_cast<int>(rnd() % recent_police_.size());
+        // One pool: cached real lines [0..nn) followed by the demo lines [nn..nn+kFallbackCount)
+        const size_t nn = recent_npc_.size();
+        const size_t total = nn + kFallbackCount;
+        const size_t i1 = rnd() % total;
+        size_t i2 = rnd() % (total - 1);
+        if (i2 >= i1) ++i2;                     // guarantee two different lines
+        menu_line_npc_ = static_cast<int>(i1);
+        menu_line_npc2_ = static_cast<int>(i2);
+        fb_police_ = static_cast<int>(rnd() % kFallbackCount);
+        fb_npc_ = static_cast<int>(rnd() % kFallbackCount);
+        fb_npc2_ = static_cast<int>((fb_npc_ + 1 + rnd() % (kFallbackCount - 1)) % kFallbackCount);
         pthread_mutex_unlock(&mb_mtx_);
     }
 
     void render_menu_frame(const vicehud_menu::MenuRenderState& ms) {
         if (!installed || !menu_mode_) return;
 
-        // 0. Sync lyric_clip viewport immediately so right-side preview tracks live X/Y/scale!
+        // 0. Card geometry: the two previews must stay pixel-identical to the live HUD,
+        //    so the card is narrowed into the free lane between the police strip and the
+        //    lyric column instead of rescaling or shifting either preview.
+        const float kMwBase = g_lang.wide_menu ? 1460.0f : 1320.0f;
+        const float left_lim = std::max(60.0f, cfg_.police_x + police_strip_w() + 36.0f);
+        const float right_lim = std::max(left_lim + 620.0f, cfg_.lyrics_x - 36.0f);
+        const float kMw = std::min(kMwBase, std::max(820.0f, right_lim - left_lim));
+        float kMx = std::floor(left_lim + std::max(0.0f, right_lim - left_lim - kMw) * 0.5f);
+        kMx = std::min(kMx, 3840.0f - kMw - 24.0f);
+
+        // 0b. Sync lyric_clip viewport to the configured column
         float clip_h = vicehud_lyric::compute_clip_height(cfg_.lyrics_font_scale, cfg_.lyrics_y);
         if (std::fabs(shadow_mb_.clip_x - cfg_.lyrics_x) > 0.5f ||
             std::fabs(shadow_mb_.clip_y - cfg_.lyrics_y) > 0.5f ||
@@ -3134,21 +3444,22 @@ public:
             s.anim_seq++;
         };
 
-        // 1. Center Native 4K Menu Card (wider in English/custom lang.ini so Latin strings never clip!)
-        const float kMw = g_lang.wide_menu ? 1460.0f : 1320.0f;
-        const float kMx = g_lang.wide_menu ? 1070.0f : 1140.0f;
         constexpr float kMy = 470.0f;
-        constexpr float kMh = 990.0f;
+        constexpr float kRowPitch = 192.0f;
+        const int blocks_used = std::clamp(
+            (ms.visible_count + (ms.has_peek_next ? 1 : 0) + 1) / 2, 1, 5);
+        const float kMh = 172.0f + static_cast<float>(blocks_used) * kRowPitch + 204.0f;
+        const PolicePillSample pill_sample = current_police_pill_sample();
         set_rect(1, 0x090D16u, kMx, kMy, kMw, kMh, 0.90f);                // Obsidian card backdrop
         set_rect(2, 0x111827u, kMx, kMy, kMw, 140.0f, 0.96f);             // Top header band
         set_rect(4, 0x38BDF8u, kMx, kMy, kMw, 5.0f, 0.98f);               // Top cyan neon stripe
-        set_rect(5, 0x0F172Au, kMx, kMy + 846.0f, kMw, 144.0f, 0.95f);    // Bottom footer band
-        set_rect(7, 0x334155u, kMx, kMy + 844.0f, kMw, 2.0f, 0.85f);      // Footer divider
+        set_rect(5, 0x0F172Au, kMx, kMy + kMh - 144.0f, kMw, 144.0f, 0.95f);// Bottom footer band
+        set_rect(7, 0x334155u, kMx, kMy + kMh - 146.0f, kMw, 2.0f, 0.85f);  // Footer divider
 
         // Right-edge proportional Scrollbar Thumb (rect 6) when tab has more rows than 1 screen!
         if (ms.total_rows > vicehud_menu::kVisibleRows) {
             constexpr float kTrackY = kMy + 162.0f;
-            constexpr float kTrackH = 660.0f;
+            const float kTrackH = kMh - 162.0f - 144.0f;
             float thumb_h = kTrackH * static_cast<float>(vicehud_menu::kVisibleRows) / static_cast<float>(ms.total_rows);
             float max_scroll = static_cast<float>(ms.total_rows - vicehud_menu::kVisibleRows);
             float thumb_y = kTrackY + (kTrackH - thumb_h) * (static_cast<float>(ms.scroll) / max_scroll);
@@ -3164,16 +3475,25 @@ public:
         set_txt(10, hdr, kMx + 36.0f, kMy + 18.0f, kMw - 72.0f, 1.0f, 0u);
 
         // 3. Menu Rows (6 uniform-spaced rows across 3 root text slots: 1, 2, 11 + dimmed 7th peek row if scrollable!)
-        const int row_slots[3] = {1, 2, 11};
+        // Slots 3..7 live inside lyric_clip (they get clipped at the lyric column), so extra
+        // row blocks ride the bilingual slots. Slot 12 doubles as the live bilingual-bar
+        // preview further down, so it is only borrowed when a page really needs 5 blocks.
+        const int row_slots[5] = {1, 2, 11, 15, VH_BILINGUAL_SLOT};
         const int sel_sz = g_lang.wide_menu ? 30 : 33;
         const int nrm_sz = g_lang.wide_menu ? 27 : 30;
-        for (int blk = 0; blk < 3; ++blk) {
+        for (int blk = 0; blk < 5; ++blk) {
+            // Pages with fewer rows (e.g. the 3-item bilingual submenu) must clear the blocks
+            // they do not use, otherwise the rows from the previous page stay on screen.
+            if (blk >= blocks_used) {
+                shadow_mb_.texts[row_slots[blk]].flags = 0;
+                continue;
+            }
             int r0 = blk * 2;
             if (r0 >= ms.visible_count) {
                 shadow_mb_.texts[row_slots[blk]].flags = 0;
                 continue;
             }
-            const bool has_peek = (blk == 2 && ms.has_peek_next);
+            const bool has_peek = (blk == blocks_used - 1 && ms.has_peek_next);
             vicehud_html::MenuRowInput r_in[2]{};
             int rcnt = 0;
             for (int k = 0; k < 2 && (r0 + k) < ms.visible_count; ++k) {
@@ -3189,35 +3509,64 @@ public:
             std::string body = vicehud_html::build_menu_row_block_html(
                 r_in, rcnt, sel_sz, nrm_sz, has_peek,
                 pk_lbl, pk_val, more, VH_HTML_CAP - 1);
-            set_txt(row_slots[blk], body, kMx + 40.0f, kMy + 168.0f + static_cast<float>(blk) * 184.0f, kMw - 92.0f, 1.0f, 0u);
+            set_txt(row_slots[blk], body, kMx + 40.0f, kMy + 172.0f + static_cast<float>(blk) * kRowPitch, kMw - 92.0f, 1.0f, 0u);
         }
 
         // 4. Footer Description + Localized Control Hints (text slot 9, strictly <= VH_HTML_CAP - 1)
         std::string ftr = vicehud_html::build_menu_footer_html(
             ms.toast, ms.selected_desc ? std::string(ms.selected_desc) : std::string{},
             g_lang.menu_footer, VH_HTML_CAP - 1);
-        set_txt(kTacticalSlot, ftr, kMx + 36.0f, kMy + 864.0f, kMw - 72.0f, 1.0f, 0u);
+        set_txt(kTacticalSlot, ftr, kMx + 36.0f, kMy + kMh - 126.0f, kMw - 72.0f, 1.0f, 0u);
 
         // 5. Left Live Preview (Police Card slot 0, owning rect 0 + rect 3)
         if (cfg_.enabled) {
             int pol_sz = scale_sz(29, cfg_.police_font_scale);
             int pol_en_sz = std::max(18, scale_sz(22, cfg_.police_font_scale));
-            const char* tag_col = cfg_.police_tactical ? "#38BDF8" : "#93C5FD";
+            const char* tag_col = cfg_.police_tactical ? pill_sample.hex : "#93C5FD";
+            const bool real_pol = (menu_line_police_ >= 0 && static_cast<size_t>(menu_line_police_) < recent_police_.size());
+            const RealLine& rpl = real_pol ? recent_police_[static_cast<size_t>(menu_line_police_)] : RealLine{};
+            const std::string pol_line = real_pol
+                ? (g_lang.active_code == "en" ? rpl.en : rpl.zh)
+                : (cfg_.police_tactical
+                       ? std::string(g_lang.active_code == "en" ? pill_sample.card_en : pill_sample.card_zh)
+                       : std::string(g_lang.active_code == "en" ? kFbPoliceEn[fb_police_]
+                                                                : kFbPoliceZh[fb_police_]));
             std::string prev_en = (g_lang.active_code != "en")
-                                      ? "2-L-4 copy, Air Unit heading to Washington Beach."
+                                      ? (real_pol ? rpl.en
+                                                  : (cfg_.police_tactical ? std::string(pill_sample.card_en)
+                                                                          : std::string(kFbPoliceEn[fb_police_])))
                                       : std::string{};
             auto pbuilt = vicehud_html::build_tagged_bilingual_html(
-                "left", g_lang.tag_police, tag_col, pol_sz, "#FFFFFF", g_lang.prev_police_line,
+                "left", g_lang.tag_police, tag_col, pol_sz, "#FFFFFF", pol_line,
                 pol_en_sz, "#CBD5E1", prev_en, cfg_.bilingual_dialogue, VH_HTML_CAP - 1);
             auto& ps = shadow_mb_.texts[0];
             ps.bg_rect_idx = 0;
             ps.bar_rect_idx = 3;
             ps.bg_alpha = cfg_.police_bg_alpha;
             ps.bar_alpha = 0.94f;
-            ps.bar_rgb = cfg_.police_tactical ? 0x06B6D4u : 0x38BDF8u;
+            ps.bar_rgb = cfg_.police_tactical ? pill_sample.bar_rgb : 0x38BDF8u;
             set_txt(0, pbuilt.html, cfg_.police_x, cfg_.police_y, police_strip_w(), 1.0f, VH_TF_HUG_STRIP);
         } else {
             shadow_mb_.texts[0].flags = 0;
+        }
+
+        // 5b. Police tactical pill preview (slot 14 + rects 10/11): the live HUD draws the
+        //     same pill 58*scale px above the card when a tactical event fires.
+        if (cfg_.enabled && cfg_.police_tactical) {
+            const int pill_sz = scale_sz(25, cfg_.police_font_scale);
+            std::string pill_html = vicehud_html::build_tactical_pill_html(
+                pill_sample.hex, pill_sz, *pill_sample.title, *pill_sample.detail, VH_HTML_CAP - 1);
+            auto& pill = shadow_mb_.texts[VH_PILL_SLOT];
+            pill.bg_rect_idx = 10;
+            pill.bar_rect_idx = 11;
+            pill.bg_alpha = std::min(cfg_.police_bg_alpha + 0.08f, 0.75f);
+            pill.bar_alpha = 0.96f;
+            pill.bar_rgb = pill_sample.bar_rgb;
+            set_txt(VH_PILL_SLOT, pill_html,
+                    cfg_.police_x, cfg_.police_y - 58.0f * cfg_.police_font_scale,
+                    police_strip_w(), 0.96f, VH_TF_HUG_STRIP);
+        } else {
+            shadow_mb_.texts[VH_PILL_SLOT].flags = 0;
         }
 
         // 6. Right Live Preview (Scrolling Lyrics slots 3..5 + Song Banner slot 8)
@@ -3279,33 +3628,38 @@ public:
             shadow_mb_.texts[VH_BANNER_SLOT].flags = 0;
         }
 
-        // 7. Bottom Live Preview for Custom 4K Bilingual Bar (slot 12, bottom-anchored to bilingual_bottom_y)
-        shadow_mb_.texts[VH_BILINGUAL_SLOT2].flags = 0;
-        const bool show_bil_prev = cfg_.enabled && (cfg_.bilingual_dialogue ||
+        // 7. Bottom bilingual bar preview: drive the LIVE renderer (set_bilingual_bottom) so the
+        //    preview is literally the same code path - same fonts, same measurement, same gap.
+        const bool rows_use_slot12 = (blocks_used > 4);
+        const bool show_bil_prev = !rows_use_slot12 && cfg_.enabled && (cfg_.bilingual_dialogue ||
                                    (ms.tab == 0 && (ms.row == 2 || ms.row == 3 || ms.row == 6 || ms.row == 7 || ms.row == 8)));
         if (show_bil_prev) {
-            const int main_sz = scale_sz(40, cfg_.bilingual_font_scale);
-            const int en_sz   = scale_sz(30, cfg_.bilingual_font_scale);
-            std::string prev_en = (g_lang.active_code != "en")
-                                      ? "That ride is clean, turning heads all down the strip!"
-                                      : std::string{};
-            auto bbuilt = vicehud_html::build_tagged_bilingual_html(
-                "center", g_lang.tag_npc, "#86EFAC", main_sz, "#FFFFFF", g_lang.prev_bil_line,
-                en_sz, "#CBD5E1", prev_en, true, VH_HTML_CAP - 1);
-            float est_h = estimate_bilingual_height(g_lang.tag_npc, bbuilt.kept_text, bbuilt.kept_en, main_sz, en_sz);
-            float prev_y = std::max(1480.0f, cfg_.bilingual_bottom_y - est_h);
-            const bool prev_bg = cfg_.bilingual_bg && (cfg_.bilingual_bg_alpha > 0.001f);
-            auto& bs = shadow_mb_.texts[VH_BILINGUAL_SLOT];
-            bs.bg_rect_idx = static_cast<int16_t>(kBilBgRect[0]);
-            bs.bg_alpha = prev_bg ? cfg_.bilingual_bg_alpha : 0.0f;
-            bs.bar_rect_idx = -1;
-            bs.shadow_dx = 3.0f;
-            bs.shadow_dy = 3.0f;
-            bs.shadow_alpha_mul = 0.90f;
-            set_txt(VH_BILINGUAL_SLOT, bbuilt.html, kBilX, prev_y, kBilWidth, 1.0f,
-                    VH_TF_SHADOW | VH_TF_HUG_STRIP | VH_TF_BG_CENTER | VH_TF_BG_TIGHT);
+            const bool en_ui = (g_lang.active_code == "en");
+            const size_t nn = recent_npc_.size();
+            std::vector<BilBottomLine> lines;
+            for (int k = 0; k < 2; ++k) {
+                if (k == 1 && cfg_.npc_max_lines < 2) break;
+                const int idx = (k == 0) ? menu_line_npc_ : menu_line_npc2_;
+                std::string text, en;
+                float h = 0.0f;
+                if (idx >= 0 && static_cast<size_t>(idx) < nn) {
+                    const auto& r = recent_npc_[static_cast<size_t>(idx)];
+                    text = en_ui ? r.en : r.zh;
+                    en   = en_ui ? std::string{} : r.en;
+                    h    = r.h;
+                } else {
+                    const int fb = (idx >= static_cast<int>(nn))
+                                       ? (idx - static_cast<int>(nn)) % static_cast<int>(kFallbackCount)
+                                       : (k == 0 ? fb_npc_ : fb_npc2_);
+                    text = en_ui ? kFbNpcEn[fb] : kFbNpcZh[fb];
+                    en   = en_ui ? std::string{} : std::string(kFbNpcEn[fb]);
+                }
+                lines.push_back({g_lang.tag_npc, "#86EFAC", text, en, h});
+            }
+            set_bilingual_bottom(lines, 60000u, mono_ms());
         } else {
             shadow_mb_.texts[VH_BILINGUAL_SLOT].flags = 0;
+            shadow_mb_.texts[VH_BILINGUAL_SLOT2].flags = 0;
         }
 
         // Flush immediately to in-game VhMailbox
@@ -3334,6 +3688,19 @@ public:
             usleep(4000);
         }
         cur_master_vis_ = false;
+
+        // 1b. The preview drove the bilingual slots through the live renderer; drop that state
+        //     so the last previewed line cannot linger on screen after the menu closes.
+        for (int i = 0; i < 2; ++i) {
+            bil_visible_[i] = false;
+            bil_last_html_[i].clear();
+            bil_fade_until_ms_[i] = 0;
+            bil_pending_[i] = false;
+        }
+        bil_expire_ms_ = 0;
+        // Invalidate the lyric preview so the live lyric renderer repaints on the next tick
+        last_prev_idx_ = last_cur_idx_ = last_nxt_idx_ = static_cast<size_t>(-1);
+        for (int p = 0; p < 5; ++p) { pool_[p].role = -1; pool_[p].free_after_ms = 0; }
 
         // 2. Restore normal rect ownership and clear all menu/preview text flags
         have_last_flushed_ = false;
@@ -4561,6 +4928,9 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                     card.render_menu_frame(menu.build_view(cfg, g_lang));
                 }
                 if (menu.is_open()) {
+                    if (card.preview_tick(now)) {
+                        card.render_menu_frame(menu.build_view(cfg, g_lang));
+                    }
                     usleep(20000);
                     continue;
                 }
