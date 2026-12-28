@@ -4374,6 +4374,15 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         uint64_t now = mono_ms();
         uint32_t gt = 0;
         uint8_t p_code = 0, p_user = 0, p_sys = 0, hud_ready = 1;
+        // Liveness gate: once the game process is gone, kernel_proc_copyout can
+        // block or return stale data, which used to freeze the payload on exit.
+        if (kill(pid, 0) != 0) {
+            logf("Lost process PID %d (game exited, pid gone)", static_cast<int>(pid));
+            pad.installed = false;
+            bridge.installed = false;
+            card.installed = false;
+            break;
+        }
         if (!mem.get(kAddrGameTimeMs, gt)) {
             logf("Lost process PID %d (game exited)", static_cast<int>(pid));
             pad.installed = false;
