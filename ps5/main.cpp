@@ -4579,8 +4579,12 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         logf("Failed to install bottom subtitle stub on PID %d; will retry later", static_cast<int>(pid));
         return;
     }
+    // /data/leonida + a game build LeonidaLoader supports: give it up to 20 s to hook
+    // OnAcquire first, then chain behind it. LeonidaLoader (Hikaru's 0.7.1+fix builds)
+    // also supports 01.003.001 now, so the wait is no longer 01.002.001-only.
     const bool has_leonida = (access("/data/leonida", F_OK) == 0) &&
-                             (std::strcmp(g_gp->version_name, "01.002.001") == 0);
+                             (std::strcmp(g_gp->version_name, "01.002.001") == 0 ||
+                              std::strcmp(g_gp->version_name, "01.003.001") == 0);
     const uint64_t session_start_ms = mono_ms();
     uint64_t leonida_seen_ms = 0;
     auto can_install_card = [&](uint64_t now) -> bool {
