@@ -385,10 +385,19 @@ int main() try {
                 auto ms = ctrl.build_view(mcfg, lang);
                 check(ms.peek_next.label != nullptr && ms.selected_desc != nullptr,
                       "R3-P0-01: MenuRenderState pointers non-null");
-                auto hdr = vicehud_html::build_menu_header_html(
-                    "v0.13.0", lang.menu_title_sub, ms.row + 1, ms.total_rows,
-                    ms.items_above, ms.items_below, ms.tab, ms.tab_names, VH_HTML_CAP - 1);
+                auto hdr = ms.in_submenu
+                    ? vicehud_html::build_menu_submenu_header_html(
+                          ms.submenu_parent ? ms.submenu_parent : "",
+                          ms.submenu_title ? ms.submenu_title : "",
+                          ms.submenu_status,
+                          ms.row + 1, ms.total_rows, ms.items_above, ms.items_below,
+                          VH_HTML_CAP - 1, lang.ascii_nav)
+                    : vicehud_html::build_menu_header_html(
+                          "v0.13.0", lang.menu_title_sub, ms.row + 1, ms.total_rows,
+                          ms.items_above, ms.items_below, ms.tab, ms.tab_names,
+                          VH_HTML_CAP - 1, lang.ascii_nav);
                 verify_menu_html(hdr, "R3-P0-01: live menu header HTML valid");
+                const int row_sz = lang.wide_menu ? 28 : 30;
                 for (int blk = 0; blk < 5; ++blk) {
                     int r0 = blk * 2;
                     if (r0 >= ms.visible_count) continue;
@@ -398,22 +407,25 @@ int main() try {
                     for (int k = 0; k < 2 && (r0 + k) < ms.visible_count; ++k) {
                         int idx = r0 + k;
                         r_in[rcnt++] = {ms.rows[idx].label ? ms.rows[idx].label : "",
-                                        ms.rows[idx].value, (ms.scroll + idx == ms.row)};
+                                        ms.rows[idx].value, (ms.scroll + idx == ms.row),
+                                        ms.rows[idx].is_submenu, ms.rows[idx].disabled, lang.ascii_nav};
                     }
                     std::string more = has_peek
                         ? vicehud_html::replace_first_int_placeholder(lang.menu_more_fmt, ms.items_below)
                         : std::string{};
                     auto blk_html = vicehud_html::build_menu_row_block_html(
-                        r_in, rcnt, lang.wide_menu ? 30 : 33, lang.wide_menu ? 27 : 30, has_peek,
+                        r_in, rcnt, row_sz, row_sz, has_peek,
                         has_peek ? std::string(ms.peek_next.label) : std::string{},
                         has_peek ? ms.peek_next.value : std::string{},
                         more, VH_HTML_CAP - 1);
                     verify_menu_html(blk_html, "R3-P0-01: live menu row block HTML valid");
                 }
-                const std::string& fhint = (ms.submenu == vicehud_menu::kSubmenuDialogue)
-                    ? lang.menu_sub_footer : lang.menu_footer;
+                const std::string& fhint = ms.in_submenu
+                    ? (ms.show_square_hint ? lang.menu_sub_footer : lang.menu_sub_footer_std)
+                    : lang.menu_footer;
+                const auto ftr_tone = !ms.toast.empty() ? ms.toast_tone : ms.desc_tone;
                 auto ftr = vicehud_html::build_menu_footer_html(
-                    ms.toast, ms.selected_desc, fhint, VH_HTML_CAP - 1);
+                    ms.toast, ms.selected_desc, fhint, VH_HTML_CAP - 1, ftr_tone);
                 verify_menu_html(ftr, "R3-P0-01: live menu footer HTML valid");
             };
 

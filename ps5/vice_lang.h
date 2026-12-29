@@ -105,12 +105,36 @@ struct ViceLang {
     std::string kw_high_alert;
 
     // 4K Native Gamepad Menu chrome
+    bool ascii_nav = false; // true for English / non-Chinese fonts so < / > / ^ / v are always glyph-safe
     std::string menu_title_sub;
     std::string menu_footer;
-    std::string menu_sub_footer;
-    std::string menu_more_fmt; // must contain one %d
+    std::string menu_sub_footer;     // Shown in Dialogue Submenu when Native bar active (includes [Square] quick-switch)
+    std::string menu_sub_footer_std; // Shown in Dialogue Submenu when Standalone bar already active (no dead [Square] hint)
+    std::string menu_more_fmt;       // must contain one %d
     std::string menu_reset_toast;
+    std::string menu_reset_item_toast;
+    std::string sub_hdr_active_prefix;
     std::string tab_names[4];
+
+    // Dynamic value-aware player-friendly descriptions (R4 Section 6.2)
+    std::string desc_master_on, desc_master_off;
+    std::string desc_ren_native, desc_ren_custom;
+    std::string desc_lang_trans, desc_lang_orig, desc_lang_bil;
+    std::string desc_pos_bot, desc_pos_top, desc_pos_cus, desc_pos_inactive;
+    std::string desc_story_yield, desc_story_indep, desc_story_overlap, desc_story_inactive;
+    std::string desc_bg_on, desc_bg_off;
+    std::string desc_anim_on, desc_anim_off;
+    std::string desc_banner_off, desc_banner_cutin, desc_banner_keep;
+    std::string desc_lyr_story_keep, desc_lyr_story_hide;
+    std::string desc_pol_tactical, desc_pol_basic;
+    std::string desc_npc_bar, desc_npc_hybrid;
+
+    // Track explicit external lang.ini desc overrides so community translations always take precedence
+    bool custom_t0_desc[11]{};
+    bool custom_sub_desc[10]{};
+    bool custom_t1_desc[10]{};
+    bool custom_t2_desc[5]{};
+    bool custom_t3_desc[7]{};
 
     // Interactive submenu guidance toasts (v0.13.0)
     std::string toast_need_single_lang;
@@ -260,15 +284,48 @@ struct ViceLang {
             L.tac_air_title = "空中单位";
             L.tac_air_detail = "警用直升机正在空中监控";
 
+            L.ascii_nav = false;
             L.menu_title_sub = "离线设置";
-            L.menu_footer = "[L1/R1] 切页  ·  ↑↓ 选择  ·  ←→ 调节  ·  [三角] 还原  ·  [圆圈] 保存退出";
-            L.menu_sub_footer = "↑↓ 选择  ·  ←→ 调节  ·  [方块] 切独立栏  ·  [三角] 还原  ·  [圆圈] 返回";
+            L.menu_footer = "[L1/R1] 切页  ·  ↑↓ 选择  ·  ←→ 调节  ·  [三角] 还原本项  ·  [圆圈] 保存退出";
+            L.menu_sub_footer = "↑↓ 选择  ·  ←→ 调节  ·  [方块] 切独立栏  ·  [三角] 还原本项  ·  [圆圈] 返回";
+            L.menu_sub_footer_std = "↑↓ 选择  ·  ←→ 调节  ·  [三角] 还原本项  ·  [圆圈] 返回";
             L.menu_more_fmt = "(↓ 还有%d项)";
-            L.menu_reset_toast = "已还原全部参数为默认值 (按圆圈保存退出)";
+            L.menu_reset_toast = "已还原本项默认值";
+            L.menu_reset_item_toast = "已还原本项默认值";
+            L.sub_hdr_active_prefix = "当前生效：";
             L.tab_names[0] = "通用";
             L.tab_names[1] = "滚动歌词";
             L.tab_names[2] = "警务面板";
             L.tab_names[3] = "NPC与灵敏度";
+
+            L.desc_master_on = "已开启全部附加字幕与 HUD 面板";
+            L.desc_master_off = "已关闭，将隐藏所有附加字幕与 HUD 面板";
+            L.desc_ren_native = "使用游戏自带的字幕栏，主线对白出现时自动隐藏";
+            L.desc_ren_custom = "使用独立字幕栏，可自由调整字幕的位置、大小和背景";
+            L.desc_lang_trans = "仅显示译文字幕";
+            L.desc_lang_orig = "仅显示英文原文，缺失时自动显示译文";
+            L.desc_lang_bil = "译文显示在上方，原文显示在下方（自动使用独立栏）";
+            L.desc_pos_bot = "字幕从屏幕底部向上排列";
+            L.desc_pos_top = "字幕显示在指南针下方，避免遮挡主线对白";
+            L.desc_pos_cus = "按自定义位置显示；上半屏向下排列，下半屏向上排列";
+            L.desc_pos_inactive = "当前为游戏原生底栏；按 [方块] 切为独立栏即可自定义位置";
+            L.desc_story_yield = "主线对白结束两秒后恢复其他字幕";
+            L.desc_story_indep = "主线对白期间仍可阅读电台和路人字幕";
+            L.desc_story_overlap = "提示：独立显示位于底部易遮挡主线对白，建议改用顶部";
+            L.desc_story_inactive = "当前为游戏原生底栏；按 [方块] 切为独立栏后可自由选择";
+            L.desc_bg_on = "为字幕添加深色背景，在明亮场景下更容易阅读";
+            L.desc_bg_off = "开启后可为字幕添加深色背景，在明亮场景下更清晰";
+            L.desc_anim_on = "新字幕出现时轻微滑入并淡入";
+            L.desc_anim_off = "关闭后新字幕直接出现，无滑入过渡";
+            L.desc_banner_off = "播放歌曲时不显示歌名与电台横幅";
+            L.desc_banner_cutin = "切歌时短暂显示歌名、歌手与电台名";
+            L.desc_banner_keep = "播放歌曲期间持续显示歌名、歌手与电台名";
+            L.desc_lyr_story_keep = "主线对白或接电话期间继续显示歌词";
+            L.desc_lyr_story_hide = "主线对白出现时自动暂时隐藏歌词";
+            L.desc_pol_tactical = "显示警情战术提示与滑入动效";
+            L.desc_pol_basic = "使用简洁烟熏黑底警频字幕条";
+            L.desc_npc_bar = "路人对话统一显示在对话字幕栏中";
+            L.desc_npc_hybrid = "实验性：近处可见路人显示在头顶，其余回落对话栏";
 
             L.toast_need_single_lang = "双语模式需使用独立栏，请先将对话语言切为单语";
             L.toast_need_standalone = "当前为原生底栏，按 [方块] 切换独立栏后立即生效";
@@ -315,22 +372,22 @@ struct ViceLang {
             L.prev_lyric_cur = "我说哦，我被炫目的灯光照晕了眼";
             L.prev_lyric_nxt = "不，直到感受到你的触碰前我无法入眠";
 
-            L.m_t0_label[0] = "插件总开关";        L.m_t0_desc[0] = "关闭后隐藏所有附加 HUD 面板";
-            L.m_t0_label[1] = "对话字幕设置";      L.m_t0_desc[1] = "进入子菜单配置电台/路人独立栏、顶/底位置、剧情独立显示、双语与外观";
-            L.m_t0_label[2] = "独立栏字号";        L.m_t0_desc[2] = "ViceHUD 独立字幕栏字号缩放 (0.70x-1.60x)";
-            L.m_t0_label[3] = "自定义位置 Y";      L.m_t0_desc[3] = "4K 纵坐标 (120-2145；<1080 顶锚向下，其余底锚向上)";
-            L.m_t0_label[4] = "减少动态效果";      L.m_t0_desc[4] = "缩短位移改为轻量渐隐，适合开启 MEMC 的显示器";
-            L.m_t0_label[5] = "菜单呼出方式";      L.m_t0_desc[5] = "支持触摸板四向滑动或 L1+R1+下 呼出离线设置面板";
-            L.m_t0_label[6] = "独立栏黑色背景";    L.m_t0_desc[6] = "为 4K 独立字幕栏绘制贴合文字的黑色底框 (01.003.001 可用)";
-            L.m_t0_label[7] = "背景不透明度";      L.m_t0_desc[7] = "独立字幕栏黑色背景的不透明度 (0%-85%，默认 55%)";
-            L.m_t0_label[8] = "入场动画";          L.m_t0_desc[8] = "独立栏出现时的 10px 轻滑 + 淡入；关闭后瞬间显示";
-            L.m_t0_label[9] = "对话字幕设置";      L.m_t0_desc[9] = "显示方式、语言、位置、剧情策略与独立栏外观";
-            L.m_t0_label[10] = "两行间距";         L.m_t0_desc[10] = "独立字幕栏两行之间的基准间距 (0-25，随字号同比缩放)";
+            L.m_t0_label[0] = "插件总开关";        L.m_t0_desc[0] = "关闭后隐藏所有附加字幕与 HUD 面板";
+            L.m_t0_label[1] = "对话字幕设置";      L.m_t0_desc[1] = "按 [×] 或 [→] 进入，配置独立栏、语言、位置与背景";
+            L.m_t0_label[2] = "独立栏字号";        L.m_t0_desc[2] = "调整独立字幕栏的文字大小，画面预览实时同步";
+            L.m_t0_label[3] = "自定义位置 Y";      L.m_t0_desc[3] = "微调字幕垂直位置，调整时自动切换为自定义位置";
+            L.m_t0_label[4] = "减少动态效果";      L.m_t0_desc[4] = "改用柔和渐隐过渡，适合开启运动补偿的电视或显示器";
+            L.m_t0_label[5] = "菜单呼出方式";      L.m_t0_desc[5] = "设置游戏内打开本设置面板的手柄手势或快捷键";
+            L.m_t0_label[6] = "字幕背景";          L.m_t0_desc[6] = "为字幕添加深色背景，在明亮场景下更容易阅读";
+            L.m_t0_label[7] = "背景不透明度";      L.m_t0_desc[7] = "调整字幕深色背景的浓淡程度";
+            L.m_t0_label[8] = "入场动画";          L.m_t0_desc[8] = "新字幕出现时轻微滑入并淡入";
+            L.m_t0_label[9] = "对话字幕设置";      L.m_t0_desc[9] = "按 [×] 或 [→] 进入，配置独立栏、语言、位置与背景";
+            L.m_t0_label[10] = "两行间距";         L.m_t0_desc[10] = "调整同时显示两条字幕时的上下间隔";
 
-            L.m_sub_label[0] = "显示方式";         L.m_sub_desc[0] = "游戏原生底栏(默认) 或 ViceHUD 4K 独立字幕栏(单语也可移至顶部)";
-            L.m_sub_label[1] = "对话语言";         L.m_sub_desc[1] = "仅译文 / 仅原文(缺失回退译文) / 双语(自动启用独立栏)";
-            L.m_sub_label[2] = "独立栏位置";       L.m_sub_desc[2] = "底部(Y=2100 向上) / 顶部(指南针下 Y=150 向下) / 自定义 Y";
-            L.m_sub_label[3] = "剧情时行为";       L.m_sub_desc[3] = "剧情优先(避让主线+2s冷却) 或 独立显示(主线期间仍读完电台/路人)";
+            L.m_sub_label[0] = "显示方式";         L.m_sub_desc[0] = L.desc_ren_native;
+            L.m_sub_label[1] = "对话语言";         L.m_sub_desc[1] = L.desc_lang_trans;
+            L.m_sub_label[2] = "独立栏位置";       L.m_sub_desc[2] = L.desc_pos_bot;
+            L.m_sub_label[3] = "剧情时行为";       L.m_sub_desc[3] = L.desc_story_yield;
             L.m_sub_label[4] = L.m_t0_label[2];    L.m_sub_desc[4] = L.m_t0_desc[2];
             L.m_sub_label[5] = L.m_t0_label[3];    L.m_sub_desc[5] = L.m_t0_desc[3];
             L.m_sub_label[6] = L.m_t0_label[10];   L.m_sub_desc[6] = L.m_t0_desc[10];
@@ -401,15 +458,48 @@ struct ViceLang {
             L.tac_air_title = "空中單位";
             L.tac_air_detail = "警用直升機正在空中監控";
 
+            L.ascii_nav = false;
             L.menu_title_sub = "離線設定";
-            L.menu_footer = "[L1/R1] 切頁  ·  ↑↓ 選擇  ·  ←→ 調整  ·  [三角] 還原  ·  [圓圈] 儲存退出";
-            L.menu_sub_footer = "↑↓ 選擇  ·  ←→ 調整  ·  [方塊] 切獨立欄  ·  [三角] 還原  ·  [圓圈] 返回";
+            L.menu_footer = "[L1/R1] 切頁  ·  ↑↓ 選擇  ·  ←→ 調整  ·  [三角] 還原本項  ·  [圓圈] 儲存退出";
+            L.menu_sub_footer = "↑↓ 選擇  ·  ←→ 調整  ·  [方塊] 切獨立欄  ·  [三角] 還原本項  ·  [圓圈] 返回";
+            L.menu_sub_footer_std = "↑↓ 選擇  ·  ←→ 調整  ·  [三角] 還原本項  ·  [圓圈] 返回";
             L.menu_more_fmt = "(↓ 還有%d項)";
-            L.menu_reset_toast = "已還原全部參數為預設值 (按圓圈儲存退出)";
+            L.menu_reset_toast = "已還原本項預設值";
+            L.menu_reset_item_toast = "已還原本項預設值";
+            L.sub_hdr_active_prefix = "目前生效：";
             L.tab_names[0] = "通用";
             L.tab_names[1] = "滾動歌詞";
             L.tab_names[2] = "警務面板";
             L.tab_names[3] = "NPC與靈敏度";
+
+            L.desc_master_on = "已開啟全部附加字幕與 HUD 面板";
+            L.desc_master_off = "已關閉，將隱藏所有附加字幕與 HUD 面板";
+            L.desc_ren_native = "使用遊戲內建的字幕欄，主線對白出現時自動隱藏";
+            L.desc_ren_custom = "使用獨立字幕欄，可自由調整字幕的位置、大小與背景";
+            L.desc_lang_trans = "僅顯示譯文字幕";
+            L.desc_lang_orig = "僅顯示英文原文，缺失時自動顯示譯文";
+            L.desc_lang_bil = "譯文顯示在上方，原文顯示在下方（自動使用獨立欄）";
+            L.desc_pos_bot = "字幕從螢幕底部向上排列";
+            L.desc_pos_top = "字幕顯示在指南針下方，避免遮擋主線對白";
+            L.desc_pos_cus = "按自訂位置顯示；上半螢幕向下排列，下半螢幕向上排列";
+            L.desc_pos_inactive = "目前為遊戲原生底欄；按 [方塊] 切為獨立欄即可自訂位置";
+            L.desc_story_yield = "主線對白結束兩秒後恢復其他字幕";
+            L.desc_story_indep = "主線對白期間仍可閱讀電台與路人字幕";
+            L.desc_story_overlap = "提示：獨立顯示位於底部易遮擋主線對白，建議改用頂部";
+            L.desc_story_inactive = "目前為遊戲原生底欄；按 [方塊] 切為獨立欄後可自由選擇";
+            L.desc_bg_on = "為字幕加上深色背景，在明亮場景下更容易閱讀";
+            L.desc_bg_off = "開啟後可為字幕加上深色背景，在明亮場景下更清晰";
+            L.desc_anim_on = "新字幕出現時輕微滑入並淡入";
+            L.desc_anim_off = "關閉後新字幕直接出現，無滑入過渡";
+            L.desc_banner_off = "播放歌曲時不顯示歌名與電台橫幅";
+            L.desc_banner_cutin = "切歌時短暫顯示歌名、歌手與電台名";
+            L.desc_banner_keep = "播放歌曲期間持續顯示歌名、歌手與電台名";
+            L.desc_lyr_story_keep = "主線對白或接電話期間繼續顯示歌詞";
+            L.desc_lyr_story_hide = "主線對白出現時自動暫時隱藏歌詞";
+            L.desc_pol_tactical = "顯示警情戰術提示與滑入動效";
+            L.desc_pol_basic = "使用簡潔煙燻黑底警頻字幕條";
+            L.desc_npc_bar = "路人對話統一顯示在對話字幕欄中";
+            L.desc_npc_hybrid = "實驗性：近處可見路人顯示在頭頂，其餘回落對話欄";
 
             L.toast_need_single_lang = "雙語模式需使用獨立欄，請先將對話語言切為單語";
             L.toast_need_standalone = "目前為原生底欄，按 [方塊] 切換獨立欄後立即生效";
@@ -456,22 +546,22 @@ struct ViceLang {
             L.prev_lyric_cur = "我說哦，我被炫目的燈光照暈了眼";
             L.prev_lyric_nxt = "不，直到感受到你的觸碰前我無法入眠";
 
-            L.m_t0_label[0] = "外掛總開關";        L.m_t0_desc[0] = "關閉後隱藏所有附加 HUD 面板";
-            L.m_t0_label[1] = "對話字幕設定";      L.m_t0_desc[1] = "進入子選單配置電台/路人獨立欄、頂/底位置、劇情獨立顯示、雙語與外觀";
-            L.m_t0_label[2] = "獨立欄字號";        L.m_t0_desc[2] = "ViceHUD 獨立字幕欄字號縮放 (0.70x-1.60x)";
-            L.m_t0_label[3] = "自訂位置 Y";        L.m_t0_desc[3] = "4K 縱座標 (120-2145；<1080 頂錨向下，其餘底錨向上)";
-            L.m_t0_label[4] = "減少動態效果";      L.m_t0_desc[4] = "縮短位移改為輕量漸隱，適合開啟 MEMC 的顯示器";
-            L.m_t0_label[5] = "選單呼出方式";      L.m_t0_desc[5] = "支援觸控板四向滑動或 L1+R1+下 開啟離線設定面板";
-            L.m_t0_label[6] = "獨立欄黑色背景";    L.m_t0_desc[6] = "為 4K 獨立字幕欄繪製貼合文字的黑色底框 (01.003.001 可用)";
-            L.m_t0_label[7] = "背景不透明度";      L.m_t0_desc[7] = "獨立字幕欄黑色背景的不透明度 (0%-85%，預設 55%)";
-            L.m_t0_label[8] = "入場動畫";          L.m_t0_desc[8] = "獨立欄出現時的 10px 輕滑 + 淡入；關閉後瞬間顯示";
-            L.m_t0_label[9] = "對話字幕設定";      L.m_t0_desc[9] = "顯示方式、語言、位置、劇情策略與獨立欄外觀";
-            L.m_t0_label[10] = "兩行間距";         L.m_t0_desc[10] = "獨立字幕欄兩行之間的基準間距 (0-25，隨字號同比縮放)";
+            L.m_t0_label[0] = "外掛總開關";        L.m_t0_desc[0] = "關閉後隱藏所有附加字幕與 HUD 面板";
+            L.m_t0_label[1] = "對話字幕設定";      L.m_t0_desc[1] = "按 [×] 或 [→] 進入，配置獨立欄、語言、位置與背景";
+            L.m_t0_label[2] = "獨立欄字號";        L.m_t0_desc[2] = "調整獨立字幕欄的文字大小，畫面預覽即時同步";
+            L.m_t0_label[3] = "自訂位置 Y";        L.m_t0_desc[3] = "微調字幕垂直位置，調整時自動切換為自訂位置";
+            L.m_t0_label[4] = "減少動態效果";      L.m_t0_desc[4] = "改用柔和漸隱過渡，適合開啟運動補償的電視或顯示器";
+            L.m_t0_label[5] = "選單呼出方式";      L.m_t0_desc[5] = "設定遊戲內開啟本設定面板的手把手勢或快捷鍵";
+            L.m_t0_label[6] = "字幕背景";          L.m_t0_desc[6] = "為字幕加上深色背景，在明亮場景下更容易閱讀";
+            L.m_t0_label[7] = "背景不透明度";      L.m_t0_desc[7] = "調整字幕深色背景的濃淡程度";
+            L.m_t0_label[8] = "入場動畫";          L.m_t0_desc[8] = "新字幕出現時輕微滑入並淡入";
+            L.m_t0_label[9] = "對話字幕設定";      L.m_t0_desc[9] = "按 [×] 或 [→] 進入，配置獨立欄、語言、位置與背景";
+            L.m_t0_label[10] = "兩行間距";         L.m_t0_desc[10] = "調整同時顯示兩條字幕時的上下間隔";
 
-            L.m_sub_label[0] = "顯示方式";         L.m_sub_desc[0] = "遊戲原生底欄(預設) 或 ViceHUD 4K 獨立字幕欄(單語也可移至頂部)";
-            L.m_sub_label[1] = "對話語言";         L.m_sub_desc[1] = "僅譯文 / 僅原文(缺失回退譯文) / 雙語(自動啟用獨立欄)";
-            L.m_sub_label[2] = "獨立欄位置";       L.m_sub_desc[2] = "底部(Y=2100 向上) / 頂部(指南針下 Y=150 向下) / 自訂 Y";
-            L.m_sub_label[3] = "劇情時行為";       L.m_sub_desc[3] = "劇情優先(避讓主線+2s冷卻) 或 獨立顯示(主線期間仍讀完電台/路人)";
+            L.m_sub_label[0] = "顯示方式";         L.m_sub_desc[0] = L.desc_ren_native;
+            L.m_sub_label[1] = "對話語言";         L.m_sub_desc[1] = L.desc_lang_trans;
+            L.m_sub_label[2] = "獨立欄位置";       L.m_sub_desc[2] = L.desc_pos_bot;
+            L.m_sub_label[3] = "劇情時行為";       L.m_sub_desc[3] = L.desc_story_yield;
             L.m_sub_label[4] = L.m_t0_label[2];    L.m_sub_desc[4] = L.m_t0_desc[2];
             L.m_sub_label[5] = L.m_t0_label[3];    L.m_sub_desc[5] = L.m_t0_desc[3];
             L.m_sub_label[6] = L.m_t0_label[10];   L.m_sub_desc[6] = L.m_t0_desc[10];
@@ -542,15 +632,48 @@ struct ViceLang {
         L.tac_air_title = "AIR UNIT";
         L.tac_air_detail = "Police chopper overhead";
 
+        L.ascii_nav = true;
         L.menu_title_sub = "Offline Settings";
-        L.menu_footer = "[L1/R1] Tab  |  D-Pad Nav/Adjust  |  [Triangle] Reset  |  [Circle] Save";
-        L.menu_sub_footer = "D-Pad Nav/Adjust  |  [Square] Standalone  |  [Triangle] Reset  |  [Circle] Back";
+        L.menu_footer = "[L1/R1] Tab  |  D-Pad  |  [Triangle] Reset Item  |  [Circle] Save";
+        L.menu_sub_footer = "D-Pad  |  [Square] Standalone  |  [Triangle] Reset Item  |  [Circle] Back";
+        L.menu_sub_footer_std = "D-Pad  |  [Triangle] Reset Item  |  [Circle] Back";
         L.menu_more_fmt = "(+%d more)";
-        L.menu_reset_toast = "Defaults restored (press Circle to save & exit)";
+        L.menu_reset_toast = "Restored this item to default";
+        L.menu_reset_item_toast = "Restored this item to default";
+        L.sub_hdr_active_prefix = "Active: ";
         L.tab_names[0] = "General";
         L.tab_names[1] = "Lyrics";
         L.tab_names[2] = "Police HUD";
         L.tab_names[3] = "NPC & Gain";
+
+        L.desc_master_on = "All supplementary subtitles and HUD panels are active";
+        L.desc_master_off = "Off: hides all supplementary subtitles and HUD overlays";
+        L.desc_ren_native = "Uses the game's built-in bottom bar; hides during main story";
+        L.desc_ren_custom = "Standalone bar with custom position, text size and backdrop";
+        L.desc_lang_trans = "Shows translated subtitles only";
+        L.desc_lang_orig = "Shows original English only, falling back to translation if missing";
+        L.desc_lang_bil = "Translation on top, original below (uses Standalone Bar)";
+        L.desc_pos_bot = "Subtitles stack upward from the bottom of the screen";
+        L.desc_pos_top = "Shown below the top compass, clear of main story subtitles";
+        L.desc_pos_cus = "Placed at Custom Y (stacks down in upper half, up in lower half)";
+        L.desc_pos_inactive = "Native bar active - press [Square] to switch to Standalone Bar";
+        L.desc_story_yield = "Resumes other subtitles 2 seconds after main story dialogue ends";
+        L.desc_story_indep = "Keep reading Radio and NPC subtitles during main story dialogue";
+        L.desc_story_overlap = "Warning: bottom placement may overlap main story - Top recommended";
+        L.desc_story_inactive = "Native bar active - press [Square] to switch to Standalone Bar";
+        L.desc_bg_on = "Adds a dark backdrop behind subtitles for bright scenes";
+        L.desc_bg_off = "Enable to add a dark backdrop behind subtitles in bright scenes";
+        L.desc_anim_on = "New subtitles gently slide and fade in";
+        L.desc_anim_off = "Off: new subtitles appear immediately without sliding";
+        L.desc_banner_off = "Hides song title and radio station banner";
+        L.desc_banner_cutin = "Briefly shows song title, artist and station on song change";
+        L.desc_banner_keep = "Keeps song title, artist and station visible while playing";
+        L.desc_lyr_story_keep = "Keeps lyrics visible during phone calls and main story";
+        L.desc_lyr_story_hide = "Temporarily hides lyrics while main story dialogue plays";
+        L.desc_pol_tactical = "Shows tactical alerts with slide-in transitions";
+        L.desc_pol_basic = "Minimal dark strips for police radio subtitles";
+        L.desc_npc_bar = "Shows NPC dialogue together in the subtitle bar";
+        L.desc_npc_hybrid = "Experimental: nearby visible speakers overhead, others in bar";
 
         L.toast_need_single_lang = "Bilingual needs Standalone Bar - choose single language first";
         L.toast_need_standalone = "Native bar active - press [Square] to switch to Standalone Bar";
@@ -597,22 +720,22 @@ struct ViceLang {
         L.prev_lyric_cur = "I said, ooh, I'm blinded by the lights";
         L.prev_lyric_nxt = "No, I can't sleep until I feel your touch";
 
-        L.m_t0_label[0] = "Master Enable";        L.m_t0_desc[0] = "Hide all supplementary HUD overlays when Off";
-        L.m_t0_label[1] = "Dialogue Subtitles";   L.m_t0_desc[1] = "Configure standalone Radio/NPC bar, top/bottom position, story policy, language & style";
-        L.m_t0_label[2] = "Bar Font Scale";       L.m_t0_desc[2] = "Font scale for standalone 4K dialogue bar (0.70x-1.60x)";
-        L.m_t0_label[3] = "Custom Pos Y";         L.m_t0_desc[3] = "4K stage Y (120-2145; <1080 top-anchored downward, else upward)";
+        L.m_t0_label[0] = "Master Enable";        L.m_t0_desc[0] = L.desc_master_on;
+        L.m_t0_label[1] = "Dialogue Subtitles";   L.m_t0_desc[1] = "Press [Cross] or [Right] to configure standalone bar, language & style";
+        L.m_t0_label[2] = "Bar Font Scale";       L.m_t0_desc[2] = "Adjust standalone subtitle text size with live preview";
+        L.m_t0_label[3] = "Custom Pos Y";         L.m_t0_desc[3] = "Fine-tune vertical position (switches position to Custom Y)";
         L.m_t0_label[4] = "Reduced Motion";       L.m_t0_desc[4] = "Gentle fade-only transitions (friendly for TV MEMC)";
-        L.m_t0_label[5] = "Menu Trigger";         L.m_t0_desc[5] = "Touchpad 4-way swipe or L1+R1+Down to open offline menu";
-        L.m_t0_label[6] = "Bar Backdrop";         L.m_t0_desc[6] = "Draw a dark backdrop hugging standalone dialogue lines (01.003.001+)";
-        L.m_t0_label[7] = "Backdrop Opacity";     L.m_t0_desc[7] = "Standalone dialogue bar backdrop opacity (0%-85%, default 55%)";
-        L.m_t0_label[8] = "Entrance Animation";   L.m_t0_desc[8] = "10 px slide + fade on reveal; off = appear instantly like native bar";
-        L.m_t0_label[9] = "Dialogue Subtitles";   L.m_t0_desc[9] = "Display mode, language, position, story policy & standalone bar look";
-        L.m_t0_label[10] = "Line Gap";            L.m_t0_desc[10] = "Gap between two stacked dialogue lines (0-25, scaled once by font scale)";
+        L.m_t0_label[5] = "Menu Trigger";         L.m_t0_desc[5] = "Choose the controller gesture or combo to open settings";
+        L.m_t0_label[6] = "Subtitle Backdrop";    L.m_t0_desc[6] = L.desc_bg_on;
+        L.m_t0_label[7] = "Backdrop Opacity";     L.m_t0_desc[7] = "Adjust how dark the subtitle backdrop appears";
+        L.m_t0_label[8] = "Entrance Animation";   L.m_t0_desc[8] = L.desc_anim_on;
+        L.m_t0_label[9] = "Dialogue Subtitles";   L.m_t0_desc[9] = "Press [Cross] or [Right] to configure standalone bar, language & style";
+        L.m_t0_label[10] = "Line Gap";            L.m_t0_desc[10] = "Adjust vertical spacing between two stacked subtitle lines";
 
-        L.m_sub_label[0] = "Display Mode";        L.m_sub_desc[0] = "Native bottom bar (default) or ViceHUD 4K standalone bar (top/bottom/custom)";
-        L.m_sub_label[1] = "Dialogue Language";   L.m_sub_desc[1] = "Translation only / Original only (fallback to trans.) / Bilingual (auto standalone)";
-        L.m_sub_label[2] = "Bar Position";        L.m_sub_desc[2] = "Bottom (Y=2100 upward) / Top (Y=150 below compass) / Custom Y";
-        L.m_sub_label[3] = "During Story";        L.m_sub_desc[3] = "Story Priority (yield + 2s cooldown) or Independent (keep Radio/NPC visible)";
+        L.m_sub_label[0] = "Display Mode";        L.m_sub_desc[0] = L.desc_ren_native;
+        L.m_sub_label[1] = "Dialogue Language";   L.m_sub_desc[1] = L.desc_lang_trans;
+        L.m_sub_label[2] = "Bar Position";        L.m_sub_desc[2] = L.desc_pos_bot;
+        L.m_sub_label[3] = "During Story";        L.m_sub_desc[3] = L.desc_story_yield;
         L.m_sub_label[4] = L.m_t0_label[2];       L.m_sub_desc[4] = L.m_t0_desc[2];
         L.m_sub_label[5] = L.m_t0_label[3];       L.m_sub_desc[5] = L.m_t0_desc[3];
         L.m_sub_label[6] = L.m_t0_label[10];      L.m_sub_desc[6] = L.m_t0_desc[10];
@@ -675,6 +798,7 @@ struct ViceLang {
             return true;
         }
         if (k == "wide_menu") { wide_menu = (v == "1" || v == "true"); return true; }
+        if (k == "ascii_nav") { ascii_nav = (v == "1" || v == "true"); return true; }
         if (k == "toast_started") { toast_started = v; return true; }
         if (k == "toast_open_suffix") { toast_open_suffix = v; return true; }
         if (k == "combo_left") { combo_left = v; return true; }
@@ -730,8 +854,11 @@ struct ViceLang {
         if (k == "menu_title_sub") { menu_title_sub = v; return true; }
         if (k == "menu_footer") { menu_footer = v; return true; }
         if (k == "menu_sub_footer") { menu_sub_footer = v; return true; }
+        if (k == "menu_sub_footer_std") { menu_sub_footer_std = v; return true; }
         if (k == "menu_more_fmt") { if (!v.empty()) menu_more_fmt = v; return true; }
-        if (k == "menu_reset_toast") { menu_reset_toast = v; return true; }
+        if (k == "menu_reset_toast") { menu_reset_toast = v; menu_reset_item_toast = v; return true; }
+        if (k == "menu_reset_item_toast") { menu_reset_item_toast = v; return true; }
+        if (k == "sub_hdr_active_prefix") { sub_hdr_active_prefix = v; return true; }
         if (k == "toast_need_single_lang") { toast_need_single_lang = v; return true; }
         if (k == "toast_need_standalone") { toast_need_standalone = v; return true; }
         if (k == "toast_switched_standalone") { toast_switched_standalone = v; return true; }
@@ -781,7 +908,7 @@ struct ViceLang {
         if (k == "prev_lyric_cur") { prev_lyric_cur = v; return true; }
         if (k == "prev_lyric_nxt") { prev_lyric_nxt = v; return true; }
 
-        auto parse_item = [&](const char* pfx, std::string* labels, std::string* descs, int max_n, int* out_idx = nullptr, bool* out_is_label = nullptr) -> bool {
+        auto parse_item = [&](const char* pfx, std::string* labels, std::string* descs, bool* custom_descs, int max_n, int* out_idx = nullptr, bool* out_is_label = nullptr) -> bool {
             size_t plen = std::strlen(pfx);
             if (k.compare(0, plen, pfx) != 0) return false;
             size_t us = k.find('_', plen);
@@ -800,6 +927,7 @@ struct ViceLang {
             }
             if (suf == "desc") {
                 descs[idx] = v;
+                if (custom_descs) custom_descs[idx] = true;
                 if (out_idx) *out_idx = idx;
                 if (out_is_label) *out_is_label = false;
                 return true;
@@ -809,11 +937,11 @@ struct ViceLang {
 
         int t0_idx = -1;
         bool t0_is_lbl = false;
-        if (parse_item("t0_", m_t0_label, m_t0_desc, 11, &t0_idx, &t0_is_lbl)) {
+        if (parse_item("t0_", m_t0_label, m_t0_desc, custom_t0_desc, 11, &t0_idx, &t0_is_lbl)) {
             // Mirror legacy t0_* overrides into the corresponding Dialogue Submenu entries
             auto sync_to_sub = [&](int sub_i) {
                 if (t0_is_lbl) m_sub_label[sub_i] = v;
-                else m_sub_desc[sub_i] = v;
+                else { m_sub_desc[sub_i] = v; custom_sub_desc[sub_i] = true; }
             };
             if (t0_idx == 2) sync_to_sub(4);
             else if (t0_idx == 3) sync_to_sub(5);
@@ -823,14 +951,14 @@ struct ViceLang {
             else if (t0_idx == 8) sync_to_sub(9);
             else if (t0_idx == 9) {
                 if (t0_is_lbl) m_t0_label[1] = v;
-                else m_t0_desc[1] = v;
+                else { m_t0_desc[1] = v; custom_t0_desc[1] = true; }
             }
             return true;
         }
-        if (parse_item("sub_", m_sub_label, m_sub_desc, 10)) return true;
-        if (parse_item("t1_", m_t1_label, m_t1_desc, 10)) return true;
-        if (parse_item("t2_", m_t2_label, m_t2_desc, 5)) return true;
-        if (parse_item("t3_", m_t3_label, m_t3_desc, 7)) return true;
+        if (parse_item("sub_", m_sub_label, m_sub_desc, custom_sub_desc, 10)) return true;
+        if (parse_item("t1_", m_t1_label, m_t1_desc, custom_t1_desc, 10)) return true;
+        if (parse_item("t2_", m_t2_label, m_t2_desc, custom_t2_desc, 5)) return true;
+        if (parse_item("t3_", m_t3_label, m_t3_desc, custom_t3_desc, 7)) return true;
         return false;
     }
 

@@ -311,14 +311,18 @@ struct DialogueBarTracker {
     }
 };
 
-// ---- Pure 10-Row Adaptive Menu Card Geometry (vertical + horizontal preview collision avoidance, R2 P1-03 + R3 R2-P2-01) ----
+// ---- Pure 10-Row Centered Adaptive Menu Card Geometry & Module-Focused Preview Policy (R2 P1-03 + R3 R2-P2-01 + R4 P1/P2) ----
 inline constexpr std::array<int, 5> kMenuRowSlots = {1, 2, 11, VH_MENU_ROW_SLOT3, VH_MENU_ROW_SLOT4};
+inline constexpr float kStageWidth           = 3840.0f;
+inline constexpr float kStageHeight          = 2160.0f;
 inline constexpr float kMenuSafeLeft         = 48.0f;
 inline constexpr float kMenuSafeRight        = 3792.0f;
 inline constexpr float kMenuSideClearance    = 36.0f;
 inline constexpr float kMenuLyricsPreviewW   = 1284.0f;
 inline constexpr float kMenuMinWidthCompact  = 820.0f;
 inline constexpr float kMenuMinWidthWide     = 920.0f;
+inline constexpr float kMenuCardWidthNormal  = 1000.0f; // Centered [1420..2420], >=40px clear of default lyrics_x=2480 & police_x=86
+inline constexpr float kMenuCardWidthWide    = 1040.0f; // Centered [1400..2440], >=40px clear of default lyrics_x=2480 & police_x=86
 inline constexpr float kMenuSafeTop          = 48.0f;
 inline constexpr float kMenuSafeBot          = 2112.0f;
 inline constexpr float kMenuPreviewClearance = 24.0f;
@@ -328,6 +332,97 @@ inline constexpr float kMenuFooterH          = 148.0f;
 inline constexpr float kMenuChromeH          = kMenuRowsYOff + 16.0f + kMenuFooterH; // 324 px
 inline constexpr float kMenuPitchRoomy       = 176.0f;
 inline constexpr float kMenuPitchCompact     = 144.0f;
+
+// Module-focused live preview policy per menu page (R4 Section 7).
+// Guarantees the active editing module takes preview priority while non-relevant overlays stay out of the way.
+struct MenuPreviewPolicy {
+    bool want_police = false;
+    bool want_lyrics = false;
+    bool want_dialogue = false;
+    int police_priority = 0; // 2=high, 1=normal/low, 0=hidden
+    int lyrics_priority = 0; // 2=high, 1=normal/low, 0=hidden
+};
+
+inline MenuPreviewPolicy resolve_menu_preview_policy(int active_tab,
+                                                     int submenu,
+                                                     bool cfg_enabled,
+                                                     bool lyrics_enabled,
+                                                     bool standalone_bar_active) noexcept {
+    MenuPreviewPolicy p{};
+    if (!cfg_enabled) return p;
+    if (submenu == 1) {
+        // Dialogue Subtitles submenu: hide police & lyrics, showcase live dialogue bar preview
+        p.want_dialogue = true;
+        return p;
+    }
+    switch (active_tab) {
+        case 0: // General: police + lyrics optional, dialogue per real config
+            p.want_police = true;
+            p.want_lyrics = lyrics_enabled;
+            p.want_dialogue = standalone_bar_active;
+            p.police_priority = 1;
+            p.lyrics_priority = lyrics_enabled ? 1 : 0;
+            break;
+        case 1: // Scrolling Lyrics: lyrics high, police low, dialogue hidden
+            p.want_police = true;
+            p.want_lyrics = lyrics_enabled;
+            p.want_dialogue = false;
+            p.police_priority = 1;
+            p.lyrics_priority = lyrics_enabled ? 2 : 0;
+            break;
+        case 2: // Police Panel: police high, lyrics low, dialogue hidden
+            p.want_police = true;
+            p.want_lyrics = lyrics_enabled;
+            p.want_dialogue = false;
+            p.police_priority = 2;
+            p.lyrics_priority = lyrics_enabled ? 1 : 0;
+            break;
+        case 3: // NPC & Sensitivity: dialogue high (when standalone active), police/lyrics low
+            p.want_police = true;
+            p.want_lyrics = lyrics_enabled;
+            p.want_dialogue = standalone_bar_active;
+            p.police_priority = 1;
+            p.lyrics_priority = lyrics_enabled ? 1 : 0;
+            break;
+        default:
+            break;
+    }
+    return p;
+}
+
+// Pure song/station banner hot-reload decision (R4 P0 integrating Savues PR #3 commit e9bb4925).
+enum class BannerReloadAction : uint8_t {
+    None = 0,
+    Hide,
+    ShowPersistent,     // Bring back or switch to persistent (no hide timer)
+    RefreshCutinTimer,  // Was persistent, now switched back to song-change cut-in -> arm 6.5s timer
+    RefreshInPlace,     // Keep current visibility/interlude state & re-apply position/scale/HTML
+};
+
+inline BannerReloadAction resolve_banner_reload_action(bool lyrics_enabled,
+                                                       bool lyrics_banner,
+                                                       bool lyrics_station_keep,
+                                                       bool banner_visible,
+                                                       bool banner_interlude_mode,
+                                                       uint64_t banner_hide_at_ms,
+                                                       bool has_banner_content) noexcept {
+    if (!lyrics_enabled || !lyrics_banner) {
+        return banner_visible ? BannerReloadAction::Hide : BannerReloadAction::None;
+    }
+    if (banner_visible) {
+        if (lyrics_station_keep) {
+            return BannerReloadAction::ShowPersistent;
+        }
+        if (banner_hide_at_ms == 0ULL && !banner_interlude_mode) {
+            return BannerReloadAction::RefreshCutinTimer;
+        }
+        return BannerReloadAction::RefreshInPlace;
+    }
+    if (lyrics_station_keep && has_banner_content) {
+        return BannerReloadAction::ShowPersistent;
+    }
+    return BannerReloadAction::None;
+}
 
 struct DialoguePreviewBounds {
     bool valid = false;
@@ -410,10 +505,10 @@ inline HorizontalLane find_widest_horizontal_lane(bool has_obs1, float o1_l, flo
 }
 
 struct MenuCardGeometry {
-    float x = 1140.0f;
-    float y = 470.0f;
-    float w = 1320.0f;
-    float h = 990.0f;
+    float x = 1420.0f;
+    float y = 478.0f;
+    float w = kMenuCardWidthNormal;
+    float h = 1204.0f;
     float header_h = kMenuHeaderH;
     float rows_y_off = kMenuRowsYOff;
     float footer_h = kMenuFooterH;
@@ -422,6 +517,7 @@ struct MenuCardGeometry {
     int max_visible_rows = 10;
     bool allow_peek = true;
     bool placed_below_preview = false;
+    bool vertical_avoidance_active = false;
     bool show_police_preview = true;
     bool show_lyrics_preview = true;
 };
@@ -439,59 +535,41 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
                                                    bool want_lyrics_preview = true,
                                                    int active_tab = 0) noexcept {
     MenuCardGeometry g{};
-    const float pref_w = wide_menu ? 1460.0f : 1320.0f;
-    const float min_w  = wide_menu ? kMenuMinWidthWide : kMenuMinWidthCompact;
+    // Priority #1 (R4 P1): Main menu stays rock-solid centered at (1920, 1080) with stable width.
+    // Toggling lyrics, changing police font scale, or switching pages NEVER shifts the card horizontally.
+    g.w = wide_menu ? kMenuCardWidthWide : kMenuCardWidthNormal;
+    g.x = std::floor((kStageWidth - g.w) * 0.5f);
 
     // Exact horizontal obstacle spans (including hug-strip margins + side clearance)
-    const float px = std::isfinite(police_x) ? std::clamp(police_x, 0.0f, 3840.0f) : 86.0f;
+    const float px = std::isfinite(police_x) ? std::clamp(police_x, 0.0f, kStageWidth) : 86.0f;
     const float pw = std::isfinite(police_strip_w) ? std::clamp(police_strip_w, 200.0f, 1600.0f) : 728.0f;
-    const float lx = std::isfinite(lyrics_x) ? std::clamp(lyrics_x, 0.0f, 3840.0f) : 2480.0f;
-    const float pol_obs_l = std::max(0.0f, px - 14.0f - kMenuSideClearance);
-    const float pol_obs_r = std::min(3840.0f, px + pw + 18.0f + kMenuSideClearance);
-    const float lyr_obs_l = std::max(0.0f, lx - kMenuSideClearance);
-    const float lyr_obs_r = std::min(3840.0f, lx + kMenuLyricsPreviewW + kMenuSideClearance);
+    const float lx = std::isfinite(lyrics_x) ? std::clamp(lyrics_x, 0.0f, kStageWidth) : 2480.0f;
+    const float pol_obs_l = std::max(0.0f, std::floor(px - 14.0f - kMenuSideClearance));
+    const float pol_obs_r = std::min(kStageWidth, std::ceil(px + pw + 18.0f + kMenuSideClearance));
+    const float lyr_obs_l = std::max(0.0f, std::floor(lx - kMenuSideClearance));
+    const float lyr_obs_r = std::min(kStageWidth, std::ceil(lx + kMenuLyricsPreviewW + kMenuSideClearance));
 
-    // Tiered horizontal degradation (R3 R2-P2-01): prioritize menu readability without modifying user config!
+    // Degrade any side preview that would collide with the fixed centered menu (never mutating user config).
     bool keep_pol = want_police_preview;
     bool keep_lyr = want_lyrics_preview;
-    HorizontalLane lane = find_widest_horizontal_lane(keep_pol, pol_obs_l, pol_obs_r,
-                                                      keep_lyr, lyr_obs_l, lyr_obs_r);
-    if (lane.width() < min_w) {
-        if (want_police_preview && want_lyrics_preview) {
-            const HorizontalLane lane_pol_only = find_widest_horizontal_lane(true, pol_obs_l, pol_obs_r, false, 0.0f, 0.0f);
-            const HorizontalLane lane_lyr_only = find_widest_horizontal_lane(false, 0.0f, 0.0f, true, lyr_obs_l, lyr_obs_r);
-            const bool pol_fits = (lane_pol_only.width() >= min_w);
-            const bool lyr_fits = (lane_lyr_only.width() >= min_w);
-            if (pol_fits && lyr_fits) {
-                if (active_tab == 1) {
-                    keep_pol = false; keep_lyr = true; lane = lane_lyr_only;
-                } else if (active_tab == 2) {
-                    keep_pol = true; keep_lyr = false; lane = lane_pol_only;
-                } else if (lane_pol_only.width() >= lane_lyr_only.width()) {
-                    keep_pol = true; keep_lyr = false; lane = lane_pol_only;
-                } else {
-                    keep_pol = false; keep_lyr = true; lane = lane_lyr_only;
-                }
-            } else if (pol_fits) {
-                keep_pol = true; keep_lyr = false; lane = lane_pol_only;
-            } else if (lyr_fits) {
-                keep_pol = false; keep_lyr = true; lane = lane_lyr_only;
-            } else {
-                keep_pol = false; keep_lyr = false;
-                lane = {kMenuSafeLeft, kMenuSafeRight};
-            }
+    const float menu_l = g.x;
+    const float menu_r = g.x + g.w;
+    if (keep_pol && (pol_obs_r > menu_l) && (pol_obs_l < menu_r)) {
+        keep_pol = false;
+    }
+    if (keep_lyr && (lyr_obs_r > menu_l) && (lyr_obs_l < menu_r)) {
+        keep_lyr = false;
+    }
+    // If both surviving previews collide with each other, prioritize the currently edited module.
+    if (keep_pol && keep_lyr && (pol_obs_r > lyr_obs_l) && (pol_obs_l < lyr_obs_r)) {
+        if (active_tab == 1) {
+            keep_pol = false;
         } else {
-            keep_pol = false; keep_lyr = false;
-            lane = {kMenuSafeLeft, kMenuSafeRight};
+            keep_lyr = false;
         }
     }
-
     g.show_police_preview = keep_pol;
     g.show_lyrics_preview = keep_lyr;
-    g.w = std::floor(std::min(pref_w, std::max(min_w, lane.width())));
-    g.w = std::min(g.w, lane.width());
-    g.x = std::floor(lane.left + std::max(0.0f, lane.width() - g.w) * 0.5f);
-    g.x = std::clamp(g.x, lane.left, std::max(lane.left, lane.right - g.w));
 
     const int eff_rows = std::max(1, visible_count);
     const int desired_blocks = std::clamp((eff_rows + (has_peek_next ? 1 : 0) + 1) / 2, 1, 5);
@@ -499,14 +577,20 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
     g.rows_y_off = kMenuRowsYOff;
     g.footer_h = kMenuFooterH;
 
+    // Default centered vertical geometry (center Y = 1080)
+    const float full_roomy_h = kMenuChromeH + static_cast<float>(desired_blocks) * kMenuPitchRoomy;
+    const float center_y = std::floor(std::clamp((kStageHeight - full_roomy_h) * 0.5f,
+                                                 kMenuSafeTop,
+                                                 std::max(kMenuSafeTop, kMenuSafeBot - full_roomy_h)));
+
     if (!dialogue_preview_active) {
         g.blocks_used = desired_blocks;
         g.row_pitch = kMenuPitchRoomy;
         g.max_visible_rows = std::min(10, g.blocks_used * 2);
         g.allow_peek = has_peek_next;
-        g.h = kMenuChromeH + static_cast<float>(g.blocks_used) * g.row_pitch;
-        const float pref_y = (g.blocks_used >= 5) ? 410.0f : 470.0f;
-        g.y = std::floor(std::clamp(pref_y, kMenuSafeTop, std::max(kMenuSafeTop, kMenuSafeBot - g.h)));
+        g.h = full_roomy_h;
+        g.y = center_y;
+        g.vertical_avoidance_active = false;
         return g;
     }
 
@@ -522,8 +606,24 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
         }
     }
 
-    // Real vertical collision avoidance against preview_bounds [top, bottom] (preserves full custom Y [120, 2145]!)
-    // Quantize zone limits inward to whole pixels so integer card placement never violates clearance by sub-pixel rounding.
+    // If centered card is already strictly clear of preview_bounds (+ 24px clearance), stay centered at (1920, 1080)!
+    const bool centered_clear_above = (center_y + full_roomy_h <= preview_bounds.top - kMenuPreviewClearance + 0.5f);
+    const bool centered_clear_below = (center_y >= preview_bounds.bottom + kMenuPreviewClearance - 0.5f);
+    if (centered_clear_above || centered_clear_below) {
+        g.blocks_used = desired_blocks;
+        g.row_pitch = kMenuPitchRoomy;
+        g.max_visible_rows = std::min(10, g.blocks_used * 2);
+        g.allow_peek = has_peek_next;
+        g.h = full_roomy_h;
+        g.y = center_y;
+        g.placed_below_preview = centered_clear_below;
+        g.vertical_avoidance_active = false;
+        return g;
+    }
+
+    // Temporary vertical collision avoidance when preview (e.g. Custom Y=900) intrudes into centered card.
+    // Leaving the colliding Y or switching presets automatically restores exact (1920, 1080) centering above!
+    g.vertical_avoidance_active = true;
     const float zone_a_top = kMenuSafeTop;
     const float zone_a_bot = std::max(zone_a_top, std::floor(preview_bounds.top - kMenuPreviewClearance));
     const float avail_a = zone_a_bot - zone_a_top;
@@ -532,7 +632,6 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
     const float zone_b_bot = kMenuSafeBot;
     const float avail_b = zone_b_bot - zone_b_top;
 
-    const float full_roomy_h = kMenuChromeH + static_cast<float>(desired_blocks) * kMenuPitchRoomy;
     bool use_below = false;
     if (dialogue_anchor == vicehud_dialogue::DialogueAnchor::Top && avail_b >= full_roomy_h) {
         use_below = true;
@@ -558,19 +657,14 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
     g.row_pitch = std::floor(std::clamp(fit_pitch, 112.0f, kMenuPitchRoomy));
     g.h = std::floor(std::min(avail, kMenuChromeH + static_cast<float>(blocks) * g.row_pitch));
     if (g.h < kMenuChromeH + static_cast<float>(blocks) * 112.0f) {
-        // Extreme synthetic preview occupying most of stage height: shrink footer/pitch cleanly without overflowing zone
         g.h = std::max(0.0f, avail);
     }
     g.max_visible_rows = std::min(10, blocks * 2);
     g.allow_peek = has_peek_next && (g.max_visible_rows >= eff_rows);
 
     const float max_y = std::max(z_top, z_bot - g.h);
-    float pref_y = (blocks >= 5) ? (use_below ? std::max(z_top, 440.0f) : std::min(max_y, 410.0f))
-                                 : (z_top + (avail - g.h) * 0.5f);
-    if (blocks < 5 && avail >= g.h + 120.0f) {
-        pref_y = std::clamp(470.0f, z_top, max_y);
-    }
-    g.y = std::floor(std::clamp(pref_y, z_top, max_y));
+    const float zone_center_y = z_top + (avail - g.h) * 0.5f;
+    g.y = std::floor(std::clamp(zone_center_y, z_top, max_y));
     return g;
 }
 

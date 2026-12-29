@@ -519,21 +519,31 @@ inline std::string replace_first_int_placeholder(const std::string& fmt, int val
     return out;
 }
 
-// Budget-guaranteed Native 4K Menu Header HTML (slot 10) — strictly <= max_bytes with intact closing tags.
+// Semantic tone for menu feedback/context lines (R4 Section 6: white=read, cyan=focus, green=ok, yellow=warn, red=err)
+enum class MenuTone : uint8_t {
+    Info = 0,
+    Success = 1,
+    Warning = 2,
+    Error = 3,
+};
+
+// Budget-guaranteed Native 4K Level-1 Menu Header HTML (slot 10) — strictly <= max_bytes with intact closing tags.
 inline std::string build_menu_header_html(const char* version_str,
                                           const std::string& title_sub,
                                           int row_1based, int total_rows,
                                           int items_above, int items_below,
                                           int active_tab,
                                           const std::string tab_names[4],
-                                          size_t max_bytes = 447) {
-    const std::string p_open = std::string("<p align=\"left\"><font face=\"$font1\" size=\"34\" color=\"#38BDF8\"><b>ViceHUD Native ") +
-                               version_str + "</b></font><font face=\"$font0\" size=\"24\" color=\"#94A3B8\">  ·  ";
+                                          size_t max_bytes = 447,
+                                          bool ascii_safe = false) {
+    const std::string sep_dot = ascii_safe ? " - " : "  ·  ";
+    const std::string p_open = std::string("<p align=\"left\"><font face=\"$font1\" size=\"34\" color=\"#56E1D4\"><b>ViceHUD Native ") +
+                               version_str + "</b></font><font face=\"$font0\" size=\"24\" color=\"#BDCADA\">" + sep_dot;
     std::string counter = " (" + std::to_string(row_1based) + "/" + std::to_string(total_rows) + ")";
-    if (items_above > 0) counter += " ↑" + std::to_string(items_above);
-    if (items_below > 0) counter += " ↓" + std::to_string(items_below);
-    const std::string mid = "</font><br/><font face=\"$font0\" size=\"26\" color=\"#64748B\">";
-    const std::string sel_open = "<font face=\"$font1\" size=\"28\" color=\"#FFFFFF\"><b>[";
+    if (items_above > 0) counter += (ascii_safe ? " ^" : " ↑") + std::to_string(items_above);
+    if (items_below > 0) counter += (ascii_safe ? " v" : " ↓") + std::to_string(items_below);
+    const std::string mid = "</font><br/><font face=\"$font0\" size=\"26\" color=\"#8FA3B8\">";
+    const std::string sel_open = "<font face=\"$font1\" size=\"26\" color=\"#56E1D4\"><b>[";
     const std::string sel_close = "]</b></font>";
     const std::string sep = "   ";
     const std::string p_close = "</font></p>";
@@ -543,7 +553,6 @@ inline std::string build_menu_header_html(const char* version_str,
     if (fixed >= max_bytes) return {};
 
     size_t rem = max_bytes - fixed;
-    // Allocate title_sub first (up to 36 B or 28% of budget, leaving ample room for 4 tabs)
     size_t sub_cap = std::min<size_t>(36, (rem * 28) / 100);
     std::string esc_sub = fit_escaped_utf8(title_sub, sub_cap, nullptr, true);
     rem -= esc_sub.size();
@@ -598,7 +607,8 @@ inline std::string build_menu_header_html(const char* version_str,
                                           int items_above, int items_below,
                                           int active_tab,
                                           const char* const tab_names[4],
-                                          size_t max_bytes = 447) {
+                                          size_t max_bytes = 447,
+                                          bool ascii_safe = false) {
     std::string arr[4] = {
         tab_names[0] ? tab_names[0] : "",
         tab_names[1] ? tab_names[1] : "",
@@ -606,16 +616,56 @@ inline std::string build_menu_header_html(const char* version_str,
         tab_names[3] ? tab_names[3] : "",
     };
     return build_menu_header_html(version_str, title_sub, row_1based, total_rows,
-                                  items_above, items_below, active_tab, arr, max_bytes);
+                                  items_above, items_below, active_tab, arr, max_bytes, ascii_safe);
+}
+
+// Budget-guaranteed Native 4K Level-2 Submenu Header HTML (reuses slot 10; R4 Section 4).
+// Completely hides all 4 Level-1 tabs and repeated brand/version text; renders clean breadcrumb + live summary.
+inline std::string build_menu_submenu_header_html(const std::string& parent_tab,
+                                                  const std::string& page_title,
+                                                  const std::string& status_summary,
+                                                  int row_1based, int total_rows,
+                                                  int items_above, int items_below,
+                                                  size_t max_bytes = 447,
+                                                  bool ascii_safe = false) {
+    const std::string back_sym = ascii_safe ? "&lt; " : "‹ ";
+    const std::string p_open = "<p align=\"left\"><font face=\"$font1\" size=\"34\" color=\"#56E1D4\"><b>" + back_sym +
+                               "</b></font><font face=\"$font0\" size=\"28\" color=\"#BDCADA\">";
+    const std::string slash = " / </font><font face=\"$font1\" size=\"34\" color=\"#F3F7FA\"><b>";
+    std::string counter = "   " + std::to_string(row_1based) + "/" + std::to_string(total_rows);
+    if (items_above > 0) counter += (ascii_safe ? " ^" : " ↑") + std::to_string(items_above);
+    if (items_below > 0) counter += (ascii_safe ? " v" : " ↓") + std::to_string(items_below);
+    const std::string cnt_open = "</b></font><font face=\"$font0\" size=\"24\" color=\"#56E1D4\">" + counter;
+    const std::string sub_open = "</font><br/><font face=\"$font0\" size=\"23\" color=\"#BDCADA\">";
+    const std::string p_close  = "</font></p>";
+
+    const size_t fixed = p_open.size() + slash.size() + cnt_open.size() + sub_open.size() + p_close.size();
+    if (fixed >= max_bytes) return {};
+
+    size_t rem = max_bytes - fixed;
+    size_t parent_cap = std::min<size_t>(48, (rem * 24) / 100);
+    std::string esc_parent = fit_escaped_utf8(parent_tab, parent_cap, nullptr, true);
+    rem -= esc_parent.size();
+
+    size_t title_cap = std::min<size_t>(96, (rem * 48) / 100);
+    std::string esc_title = fit_escaped_utf8(page_title, title_cap, nullptr, true);
+    rem -= esc_title.size();
+
+    std::string esc_status = fit_escaped_utf8(status_summary, rem, nullptr, true);
+    return p_open + esc_parent + slash + esc_title + cnt_open + sub_open + esc_status + p_close;
 }
 
 struct MenuRowInput {
     std::string label;
     std::string value;
     bool selected = false;
+    bool is_submenu = false;
+    bool disabled = false;
+    bool ascii_safe = false;
 };
 
 // Budget-guaranteed Native 4K Menu Row Block HTML (1-2 rows + optional dimmed peek row) — strictly <= max_bytes.
+// Keeps uniform font size across selected/unselected rows so cursor movement never causes layout jitter (R4 Section 6.1).
 inline std::string build_menu_row_block_html(const MenuRowInput* rows, int count,
                                              int sel_sz, int nrm_sz,
                                              bool has_peek,
@@ -637,15 +687,27 @@ inline std::string build_menu_row_block_html(const MenuRowInput* rows, int count
     size_t rows_fixed = open_wrap.size() + close_wrap.size();
     for (int k = 0; k < count; ++k) {
         if (k > 0) rows_fixed += row_sep.size();
+        const std::string marker = rows[k].ascii_safe ? "&gt; " : "› ";
         if (rows[k].selected) {
-            rt[k].l_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#38BDF8\"><b>&gt; ";
+            rt[k].l_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#56E1D4\"><b>" +
+                            marker + "</b></font><font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#F3F7FA\"><b>";
             rt[k].l_close = "</b></font>    ";
-            rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#F472B6\"><b>&lt; ";
-            rt[k].v_close = " &gt;</b></font>";
+            if (rows[k].disabled) {
+                rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#FF7D89\">";
+                rt[k].v_close = "</font>";
+            } else if (rows[k].is_submenu) {
+                rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#78FFF0\"><b>";
+                rt[k].v_close = "</b></font>";
+            } else {
+                rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#78FFF0\"><b>&lt; ";
+                rt[k].v_close = " &gt;</b></font>";
+            }
         } else {
-            rt[k].l_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"#CBD5E1\">   ";
+            rt[k].l_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"" +
+                            (rows[k].disabled ? "#8FA3B8" : "#F3F7FA") + "\">   ";
             rt[k].l_close = "</font>    ";
-            rt[k].v_open  = "<font size=\"" + std::to_string(nrm_sz - 1) + "\" color=\"#94A3B8\">";
+            rt[k].v_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"" +
+                            (rows[k].disabled ? "#8FA3B8" : "#BDCADA") + "\">";
             rt[k].v_close = "</font>";
         }
         rows_fixed += rt[k].l_open.size() + rt[k].l_close.size() + rt[k].v_open.size() + rt[k].v_close.size();
@@ -653,16 +715,14 @@ inline std::string build_menu_row_block_html(const MenuRowInput* rows, int count
     if (rows_fixed >= max_bytes) return {};
 
     // Peek line fixed tags (2-space compact gaps keep total structure tight while readable)
-    const std::string pk_open = "<br/><br/><font size=\"24\" color=\"#475569\">   ";
+    const std::string pk_open = "<br/><br/><font size=\"22\" color=\"#6B7E94\">   ";
     const std::string pk_sep  = "   ";
     const std::string pk_close = "</font>";
-    const size_t peek_min_bytes = pk_open.size() + pk_close.size() + 10; // at least "more" or label
+    const size_t peek_min_bytes = pk_open.size() + pk_close.size() + 10;
 
-    // First compute total text budget for the visible rows, reserving moderate room for peek when present
     size_t total_avail = max_bytes - rows_fixed;
     size_t row_text_budget = total_avail;
     if (has_peek && total_avail > peek_min_bytes + 48) {
-        // Reserve up to 88 B total for peek (tags + text), without starving visible rows below 48 B
         size_t peek_reserve = std::min<size_t>(total_avail - 48, pk_open.size() + pk_close.size() + 42);
         row_text_budget = total_avail - peek_reserve;
     }
@@ -720,7 +780,6 @@ inline std::string build_menu_row_block_html(const MenuRowInput* rows, int count
         size_t pk_avail = max_bytes - body.size() - close_wrap.size() - pk_open.size() - pk_close.size();
         std::string pk_inner;
         if (pk_avail >= 10) {
-            // Priority: more_text (scroll indicator) + peek_label + optional peek_value
             std::string esc_more = fit_escaped_utf8(more_text, std::min<size_t>(26, pk_avail), nullptr, true);
             size_t left_for_lv = (pk_avail > esc_more.size()) ? (pk_avail - esc_more.size()) : 0;
             std::string esc_pl, esc_pv;
@@ -762,16 +821,26 @@ inline std::string build_menu_row_block_html(const MenuRowInput* rows, int count
 inline std::string build_menu_footer_html(const std::string& toast,
                                           const std::string& selected_desc,
                                           const std::string& menu_footer,
-                                          size_t max_bytes = 447) {
+                                          size_t max_bytes = 447,
+                                          MenuTone tone = MenuTone::Info) {
     const std::string open_wrap = "<p align=\"left\"><font face=\"$font0\">";
-    const std::string top_open = !toast.empty()
-        ? "<font face=\"$font1\" size=\"24\" color=\"#34D399\">"
-        : "<font size=\"24\" color=\"#E2E8F0\">";
-    const std::string mid = "</font><br/><font size=\"22\" color=\"#94A3B8\">";
+    const char* top_color = "#F3F7FA";
+    const bool has_toast = !toast.empty();
+    const MenuTone eff_tone = (has_toast && tone == MenuTone::Info) ? MenuTone::Success : tone;
+    switch (eff_tone) {
+        case MenuTone::Success: top_color = "#65DBA2"; break;
+        case MenuTone::Warning: top_color = "#FFD28A"; break;
+        case MenuTone::Error:   top_color = "#FF7D89"; break;
+        default:                top_color = "#F3F7FA"; break;
+    }
+    const std::string top_open = std::string(eff_tone != MenuTone::Info ? "<font face=\"$font1\" size=\"23\" color=\""
+                                                                        : "<font size=\"23\" color=\"") +
+                                 top_color + "\">";
+    const std::string mid = "</font><br/><font size=\"21\" color=\"#BDCADA\">";
     const std::string close_wrap = "</font></font></p>";
     const size_t fixed = open_wrap.size() + top_open.size() + mid.size() + close_wrap.size();
     if (fixed >= max_bytes) return {};
-    const std::string& top_raw = !toast.empty() ? toast : selected_desc;
+    const std::string& top_raw = has_toast ? toast : selected_desc;
     std::string esc_top, esc_bot;
     allocate_bilingual_pair(top_raw, menu_footer, max_bytes - fixed, 32, 54, esc_top, esc_bot);
     return open_wrap + top_open + esc_top + mid + esc_bot + close_wrap;

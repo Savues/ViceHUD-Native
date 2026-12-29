@@ -12,6 +12,7 @@
 #include <string>
 
 #include "dialogue_policy.h"
+#include "gfx_html.h"
 #include "gfx_protocol.h"
 #include "vice_config.h"
 #include "vice_lang.h"
@@ -31,15 +32,23 @@ struct MenuItemView {
     const char* label = "";
     const char* desc = "";
     std::string value;
+    bool is_submenu = false;
+    bool disabled = false;
+    vicehud_html::MenuTone desc_tone = vicehud_html::MenuTone::Info;
 };
 
 struct MenuRenderState {
     int tab = 0;
     int submenu = 0; // 0 = top tabs, 1 = Dialogue Subtitles submenu (explicit preview driver!)
+    bool in_submenu = false;
     int row = 0;
     int scroll = 0;
     int total_rows = 0;
     const char* tab_names[kTabCount] = {"通用", "滚动歌词", "警务面板", "NPC与灵敏度"};
+    const char* submenu_parent = "";
+    const char* submenu_title = "";
+    std::string submenu_status;
+    bool show_square_hint = false; // True only in Dialogue Submenu while Native bar is active
     MenuItemView rows[kVisibleRows]{};
     int visible_count = 0;
     int items_above = 0;
@@ -47,7 +56,9 @@ struct MenuRenderState {
     bool has_peek_next = false;
     MenuItemView peek_next{};
     const char* selected_desc = "";
+    vicehud_html::MenuTone desc_tone = vicehud_html::MenuTone::Info;
     std::string toast;
+    vicehud_html::MenuTone toast_tone = vicehud_html::MenuTone::Info;
 };
 
 struct PadSample {
@@ -82,8 +93,10 @@ class NativeMenuController {
 
     uint32_t repeat_btn_ = 0;
     uint64_t repeat_next_ms_ = 0;
+    uint32_t wait_release_mask_ = 0; // Held buttons that must release before firing again (submenu enter/exit guard)
 
     std::string toast_;
+    vicehud_html::MenuTone toast_tone_ = vicehud_html::MenuTone::Info;
     uint64_t toast_until_ms_ = 0;
     bool dirty_ = true;
 
@@ -118,18 +131,45 @@ class NativeMenuController {
                                                 const vicehud_lang::ViceLang& L,
                                                 bool supports_backdrop) {
         const auto eff = cfg.effective_dialogue(true, supports_backdrop);
+        const char* dot = L.ascii_nav ? " - " : " · ";
+        const char* arrow = L.ascii_nav ? "  >" : "  ›";
         std::string s;
         if (!eff.use_standalone_bar()) {
             s = L.val_renderer_native;
         } else {
             s = L.val_renderer_custom;
-            if (eff.raw_pos_preset == vicehud_dialogue::DialoguePosPreset::Top) {
-                s += " · " + L.val_pos_top;
+            if (eff.lang_mode == vicehud_dialogue::DialogueLangMode::Bilingual) {
+                s += std::string(dot) + L.val_lang_bilingual;
+            } else if (eff.raw_pos_preset == vicehud_dialogue::DialoguePosPreset::Top) {
+                s += std::string(dot) + L.val_pos_top;
             } else if (eff.raw_pos_preset == vicehud_dialogue::DialoguePosPreset::Custom) {
-                s += " · Y=" + fmt_f("%.0f", eff.effective_y);
+                s += std::string(dot) + "Y=" + fmt_f("%.0f", eff.effective_y);
             }
         }
-        s += "  >";
+        s += arrow;
+        return s;
+    }
+
+    static std::string summarize_dialogue_status(const ViceConfig& cfg,
+                                                 const vicehud_lang::ViceLang& L,
+                                                 bool supports_backdrop) {
+        const auto eff = cfg.effective_dialogue(true, supports_backdrop);
+        const char* dot = L.ascii_nav ? " - " : " · ";
+        std::string s = L.sub_hdr_active_prefix;
+        if (!s.empty() && s.back() != ' ' && static_cast<unsigned char>(s.back()) < 0x80u) {
+            s.push_back(' ');
+        }
+        s += eff.use_standalone_bar() ? L.val_renderer_custom : L.val_renderer_native;
+        s += dot;
+        if (eff.lang_mode == vicehud_dialogue::DialogueLangMode::Bilingual) s += L.val_lang_bilingual;
+        else if (eff.lang_mode == vicehud_dialogue::DialogueLangMode::Original) s += L.val_lang_original;
+        else s += L.val_lang_translated;
+        if (eff.use_standalone_bar()) {
+            s += dot;
+            if (eff.raw_pos_preset == vicehud_dialogue::DialoguePosPreset::Top) s += L.val_pos_top;
+            else if (eff.raw_pos_preset == vicehud_dialogue::DialoguePosPreset::Custom) s += "Y=" + fmt_f("%.0f", eff.effective_y);
+            else s += L.val_pos_bottom;
+        }
         return s;
     }
 
@@ -138,8 +178,12 @@ class NativeMenuController {
                                       int page,
                                       int r,
                                       bool supports_backdrop) {
+        using Tone = vicehud_html::MenuTone;
         const auto eff = cfg.effective_dialogue(true, supports_backdrop);
         if (page == 100) {
+            auto sub_d = [&](int idx, const std::string& dyn) -> const char* {
+                return L.custom_sub_desc[idx] ? L.m_sub_desc[idx].c_str() : dyn.c_str();
+            };
             switch (r) {
                 case 0: {
                     std::string val = eff.renderer_forced_custom_by_bilingual
@@ -147,7 +191,8 @@ class NativeMenuController {
                         : (eff.raw_renderer == vicehud_dialogue::DialogueRenderer::Custom
                                ? L.val_renderer_custom
                                : L.val_renderer_native);
-                    return {L.m_sub_label[0].c_str(), L.m_sub_desc[0].c_str(), val};
+                    const std::string& dyn = eff.use_standalone_bar() ? L.desc_ren_custom : L.desc_ren_native;
+                    return {L.m_sub_label[0].c_str(), sub_d(0, dyn), val, false, false, Tone::Info};
                 }
                 case 1: {
                     const std::string& val =
@@ -156,7 +201,13 @@ class NativeMenuController {
                             : (eff.lang_mode == vicehud_dialogue::DialogueLangMode::Bilingual
                                    ? L.val_lang_bilingual
                                    : L.val_lang_translated);
-                    return {L.m_sub_label[1].c_str(), L.m_sub_desc[1].c_str(), val};
+                    const std::string& dyn =
+                        (eff.lang_mode == vicehud_dialogue::DialogueLangMode::Original)
+                            ? L.desc_lang_orig
+                            : (eff.lang_mode == vicehud_dialogue::DialogueLangMode::Bilingual
+                                   ? L.desc_lang_bil
+                                   : L.desc_lang_trans);
+                    return {L.m_sub_label[1].c_str(), sub_d(1, dyn), val, false, false, Tone::Info};
                 }
                 case 2: {
                     std::string val =
@@ -165,20 +216,44 @@ class NativeMenuController {
                             : (eff.raw_pos_preset == vicehud_dialogue::DialoguePosPreset::Custom
                                    ? L.val_pos_custom
                                    : L.val_pos_bottom);
-                    if (eff.pos_inactive_in_native) val += L.val_inactive_tag;
-                    return {L.m_sub_label[2].c_str(), L.m_sub_desc[2].c_str(), val};
+                    Tone tone = Tone::Info;
+                    const std::string* dyn = &L.desc_pos_bot;
+                    if (eff.raw_pos_preset == vicehud_dialogue::DialoguePosPreset::Top) dyn = &L.desc_pos_top;
+                    else if (eff.raw_pos_preset == vicehud_dialogue::DialoguePosPreset::Custom) dyn = &L.desc_pos_cus;
+                    if (eff.pos_inactive_in_native) {
+                        val += L.val_inactive_tag;
+                        dyn = &L.desc_pos_inactive;
+                        tone = Tone::Warning;
+                    } else if (eff.bottom_overlap_risk) {
+                        dyn = &L.desc_story_overlap;
+                        tone = Tone::Warning;
+                    }
+                    return {L.m_sub_label[2].c_str(), sub_d(2, *dyn), val, false, false, tone};
                 }
                 case 3: {
                     std::string val =
                         (eff.raw_story_policy == vicehud_dialogue::DialogueStoryPolicy::Independent)
                             ? L.val_story_indep
                             : L.val_story_yield;
-                    if (eff.story_policy_inactive_in_native) val += L.val_inactive_tag;
-                    else if (eff.bottom_overlap_risk) val += L.val_overlap_tag;
-                    return {L.m_sub_label[3].c_str(), L.m_sub_desc[3].c_str(), val};
+                    Tone tone = Tone::Info;
+                    const std::string* dyn =
+                        (eff.raw_story_policy == vicehud_dialogue::DialogueStoryPolicy::Independent)
+                            ? &L.desc_story_indep
+                            : &L.desc_story_yield;
+                    if (eff.story_policy_inactive_in_native) {
+                        val += L.val_inactive_tag;
+                        dyn = &L.desc_story_inactive;
+                        tone = Tone::Warning;
+                    } else if (eff.bottom_overlap_risk) {
+                        val += L.val_overlap_tag;
+                        dyn = &L.desc_story_overlap;
+                        tone = Tone::Warning;
+                    }
+                    return {L.m_sub_label[3].c_str(), sub_d(3, *dyn), val, false, false, tone};
                 }
                 case 4:
-                    return {L.m_sub_label[4].c_str(), L.m_sub_desc[4].c_str(), fmt_f("%.2fx", cfg.bilingual_font_scale)};
+                    return {L.m_sub_label[4].c_str(), L.m_sub_desc[4].c_str(), fmt_f("%.2fx", cfg.bilingual_font_scale),
+                            false, false, Tone::Info};
                 case 5: {
                     std::string val = fmt_f("%.0f", cfg.dialogue_bar_y);
                     if (eff.raw_pos_preset == vicehud_dialogue::DialoguePosPreset::Top) {
@@ -186,80 +261,242 @@ class NativeMenuController {
                     } else if (eff.raw_pos_preset == vicehud_dialogue::DialoguePosPreset::Bottom) {
                         val = fmt_f("%.0f", vicehud_dialogue::kBottomDefaultY) + " (" + L.val_pos_bottom + ")";
                     }
-                    return {L.m_sub_label[5].c_str(), L.m_sub_desc[5].c_str(), val};
+                    Tone tone = Tone::Info;
+                    const char* d = L.m_sub_desc[5].c_str();
+                    if (eff.pos_inactive_in_native) {
+                        d = sub_d(5, L.desc_pos_inactive);
+                        tone = Tone::Warning;
+                    } else if (eff.bottom_overlap_risk) {
+                        d = sub_d(5, L.desc_story_overlap);
+                        tone = Tone::Warning;
+                    }
+                    return {L.m_sub_label[5].c_str(), d, val, false, false, tone};
                 }
                 case 6:
-                    return {L.m_sub_label[6].c_str(), L.m_sub_desc[6].c_str(), fmt_f("%.0f", cfg.bilingual_line_gap)};
+                    return {L.m_sub_label[6].c_str(), L.m_sub_desc[6].c_str(), fmt_f("%.0f", cfg.bilingual_line_gap),
+                            false, false, Tone::Info};
                 case 7:
                     if (!supports_backdrop) {
-                        return {L.m_sub_label[7].c_str(), L.toast_bg_unsupported_002.c_str(), L.val_unsupported_002};
+                        return {L.m_sub_label[7].c_str(), L.toast_bg_unsupported_002.c_str(), L.val_unsupported_002,
+                                false, true, Tone::Error};
                     }
-                    return {L.m_sub_label[7].c_str(), L.m_sub_desc[7].c_str(), cfg.bilingual_bg ? L.val_on : L.val_off};
+                    return {L.m_sub_label[7].c_str(), sub_d(7, cfg.bilingual_bg ? L.desc_bg_on : L.desc_bg_off),
+                            cfg.bilingual_bg ? L.val_on : L.val_off, false, false, Tone::Info};
                 case 8:
                     if (!supports_backdrop) {
-                        return {L.m_sub_label[8].c_str(), L.toast_bg_unsupported_002.c_str(), L.val_unsupported_002};
+                        return {L.m_sub_label[8].c_str(), L.toast_bg_unsupported_002.c_str(), L.val_unsupported_002,
+                                false, true, Tone::Error};
                     }
                     return {L.m_sub_label[8].c_str(), L.m_sub_desc[8].c_str(),
-                            fmt_u("%u%%", static_cast<uint32_t>(std::lround(cfg.bilingual_bg_alpha * 100.0f)))};
+                            fmt_u("%u%%", static_cast<uint32_t>(std::lround(cfg.bilingual_bg_alpha * 100.0f))),
+                            false, false, Tone::Info};
                 case 9:
-                    return {L.m_sub_label[9].c_str(), L.m_sub_desc[9].c_str(), cfg.bilingual_anim ? L.val_on : L.val_off};
+                    return {L.m_sub_label[9].c_str(), sub_d(9, cfg.bilingual_anim ? L.desc_anim_on : L.desc_anim_off),
+                            cfg.bilingual_anim ? L.val_on : L.val_off, false, false, Tone::Info};
                 default: break;
             }
-            return {"", "", ""};
+            return {"", "", "", false, false, Tone::Info};
         }
         if (page == 0) {
+            auto t0_d = [&](int idx, const std::string& dyn) -> const char* {
+                return L.custom_t0_desc[idx] ? L.m_t0_desc[idx].c_str() : dyn.c_str();
+            };
             switch (r) {
-                case 0: return {L.m_t0_label[0].c_str(), L.m_t0_desc[0].c_str(), cfg.enabled ? L.val_on : L.val_off};
-                case 1: return {L.m_t0_label[1].c_str(), L.m_t0_desc[1].c_str(), summarize_dialogue_entry(cfg, L, supports_backdrop)};
-                case 2: return {L.m_t0_label[4].c_str(), L.m_t0_desc[4].c_str(), cfg.reduced_motion ? L.val_on : L.val_off};
-                case 3: return {L.m_t0_label[5].c_str(), L.m_t0_desc[5].c_str(), L.combo_label(cfg.menu_combo)};
+                case 0: return {L.m_t0_label[0].c_str(), t0_d(0, cfg.enabled ? L.desc_master_on : L.desc_master_off),
+                                cfg.enabled ? L.val_on : L.val_off, false, false, Tone::Info};
+                case 1: return {L.m_t0_label[1].c_str(), L.m_t0_desc[1].c_str(),
+                                summarize_dialogue_entry(cfg, L, supports_backdrop), true, false, Tone::Info};
+                case 2: return {L.m_t0_label[4].c_str(), L.m_t0_desc[4].c_str(),
+                                cfg.reduced_motion ? L.val_on : L.val_off, false, false, Tone::Info};
+                case 3: return {L.m_t0_label[5].c_str(), L.m_t0_desc[5].c_str(),
+                                L.combo_label(cfg.menu_combo), false, false, Tone::Info};
                 default: break;
             }
         }
         if (page == 1) {
+            auto t1_d = [&](int idx, const std::string& dyn) -> const char* {
+                return L.custom_t1_desc[idx] ? L.m_t1_desc[idx].c_str() : dyn.c_str();
+            };
             switch (r) {
-                case 0: return {L.m_t1_label[0].c_str(), L.m_t1_desc[0].c_str(), cfg.lyrics_enabled ? L.val_on : L.val_off};
-                case 1: return {L.m_t1_label[1].c_str(), L.m_t1_desc[1].c_str(), cfg.lyrics_bilingual ? L.val_on : L.val_off};
-                case 2: return {L.m_t1_label[2].c_str(), L.m_t1_desc[2].c_str(), cfg.lyrics_scroll ? L.val_on : L.val_off};
-                case 3: return {L.m_t1_label[3].c_str(), L.m_t1_desc[3].c_str(), cfg.lyrics_show_prev ? L.val_3row : L.val_2row};
+                case 0: return {L.m_t1_label[0].c_str(), L.m_t1_desc[0].c_str(), cfg.lyrics_enabled ? L.val_on : L.val_off, false, false, Tone::Info};
+                case 1: return {L.m_t1_label[1].c_str(), L.m_t1_desc[1].c_str(), cfg.lyrics_bilingual ? L.val_on : L.val_off, false, false, Tone::Info};
+                case 2: return {L.m_t1_label[2].c_str(), L.m_t1_desc[2].c_str(), cfg.lyrics_scroll ? L.val_on : L.val_off, false, false, Tone::Info};
+                case 3: return {L.m_t1_label[3].c_str(), L.m_t1_desc[3].c_str(), cfg.lyrics_show_prev ? L.val_3row : L.val_2row, false, false, Tone::Info};
                 case 4: {
                     const auto bm = vicehud_dialogue::resolve_banner_mode(cfg.lyrics_banner, cfg.lyrics_station_keep);
                     const std::string& val = (bm == vicehud_dialogue::LyricsBannerMode::Off)
                         ? L.val_off
                         : (bm == vicehud_dialogue::LyricsBannerMode::Always ? L.val_station_keep : L.val_banner_cutin);
-                    return {L.m_t1_label[4].c_str(), L.m_t1_desc[4].c_str(), val};
+                    const std::string& dyn = (bm == vicehud_dialogue::LyricsBannerMode::Off)
+                        ? L.desc_banner_off
+                        : (bm == vicehud_dialogue::LyricsBannerMode::Always ? L.desc_banner_keep : L.desc_banner_cutin);
+                    return {L.m_t1_label[4].c_str(), t1_d(4, dyn), val, false, false, Tone::Info};
                 }
-                case 5: return {L.m_t1_label[5].c_str(), L.m_t1_desc[5].c_str(), cfg.lyrics_hide_on_story ? L.val_story_hide : L.val_story_keep};
-                case 6: return {L.m_t1_label[6].c_str(), L.m_t1_desc[6].c_str(), fmt_f("%.2fx", cfg.lyrics_font_scale)};
-                case 7: return {L.m_t1_label[7].c_str(), L.m_t1_desc[7].c_str(), fmt_u("%u ms", cfg.lyrics_anim_ms)};
-                case 8: return {L.m_t1_label[8].c_str(), L.m_t1_desc[8].c_str(), fmt_f("%.0f", cfg.lyrics_x)};
-                case 9: return {L.m_t1_label[9].c_str(), L.m_t1_desc[9].c_str(), fmt_f("%.0f", cfg.lyrics_y)};
+                case 5: return {L.m_t1_label[5].c_str(),
+                                t1_d(5, cfg.lyrics_hide_on_story ? L.desc_lyr_story_hide : L.desc_lyr_story_keep),
+                                cfg.lyrics_hide_on_story ? L.val_story_hide : L.val_story_keep, false, false, Tone::Info};
+                case 6: return {L.m_t1_label[6].c_str(), L.m_t1_desc[6].c_str(), fmt_f("%.2fx", cfg.lyrics_font_scale), false, false, Tone::Info};
+                case 7: return {L.m_t1_label[7].c_str(), L.m_t1_desc[7].c_str(), fmt_u("%u ms", cfg.lyrics_anim_ms), false, false, Tone::Info};
+                case 8: return {L.m_t1_label[8].c_str(), L.m_t1_desc[8].c_str(), fmt_f("%.0f", cfg.lyrics_x), false, false, Tone::Info};
+                case 9: return {L.m_t1_label[9].c_str(), L.m_t1_desc[9].c_str(), fmt_f("%.0f", cfg.lyrics_y), false, false, Tone::Info};
                 default: break;
             }
         }
         if (page == 2) {
+            auto t2_d = [&](int idx, const std::string& dyn) -> const char* {
+                return L.custom_t2_desc[idx] ? L.m_t2_desc[idx].c_str() : dyn.c_str();
+            };
             switch (r) {
-                case 0: return {L.m_t2_label[0].c_str(), L.m_t2_desc[0].c_str(), cfg.police_tactical ? L.val_tactical : L.val_basic};
-                case 1: return {L.m_t2_label[1].c_str(), L.m_t2_desc[1].c_str(), fmt_f("%.2fx", cfg.police_font_scale)};
-                case 2: return {L.m_t2_label[2].c_str(), L.m_t2_desc[2].c_str(), fmt_u("%u%%", static_cast<uint32_t>(std::lround(cfg.police_bg_alpha * 100.0f)))};
-                case 3: return {L.m_t2_label[3].c_str(), L.m_t2_desc[3].c_str(), fmt_f("%.0f", cfg.police_x)};
-                case 4: return {L.m_t2_label[4].c_str(), L.m_t2_desc[4].c_str(), fmt_f("%.0f", cfg.police_y)};
+                case 0: return {L.m_t2_label[0].c_str(),
+                                t2_d(0, cfg.police_tactical ? L.desc_pol_tactical : L.desc_pol_basic),
+                                cfg.police_tactical ? L.val_tactical : L.val_basic, false, false, Tone::Info};
+                case 1: return {L.m_t2_label[1].c_str(), L.m_t2_desc[1].c_str(), fmt_f("%.2fx", cfg.police_font_scale), false, false, Tone::Info};
+                case 2: return {L.m_t2_label[2].c_str(), L.m_t2_desc[2].c_str(), fmt_u("%u%%", static_cast<uint32_t>(std::lround(cfg.police_bg_alpha * 100.0f))), false, false, Tone::Info};
+                case 3: return {L.m_t2_label[3].c_str(), L.m_t2_desc[3].c_str(), fmt_f("%.0f", cfg.police_x), false, false, Tone::Info};
+                case 4: return {L.m_t2_label[4].c_str(), L.m_t2_desc[4].c_str(), fmt_f("%.0f", cfg.police_y), false, false, Tone::Info};
                 default: break;
             }
         }
         if (page == 3) {
+            auto t3_d = [&](int idx, const std::string& dyn) -> const char* {
+                return L.custom_t3_desc[idx] ? L.m_t3_desc[idx].c_str() : dyn.c_str();
+            };
             switch (r) {
-                case 0: return {L.m_t3_label[0].c_str(), L.m_t3_desc[0].c_str(), cfg.npc_placement == 1 ? L.val_npc_hybrid : L.val_npc_bar};
-                case 1: return {L.m_t3_label[1].c_str(), L.m_t3_desc[1].c_str(), cfg.npc_max_lines == 0 ? L.val_off : (cfg.npc_max_lines == 2 ? L.val_lines_2 : L.val_lines_1)};
-                case 2: return {L.m_t3_label[2].c_str(), L.m_t3_desc[2].c_str(), fmt_u("%u ", static_cast<uint32_t>(cfg.npc_head_distance_m)) + L.val_unit_m};
-                case 3: return {L.m_t3_label[3].c_str(), L.m_t3_desc[3].c_str(), fmt_u("%u%%", static_cast<uint32_t>(cfg.npc_head_scale_pct))};
-                case 4: return {L.m_t3_label[4].c_str(), L.m_t3_desc[4].c_str(), fmt_f("%.3f", cfg.npc_min_gain)};
-                case 5: return {L.m_t3_label[5].c_str(), L.m_t3_desc[5].c_str(), fmt_f("%.3f", cfg.pol_min_gain)};
-                case 6: return {L.m_t3_label[6].c_str(), L.m_t3_desc[6].c_str(), fmt_u("%u ms", cfg.hysteresis_ms)};
+                case 0: return {L.m_t3_label[0].c_str(),
+                                t3_d(0, cfg.npc_placement == 1 ? L.desc_npc_hybrid : L.desc_npc_bar),
+                                cfg.npc_placement == 1 ? L.val_npc_hybrid : L.val_npc_bar, false, false, Tone::Info};
+                case 1: return {L.m_t3_label[1].c_str(), L.m_t3_desc[1].c_str(), cfg.npc_max_lines == 0 ? L.val_off : (cfg.npc_max_lines == 2 ? L.val_lines_2 : L.val_lines_1), false, false, Tone::Info};
+                case 2: return {L.m_t3_label[2].c_str(), L.m_t3_desc[2].c_str(), fmt_u("%u ", static_cast<uint32_t>(cfg.npc_head_distance_m)) + L.val_unit_m, false, false, Tone::Info};
+                case 3: return {L.m_t3_label[3].c_str(), L.m_t3_desc[3].c_str(), fmt_u("%u%%", static_cast<uint32_t>(cfg.npc_head_scale_pct)), false, false, Tone::Info};
+                case 4: return {L.m_t3_label[4].c_str(), L.m_t3_desc[4].c_str(), fmt_f("%.3f", cfg.npc_min_gain), false, false, Tone::Info};
+                case 5: return {L.m_t3_label[5].c_str(), L.m_t3_desc[5].c_str(), fmt_f("%.3f", cfg.pol_min_gain), false, false, Tone::Info};
+                case 6: return {L.m_t3_label[6].c_str(), L.m_t3_desc[6].c_str(), fmt_u("%u ms", cfg.hysteresis_ms), false, false, Tone::Info};
                 default: break;
             }
         }
-        return {"", "", ""};
+        return {"", "", "", false, false, Tone::Info};
+    }
+
+    void set_toast(const std::string& msg, vicehud_html::MenuTone tone, uint64_t now, uint64_t dur_ms = 3000ULL) {
+        toast_ = msg;
+        toast_tone_ = tone;
+        toast_until_ms_ = now + dur_ms;
+        dirty_ = true;
+    }
+
+    void clear_toast() {
+        toast_.clear();
+        toast_tone_ = vicehud_html::MenuTone::Info;
+        toast_until_ms_ = 0;
+    }
+
+    // Single-item default restore on TRIANGLE (R4 Section 5.2): resets ONLY the active row with legal linked invariants.
+    // Non-adjustable entries (e.g. submenu link) or unsupported rows never mutate config and never emit misleading success toasts.
+    bool reset_current_item(ViceConfig& cfg,
+                            const vicehud_lang::ViceLang& lang,
+                            int page,
+                            int r,
+                            bool supports_backdrop,
+                            uint64_t now) {
+        using Tone = vicehud_html::MenuTone;
+        const ViceConfig def{};
+        bool changed = false;
+
+        if (page == 100) {
+            const auto eff = cfg.effective_dialogue(true, supports_backdrop);
+            switch (r) {
+                case 0:
+                    if (eff.lang_mode == vicehud_dialogue::DialogueLangMode::Bilingual) {
+                        set_toast(lang.toast_need_single_lang, Tone::Warning, now, 3200ULL);
+                        return false;
+                    }
+                    cfg.dialogue_renderer = def.dialogue_renderer;
+                    changed = true;
+                    break;
+                case 1: cfg.dialogue_lang_mode    = def.dialogue_lang_mode;    changed = true; break;
+                case 2: cfg.dialogue_pos_preset   = def.dialogue_pos_preset;   changed = true; break;
+                case 3: cfg.dialogue_story_policy = def.dialogue_story_policy; changed = true; break;
+                case 4: cfg.bilingual_font_scale  = def.bilingual_font_scale;  changed = true; break;
+                case 5: cfg.dialogue_bar_y        = def.dialogue_bar_y;        changed = true; break;
+                case 6: cfg.bilingual_line_gap    = def.bilingual_line_gap;    changed = true; break;
+                case 7:
+                    if (!supports_backdrop) {
+                        set_toast(lang.toast_bg_unsupported_002, Tone::Error, now, 3200ULL);
+                        return false;
+                    }
+                    cfg.bilingual_bg = def.bilingual_bg;
+                    changed = true;
+                    break;
+                case 8:
+                    if (!supports_backdrop) {
+                        set_toast(lang.toast_bg_unsupported_002, Tone::Error, now, 3200ULL);
+                        return false;
+                    }
+                    cfg.bilingual_bg_alpha = def.bilingual_bg_alpha;
+                    changed = true;
+                    break;
+                case 9: cfg.bilingual_anim = def.bilingual_anim; changed = true; break;
+                default: break;
+            }
+        } else if (page == 0) {
+            switch (r) {
+                case 0: cfg.enabled        = def.enabled;        changed = true; break;
+                case 1: return false; // Submenu entry cannot be reset directly; no misleading toast
+                case 2: cfg.reduced_motion = def.reduced_motion; changed = true; break;
+                case 3: cfg.menu_combo     = def.menu_combo;     changed = true; break;
+                default: break;
+            }
+        } else if (page == 1) {
+            switch (r) {
+                case 0: cfg.lyrics_enabled       = def.lyrics_enabled;       changed = true; break;
+                case 1: cfg.lyrics_bilingual     = def.lyrics_bilingual;     changed = true; break;
+                case 2: cfg.lyrics_scroll        = def.lyrics_scroll;        changed = true; break;
+                case 3: cfg.lyrics_show_prev     = def.lyrics_show_prev;     changed = true; break;
+                case 4:
+                    cfg.lyrics_banner       = def.lyrics_banner;
+                    cfg.lyrics_station_keep = def.lyrics_station_keep;
+                    changed = true;
+                    break;
+                case 5: cfg.lyrics_hide_on_story = def.lyrics_hide_on_story; changed = true; break;
+                case 6: cfg.lyrics_font_scale    = def.lyrics_font_scale;    changed = true; break;
+                case 7: cfg.lyrics_anim_ms       = def.lyrics_anim_ms;       changed = true; break;
+                case 8: cfg.lyrics_x             = def.lyrics_x;             changed = true; break;
+                case 9: cfg.lyrics_y             = def.lyrics_y;             changed = true; break;
+                default: break;
+            }
+        } else if (page == 2) {
+            switch (r) {
+                case 0: cfg.police_tactical   = def.police_tactical;   changed = true; break;
+                case 1: cfg.police_font_scale = def.police_font_scale; changed = true; break;
+                case 2: cfg.police_bg_alpha   = def.police_bg_alpha;   changed = true; break;
+                case 3: cfg.police_x          = def.police_x;          changed = true; break;
+                case 4: cfg.police_y          = def.police_y;          changed = true; break;
+                default: break;
+            }
+        } else if (page == 3) {
+            switch (r) {
+                case 0: cfg.npc_placement       = def.npc_placement;       changed = true; break;
+                case 1: cfg.npc_max_lines       = def.npc_max_lines;       changed = true; break;
+                case 2: cfg.npc_head_distance_m = def.npc_head_distance_m; changed = true; break;
+                case 3: cfg.npc_head_scale_pct  = def.npc_head_scale_pct;  changed = true; break;
+                case 4:
+                    cfg.npc_min_gain  = def.npc_min_gain;
+                    cfg.npc_keep_gain = def.npc_keep_gain;
+                    changed = true;
+                    break;
+                case 5:
+                    cfg.pol_min_gain  = def.pol_min_gain;
+                    cfg.pol_keep_gain = def.pol_keep_gain;
+                    changed = true;
+                    break;
+                case 6: cfg.hysteresis_ms = def.hysteresis_ms; changed = true; break;
+                default: break;
+            }
+        }
+        if (!changed) return false;
+        cfg.clamp_all();
+        set_toast(lang.menu_reset_item_toast, Tone::Success, now, 2200ULL);
+        return true;
     }
 
     bool adjust_item(ViceConfig& cfg,
@@ -269,20 +506,15 @@ class NativeMenuController {
                      int dir,
                      bool supports_backdrop,
                      uint64_t now) {
+        using Tone = vicehud_html::MenuTone;
         if (dir == 0) return false;
-        auto show_toast = [&](const std::string& msg) {
-            toast_ = msg;
-            toast_until_ms_ = now + 3200ULL;
-            dirty_ = true;
-        };
 
         if (page == 100) {
             const auto eff_before = cfg.effective_dialogue(true, supports_backdrop);
             switch (r) {
                 case 0: { // Display Mode (native / custom)
                     if (eff_before.lang_mode == vicehud_dialogue::DialogueLangMode::Bilingual) {
-                        // Bilingual user trying to switch back to Native: prompt to pick single language first!
-                        show_toast(lang.toast_need_single_lang);
+                        set_toast(lang.toast_need_single_lang, Tone::Warning, now, 3200ULL);
                         return false;
                     }
                     cfg.dialogue_renderer = (eff_before.raw_renderer == vicehud_dialogue::DialogueRenderer::Custom)
@@ -290,7 +522,7 @@ class NativeMenuController {
                     cfg.clamp_all();
                     const auto eff_after = cfg.effective_dialogue(true, supports_backdrop);
                     if (eff_after.bottom_overlap_risk) {
-                        show_toast(lang.toast_bottom_overlap);
+                        set_toast(lang.toast_bottom_overlap, Tone::Warning, now, 3200ULL);
                     }
                     return true;
                 }
@@ -302,7 +534,7 @@ class NativeMenuController {
                     cfg.clamp_all();
                     const auto eff_after = cfg.effective_dialogue(true, supports_backdrop);
                     if (eff_after.bottom_overlap_risk) {
-                        show_toast(lang.toast_bottom_overlap);
+                        set_toast(lang.toast_bottom_overlap, Tone::Warning, now, 3200ULL);
                     }
                     return true;
                 }
@@ -314,9 +546,9 @@ class NativeMenuController {
                     cfg.clamp_all();
                     const auto eff_after = cfg.effective_dialogue(true, supports_backdrop);
                     if (eff_after.pos_inactive_in_native) {
-                        show_toast(lang.toast_need_standalone);
+                        set_toast(lang.toast_need_standalone, Tone::Warning, now, 3200ULL);
                     } else if (eff_after.bottom_overlap_risk) {
-                        show_toast(lang.toast_bottom_overlap);
+                        set_toast(lang.toast_bottom_overlap, Tone::Warning, now, 3200ULL);
                     }
                     return true;
                 }
@@ -327,9 +559,9 @@ class NativeMenuController {
                     cfg.clamp_all();
                     const auto eff_after = cfg.effective_dialogue(true, supports_backdrop);
                     if (eff_after.story_policy_inactive_in_native) {
-                        show_toast(lang.toast_need_standalone);
+                        set_toast(lang.toast_need_standalone, Tone::Warning, now, 3200ULL);
                     } else if (eff_after.bottom_overlap_risk) {
-                        show_toast(lang.toast_bottom_overlap);
+                        set_toast(lang.toast_bottom_overlap, Tone::Warning, now, 3200ULL);
                     }
                     return true;
                 }
@@ -348,9 +580,9 @@ class NativeMenuController {
                     cfg.clamp_all();
                     const auto eff_after = cfg.effective_dialogue(true, supports_backdrop);
                     if (eff_after.pos_inactive_in_native) {
-                        show_toast(lang.toast_need_standalone);
+                        set_toast(lang.toast_need_standalone, Tone::Warning, now, 3200ULL);
                     } else if (eff_after.bottom_overlap_risk) {
-                        show_toast(lang.toast_bottom_overlap);
+                        set_toast(lang.toast_bottom_overlap, Tone::Warning, now, 3200ULL);
                     }
                     return true;
                 }
@@ -362,14 +594,14 @@ class NativeMenuController {
                     return true;
                 case 7:
                     if (!supports_backdrop) {
-                        show_toast(lang.toast_bg_unsupported_002);
+                        set_toast(lang.toast_bg_unsupported_002, Tone::Error, now, 3200ULL);
                         return false;
                     }
                     cfg.bilingual_bg = !cfg.bilingual_bg;
                     return true;
                 case 8:
                     if (!supports_backdrop) {
-                        show_toast(lang.toast_bg_unsupported_002);
+                        set_toast(lang.toast_bg_unsupported_002, Tone::Error, now, 3200ULL);
                         return false;
                     }
                     cfg.bilingual_bg_alpha = std::round(
@@ -529,6 +761,9 @@ public:
         wait_combo_release_ = false;
         combo_hold_start_ms_ = 0;
         repeat_btn_ = 0;
+        repeat_next_ms_ = 0;
+        wait_release_mask_ = 0;
+        clear_toast();
         close_grace_until_ms_ = now + 150ULL;
     }
 
@@ -543,8 +778,7 @@ public:
         int swipe_dir = detect_swipe(ps, now);
 
         if (toast_until_ms_ != 0 && now >= toast_until_ms_) {
-            toast_.clear();
-            toast_until_ms_ = 0;
+            clear_toast();
             if (open_) dirty_ = true;
         }
 
@@ -574,8 +808,10 @@ public:
                     clamp_scroll();
                     combo_hold_start_ms_ = 0;
                     repeat_btn_ = 0;
-                    toast_.clear();
-                    toast_until_ms_ = 0;
+                    repeat_next_ms_ = 0;
+                    wait_release_mask_ = btns & (VH_BTN_UP | VH_BTN_DOWN | VH_BTN_LEFT | VH_BTN_RIGHT |
+                                                 VH_BTN_CROSS | VH_BTN_CIRCLE | VH_BTN_TRIANGLE | VH_BTN_SQUARE);
+                    clear_toast();
                     dirty_ = true;
                     out.opened_now = true;
                     out.need_render = true;
@@ -595,6 +831,10 @@ public:
         if (!can_open) {
             open_ = false;
             submenu_ = 0;
+            repeat_btn_ = 0;
+            repeat_next_ms_ = 0;
+            wait_release_mask_ = 0;
+            clear_toast();
             out.closed_now = true;
             close_grace_until_ms_ = now + 200ULL;
             out.suppress_mask = kMenuSuppressMask;
@@ -602,6 +842,9 @@ public:
         }
 
         out.suppress_mask = kMenuSuppressMask | VH_BTN_TOUCHPAD;
+
+        // Always clear released bits from wait_release_mask_ first (even while waiting for open-combo release!)
+        wait_release_mask_ &= btns;
 
         if (wait_combo_release_) {
             if ((btns & (VH_BTN_L1 | VH_BTN_R1 | VH_BTN_DOWN | VH_BTN_TOUCHPAD)) == 0u) {
@@ -614,72 +857,101 @@ public:
             return out;
         }
 
+        // Mask still-held gated buttons (R4 Section 5.1)
+        const uint32_t eff_btns    = btns & ~wait_release_mask_;
+        const uint32_t eff_pressed = pressed & ~wait_release_mask_;
+
         // Back out of submenu on CIRCLE; save & close on CIRCLE (top-level) or repeating configured touchpad swipe
         bool swipe_close = (cfg.menu_combo >= 0 && cfg.menu_combo <= 3 && swipe_dir == cfg.menu_combo);
-        if ((pressed & VH_BTN_CIRCLE) && submenu_ != 0) {
+        if ((eff_pressed & VH_BTN_CIRCLE) && submenu_ != 0) {
             submenu_ = 0;
             row_ = 1; // Return cursor cleanly to "Dialogue Subtitles" row on General tab
             scroll_ = 0;
             clamp_scroll();
-            toast_.clear();
-            toast_until_ms_ = 0;
+            repeat_btn_ = 0;
+            repeat_next_ms_ = 0;
+            wait_release_mask_ |= (btns & (VH_BTN_CIRCLE | VH_BTN_CROSS | VH_BTN_UP | VH_BTN_DOWN | VH_BTN_LEFT | VH_BTN_RIGHT));
+            clear_toast();
             dirty_ = true;
             out.need_render = true;
             dirty_ = false;
             return out;
         }
-        if ((pressed & VH_BTN_CIRCLE) || swipe_close) {
+        if ((eff_pressed & VH_BTN_CIRCLE) || swipe_close) {
             open_ = false;
             submenu_ = 0;
             repeat_btn_ = 0;
+            repeat_next_ms_ = 0;
+            wait_release_mask_ = 0;
+            clear_toast();
             close_grace_until_ms_ = now + 260ULL;
             out.closed_now = true;
             return out;
         }
 
         // Quick-switch to Standalone Bar on SQUARE inside Dialogue Submenu when currently in Native mode
-        if (submenu_ == kSubmenuDialogue && (pressed & VH_BTN_SQUARE)) {
+        if (submenu_ == kSubmenuDialogue && (eff_pressed & VH_BTN_SQUARE)) {
             const auto eff = cfg.effective_dialogue(true, supports_backdrop);
             if (!eff.use_standalone_bar()) {
                 cfg.dialogue_renderer = "custom";
                 cfg.clamp_all();
                 const auto eff2 = cfg.effective_dialogue(true, supports_backdrop);
-                toast_ = eff2.bottom_overlap_risk ? lang.toast_bottom_overlap : lang.toast_switched_standalone;
-                toast_until_ms_ = now + 3000ULL;
+                if (eff2.bottom_overlap_risk) {
+                    set_toast(lang.toast_bottom_overlap, vicehud_html::MenuTone::Warning, now, 3000ULL);
+                } else {
+                    set_toast(lang.toast_switched_standalone, vicehud_html::MenuTone::Success, now, 3000ULL);
+                }
                 out.config_changed = true;
                 dirty_ = true;
             }
         }
 
-        // Reset defaults on TRIANGLE
-        if (pressed & VH_BTN_TRIANGLE) {
-            int keep_combo = cfg.menu_combo;
-            std::string keep_lang = cfg.ui_lang;
-            cfg = ViceConfig{};
-            cfg.menu_combo = keep_combo;
-            cfg.ui_lang = keep_lang;
-            toast_ = lang.menu_reset_toast;
-            toast_until_ms_ = now + 2500ULL;
-            dirty_ = true;
-            out.config_changed = true;
+        // Single-item default restore on TRIANGLE (R4 Section 5.2)
+        const int page = active_page_id(tab_, submenu_);
+        if (eff_pressed & VH_BTN_TRIANGLE) {
+            if (reset_current_item(cfg, lang, page, row_, supports_backdrop, now)) {
+                out.config_changed = true;
+                dirty_ = true;
+            }
         }
 
-        // Switch tabs on L1 / R1 (top level only)
-        if (submenu_ == 0 && (pressed & VH_BTN_L1)) {
+        // Switch tabs on L1 / R1 (strictly blocked inside submenu!)
+        if (submenu_ == 0 && (eff_pressed & VH_BTN_L1)) {
             tab_ = (tab_ + kTabCount - 1) % kTabCount;
             row_ = 0;
             scroll_ = 0;
+            repeat_btn_ = 0;
+            repeat_next_ms_ = 0;
+            clear_toast();
             dirty_ = true;
-        } else if (submenu_ == 0 && (pressed & VH_BTN_R1)) {
+        } else if (submenu_ == 0 && (eff_pressed & VH_BTN_R1)) {
             tab_ = (tab_ + 1) % kTabCount;
             row_ = 0;
             scroll_ = 0;
+            repeat_btn_ = 0;
+            repeat_next_ms_ = 0;
+            clear_toast();
             dirty_ = true;
         }
 
-        // Navigation + value adjustment with smooth key-repeat
-        uint32_t nav_btns = btns & (VH_BTN_UP | VH_BTN_DOWN | VH_BTN_LEFT | VH_BTN_RIGHT);
-        uint32_t fire = pressed & (VH_BTN_UP | VH_BTN_DOWN | VH_BTN_LEFT | VH_BTN_RIGHT | VH_BTN_CROSS);
+        // Edge-triggered submenu entry on CROSS or RIGHT (never triggered via key-repeat; gates held button until release!)
+        if (submenu_ == 0 && tab_ == 0 && row_ == 1 && (eff_pressed & (VH_BTN_CROSS | VH_BTN_RIGHT))) {
+            submenu_ = kSubmenuDialogue;
+            row_ = 0;
+            scroll_ = 0;
+            repeat_btn_ = 0;
+            repeat_next_ms_ = 0;
+            wait_release_mask_ |= (btns & (VH_BTN_CROSS | VH_BTN_RIGHT | VH_BTN_LEFT | VH_BTN_UP | VH_BTN_DOWN | VH_BTN_CIRCLE));
+            clear_toast();
+            dirty_ = true;
+            out.need_render = true;
+            dirty_ = false;
+            return out;
+        }
+
+        // Navigation + value adjustment with smooth key-repeat (only from ungated buttons)
+        uint32_t nav_btns = eff_btns & (VH_BTN_UP | VH_BTN_DOWN | VH_BTN_LEFT | VH_BTN_RIGHT);
+        uint32_t fire = eff_pressed & (VH_BTN_UP | VH_BTN_DOWN | VH_BTN_LEFT | VH_BTN_RIGHT | VH_BTN_CROSS);
         if (fire & (VH_BTN_UP | VH_BTN_DOWN | VH_BTN_LEFT | VH_BTN_RIGHT)) {
             repeat_btn_ = fire & (VH_BTN_UP | VH_BTN_DOWN | VH_BTN_LEFT | VH_BTN_RIGHT);
             repeat_next_ms_ = now + 320ULL;
@@ -693,7 +965,7 @@ public:
             repeat_btn_ = 0;
         }
 
-        const int page = active_page_id(tab_, submenu_);
+        const int cur_page = active_page_id(tab_, submenu_);
         if (fire & VH_BTN_UP) {
             --row_;
             clamp_scroll();
@@ -703,23 +975,12 @@ public:
             clamp_scroll();
             dirty_ = true;
         } else if (fire & VH_BTN_LEFT) {
-            if (adjust_item(cfg, lang, page, row_, -1, supports_backdrop, now)) {
+            if (adjust_item(cfg, lang, cur_page, row_, -1, supports_backdrop, now)) {
                 out.config_changed = true;
                 dirty_ = true;
             }
         } else if (fire & (VH_BTN_RIGHT | VH_BTN_CROSS)) {
-            if (submenu_ == 0 && tab_ == 0 && row_ == 1) {
-                submenu_ = kSubmenuDialogue;
-                row_ = 0;
-                scroll_ = 0;
-                toast_.clear();
-                toast_until_ms_ = 0;
-                dirty_ = true;
-                out.need_render = true;
-                dirty_ = false;
-                return out;
-            }
-            if (adjust_item(cfg, lang, page, row_, +1, supports_backdrop, now)) {
+            if (adjust_item(cfg, lang, cur_page, row_, +1, supports_backdrop, now)) {
                 out.config_changed = true;
                 dirty_ = true;
             }
@@ -738,13 +999,18 @@ public:
         MenuRenderState st{};
         st.tab = tab_;
         st.submenu = submenu_;
+        st.in_submenu = (submenu_ != 0);
         st.row = row_;
         st.scroll = scroll_;
         const int page = active_page_id(tab_, submenu_);
         st.total_rows = tab_row_count(page);
         for (int i = 0; i < kTabCount; ++i) st.tab_names[i] = lang.tab_names[i].c_str();
         if (submenu_ == kSubmenuDialogue) {
-            st.tab_names[tab_] = lang.m_t0_label[1].c_str();
+            st.submenu_parent = lang.tab_names[0].c_str();
+            st.submenu_title = lang.m_t0_label[1].c_str();
+            st.submenu_status = summarize_dialogue_status(cfg, lang, supports_backdrop);
+            const auto eff = cfg.effective_dialogue(true, supports_backdrop);
+            st.show_square_hint = !eff.use_standalone_bar();
         }
         st.visible_count = std::min(kVisibleRows, st.total_rows - scroll_);
         st.items_above = scroll_;
@@ -755,9 +1021,13 @@ public:
         }
         for (int i = 0; i < st.visible_count; ++i) {
             st.rows[i] = describe_item(cfg, lang, page, scroll_ + i, supports_backdrop);
-            if (scroll_ + i == row_) st.selected_desc = st.rows[i].desc;
+            if (scroll_ + i == row_) {
+                st.selected_desc = st.rows[i].desc;
+                st.desc_tone = st.rows[i].desc_tone;
+            }
         }
         st.toast = toast_;
+        st.toast_tone = toast_tone_;
         return st;
     }
 };
