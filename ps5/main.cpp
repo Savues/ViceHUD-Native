@@ -2165,6 +2165,10 @@ public:
                 mem_.get(kCardMboxAddr + offsetof(VhMailbox, orig_acq), orig_acq_) &&
                 orig_acq_ >= 0x400000ULL) {
                 was_v060 = true;
+            } else if (new_magic == 0x56484D424F583036ULL /* VHMBOX06 (v0.12.1) */ &&
+                       mem_.get(kCardMboxAddr + offsetof(VhMailbox, orig_acq), orig_acq_) &&
+                       orig_acq_ >= 0x400000ULL) {
+                was_v060 = true;   // same header layout as ours: hide/restore, then reinstall
             } else if (!g_gp->old_mbox_addr || !mem_.get(g_gp->old_mbox_addr + 8, orig_acq_) || orig_acq_ < 0x400000ULL) {
                 return false;
             }
