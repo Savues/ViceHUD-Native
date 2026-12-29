@@ -8,14 +8,18 @@
 #include "vice_lang.h"
 #include "web_proto.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -334,8 +338,10 @@ void test_04_dialogue_bar_layout_and_state_machine() {
     // 4D. Measure-before-reveal, stale seq rejection, 0.0f failure sentinel, and 250ms timeout fallback
     {
         DialogueBarTracker tr;
-        tr.begin_line(0, 10u, 80.0f, 0.0f, false, 1000ULL, "<p>L1</p>", "L1");
-        tr.begin_line(1, 20u, 70.0f, 0.0f, false, 1000ULL, "<p>L2</p>", "L2");
+        DialogueHeightCacheKey k1{DialogueLangMode::Translated, false, 40, 30, kBottomBarW, "NPC", "L1", ""};
+        DialogueHeightCacheKey k2{DialogueLangMode::Translated, false, 40, 30, kBottomBarW, "NPC", "L2", ""};
+        tr.begin_line(0, 10u, 80.0f, {}, k1, false, 1000ULL, "<p>L1</p>", "L1", "");
+        tr.begin_line(1, 20u, 70.0f, {}, k2, false, 1000ULL, "<p>L2</p>", "L2", "");
         check(tr.any_visible() && tr.any_pending(), "4D: both slots start pending");
 
         bool reveal[2] = {false, false};
@@ -366,17 +372,20 @@ void test_04_dialogue_bar_layout_and_state_machine() {
 
         // 250ms timeout fallback when measurement never arrives
         DialogueBarTracker tr2;
-        tr2.begin_line(0, 30u, 85.0f, 0.0f, false, 5000ULL, "<p>Slow</p>", "Slow");
+        DialogueHeightCacheKey ks{DialogueLangMode::Translated, false, 40, 30, kBottomBarW, "NPC", "Slow", ""};
+        tr2.begin_line(0, 30u, 85.0f, {}, ks, false, 5000ULL, "<p>Slow</p>", "Slow", "");
         bool tout[2] = {false, false};
         check(!tr2.check_timeouts(5249ULL, tout), "4D: not timed out at 249ms");
         check(tr2.check_timeouts(5250ULL, tout) && tout[0] && !tr2.slots[0].pending, "4D: timed out cleanly at 250ms");
         check(tr2.compute_reveal_mask(reveal) && reveal[0], "4D: reveals via calibrated estimate after 250ms timeout");
 
-        // Preview mode uses cached h_hint immediately without pending wait
+        // Preview mode adopts cached measured height ONLY when layout key matches and estimate is consistent
         DialogueBarTracker tr3;
-        tr3.begin_line(0, 40u, 85.0f, 104.5f, true, 6000ULL, "<p>Prev</p>", "Prev");
+        DialogueHeightCacheKey kp{DialogueLangMode::Bilingual, true, 40, 30, kBottomBarW, "NPC", "Prev", "Prev EN"};
+        CachedDialogueHeight ch{true, 104.5f, kp};
+        tr3.begin_line(0, 40u, 96.0f, ch, kp, true, 6000ULL, "<p>Prev</p>", "Prev", "Prev EN");
         check(!tr3.slots[0].pending && tr3.slots[0].revealed && std::fabs(tr3.slots[0].active_h - 104.5f) < 1e-3f,
-              "4D: preview mode adopts h_hint immediately");
+              "4D: preview mode adopts matching valid cached height immediately");
     }
 }
 
@@ -893,6 +902,412 @@ void test_10_r2_p201_semantic_preview_pairing() {
           "P2-01: custom lang.ini dialogue line 2 paired with canonical EN 2 (never random pool EN)");
 }
 
+// R3 R2-P1-01: Historical preview height cache invalidation across layout conditions & estimate conflicts
+void test_11_r3_p101_height_cache_invalidation() {
+    using namespace vicehud_dialogue;
+    using namespace vicehud_bar;
+
+    const std::string tag = "路人";
+    const std::string zh  = "这辆车酷毙了，回头率绝对拉满！";
+    const std::string en1 = "That ride is clean, turning heads all down the strip!";
+    const std::string en2 = "Look at that car, everybody on Ocean Drive is staring!";
+
+    auto make_key = [&](DialogueLangMode lm, bool bil, int main_sz, int en_sz, float box_w,
+                        const std::string& p, const std::string& s) {
+        DialogueHeightCacheKey k{};
+        k.lang_mode = lm;
+        k.want_bilingual = bil && !s.empty();
+        k.main_sz = main_sz;
+        k.en_sz = en_sz;
+        k.box_w = box_w;
+        k.tag = tag;
+        k.primary = p;
+        k.secondary = k.want_bilingual ? s : "";
+        return k;
+    };
+
+    // 11A. Exact R2 review reproduction: historical single-language 52px cached at 1.0x,
+    //      then switched to 1.6x bilingual (est_h = 147.44px) -> MUST reject 52px and use current estimate!
+    {
+        const auto k_mono_1x = make_key(DialogueLangMode::Translated, false, 40, 30, kBottomBarW, zh, "");
+        const CachedDialogueHeight cached_52{true, 52.0f, k_mono_1x};
+        const auto k_bil_16x = make_key(DialogueLangMode::Bilingual, true, 64, 48, kBottomBarW, zh, en1);
+        const float est_16x = estimate_dialogue_line_height(tag, zh, en1, 64, 48, kBottomBarW);
+        check(std::fabs(est_16x - 147.44f) < 1.0f, "R2-P1-01 repro: 1.6x bilingual estimate matches ~147.44px");
+        check(!is_cached_dialogue_height_usable(cached_52, k_bil_16x, est_16x, 1.05f),
+              "R2-P1-01 repro: cached 52px mono height rejected for 1.6x bilingual");
+
+        DialogueBarTracker tr;
+        tr.begin_line(0, 1u, est_16x, cached_52, k_bil_16x, true, 1000ULL, "<p>bil16</p>", zh, en1);
+        check(std::fabs(tr.slots[0].active_h - est_16x * tr.calib_ratio) < 1e-3f &&
+                  tr.slots[0].active_h > 140.0f,
+              "R2-P1-01 repro: tracker refuses stale 52px and uses calibrated 1.6x estimate");
+        check(tr.slots[0].last_raw_zh == zh && tr.slots[0].last_raw_en == en1 &&
+                  tr.slots[0].last_layout_key.matches(k_bil_16x),
+              "R2-P1-01 repro: tracker preserves exact raw pair and layout key");
+    }
+
+    // 11B. All 7 required layout-change & conflict scenarios:
+    // (1) Single-language -> Bilingual (same 1.0x font scale & width)
+    {
+        const auto k_mono = make_key(DialogueLangMode::Translated, false, 40, 30, kBottomBarW, zh, "");
+        const CachedDialogueHeight ch{true, 52.0f, k_mono};
+        const auto k_bil = make_key(DialogueLangMode::Bilingual, true, 40, 30, kBottomBarW, zh, en1);
+        const float est_bil = estimate_dialogue_line_height(tag, zh, en1, 40, 30, kBottomBarW);
+        DialogueBarTracker tr;
+        tr.begin_line(0, 2u, est_bil, ch, k_bil, true, 2000ULL, "<p>m2b</p>", zh, en1);
+        check(std::fabs(tr.slots[0].active_h - est_bil * tr.calib_ratio) < 1e-3f,
+              "R2-P1-01 (1): mono -> bilingual invalidates cached height");
+    }
+
+    // (2) Bilingual -> Single-language (same 1.0x font scale & width)
+    {
+        const auto k_bil = make_key(DialogueLangMode::Bilingual, true, 40, 30, kBottomBarW, zh, en1);
+        const CachedDialogueHeight ch{true, 96.0f, k_bil};
+        const auto k_mono = make_key(DialogueLangMode::Translated, false, 40, 30, kBottomBarW, zh, "");
+        const float est_mono = estimate_dialogue_line_height(tag, zh, "", 40, 30, kBottomBarW);
+        DialogueBarTracker tr;
+        tr.begin_line(0, 3u, est_mono, ch, k_mono, true, 3000ULL, "<p>b2m</p>", zh, en1);
+        check(std::fabs(tr.slots[0].active_h - est_mono * tr.calib_ratio) < 1e-3f,
+              "R2-P1-01 (2): bilingual -> mono invalidates cached height");
+    }
+
+    // (3) Small font -> Large font (0.7x -> 1.6x, same bilingual mode & width)
+    {
+        const auto k_small = make_key(DialogueLangMode::Bilingual, true, 28, 21, kBottomBarW, zh, en1);
+        const CachedDialogueHeight ch{true, 68.0f, k_small};
+        const auto k_large = make_key(DialogueLangMode::Bilingual, true, 64, 48, kBottomBarW, zh, en1);
+        const float est_large = estimate_dialogue_line_height(tag, zh, en1, 64, 48, kBottomBarW);
+        DialogueBarTracker tr;
+        tr.begin_line(0, 4u, est_large, ch, k_large, true, 4000ULL, "<p>s2l</p>", zh, en1);
+        check(std::fabs(tr.slots[0].active_h - est_large * tr.calib_ratio) < 1e-3f,
+              "R2-P1-01 (3): small font -> large font invalidates cached height");
+    }
+
+    // (4) Large font -> Small font (1.6x -> 0.7x, same bilingual mode & width)
+    {
+        const auto k_large = make_key(DialogueLangMode::Bilingual, true, 64, 48, kBottomBarW, zh, en1);
+        const CachedDialogueHeight ch{true, 152.0f, k_large};
+        const auto k_small = make_key(DialogueLangMode::Bilingual, true, 28, 21, kBottomBarW, zh, en1);
+        const float est_small = estimate_dialogue_line_height(tag, zh, en1, 28, 21, kBottomBarW);
+        DialogueBarTracker tr;
+        tr.begin_line(0, 5u, est_small, ch, k_small, true, 5000ULL, "<p>l2s</p>", zh, en1);
+        check(std::fabs(tr.slots[0].active_h - est_small * tr.calib_ratio) < 1e-3f,
+              "R2-P1-01 (4): large font -> small font invalidates cached height");
+    }
+
+    // (5) Top (2160px) <-> Bottom (2640px) width switch
+    {
+        const auto k_bot = make_key(DialogueLangMode::Bilingual, true, 40, 30, kBottomBarW, zh, en1);
+        const CachedDialogueHeight ch_bot{true, 95.0f, k_bot};
+        const auto k_top = make_key(DialogueLangMode::Bilingual, true, 40, 30, kTopBarW, zh, en1);
+        const float est_top = estimate_dialogue_line_height(tag, zh, en1, 40, 30, kTopBarW);
+        DialogueBarTracker tr;
+        tr.begin_line(0, 6u, est_top, ch_bot, k_top, true, 6000ULL, "<p>b2t</p>", zh, en1);
+        check(std::fabs(tr.slots[0].active_h - est_top * tr.calib_ratio) < 1e-3f,
+              "R2-P1-01 (5a): bottom 2640px -> top 2160px width change invalidates cached height");
+
+        const CachedDialogueHeight ch_top{true, 128.0f, k_top};
+        const float est_bot = estimate_dialogue_line_height(tag, zh, en1, 40, 30, kBottomBarW);
+        tr.begin_line(0, 7u, est_bot, ch_top, k_bot, true, 7000ULL, "<p>t2b</p>", zh, en1);
+        check(std::fabs(tr.slots[0].active_h - est_bot * tr.calib_ratio) < 1e-3f,
+              "R2-P1-01 (5b): top 2160px -> bottom 2640px width change invalidates cached height");
+    }
+
+    // (6) Same translation, different original text
+    {
+        const auto k_en1 = make_key(DialogueLangMode::Bilingual, true, 40, 30, kBottomBarW, zh, en1);
+        const CachedDialogueHeight ch_en1{true, 96.0f, k_en1};
+        const auto k_en2 = make_key(DialogueLangMode::Bilingual, true, 40, 30, kBottomBarW, zh, en2);
+        const float est_en2 = estimate_dialogue_line_height(tag, zh, en2, 40, 30, kBottomBarW);
+        DialogueBarTracker tr;
+        tr.begin_line(0, 8u, est_en2, ch_en1, k_en2, true, 8000ULL, "<p>diff_en</p>", zh, en2);
+        check(std::fabs(tr.slots[0].active_h - est_en2 * tr.calib_ratio) < 1e-3f,
+              "R2-P1-01 (6): same translation + different original invalidates cached height");
+    }
+
+    // (7) Historical height strongly conflicting with current estimate (even if layout key matches!)
+    {
+        const auto k_same = make_key(DialogueLangMode::Bilingual, true, 64, 48, kBottomBarW, zh, en1);
+        const float est = estimate_dialogue_line_height(tag, zh, en1, 64, 48, kBottomBarW); // ~147.44
+        const CachedDialogueHeight ch_too_small{true, 52.0f, k_same};
+        const CachedDialogueHeight ch_too_large{true, 310.0f, k_same};
+        const CachedDialogueHeight ch_reasonable{true, 156.0f, k_same};
+        check(!is_cached_dialogue_height_usable(ch_too_small, k_same, est, 1.05f),
+              "R2-P1-01 (7a): cached height << current estimate rejected by sanity ratio");
+        check(!is_cached_dialogue_height_usable(ch_too_large, k_same, est, 1.05f),
+              "R2-P1-01 (7b): cached height >> current estimate rejected by sanity ratio");
+        check(is_cached_dialogue_height_usable(ch_reasonable, k_same, est, 1.05f),
+              "R2-P1-01 (7c): matching key + consistent cached height validly accepted");
+
+        DialogueBarTracker tr;
+        tr.begin_line(0, 9u, est, ch_too_small, k_same, true, 9000ULL, "<p>c1</p>", zh, en1);
+        check(std::fabs(tr.slots[0].active_h - est * tr.calib_ratio) < 1e-3f,
+              "R2-P1-01 (7d): tracker falls back to estimate when cached height conflicts");
+        tr.begin_line(0, 10u, est, ch_reasonable, k_same, true, 10000ULL, "<p>c2</p>", zh, en1);
+        check(std::fabs(tr.slots[0].active_h - 156.0f) < 1e-3f,
+              "R2-P1-01 (7e): tracker reuses matching consistent cached height");
+    }
+}
+
+// R3 R2-P2-01: Horizontal menu space shortage degradation across legal coordinates, scales & preview toggles
+void test_12_r3_p201_horizontal_menu_degradation() {
+    using namespace vicehud_dialogue;
+    using namespace vicehud_bar;
+
+    auto police_clear = [](const MenuCardGeometry& mg, float px, float pw) {
+        if (!mg.show_police_preview) return true;
+        const float pol_l = px - 14.0f;
+        const float pol_r = px + pw + 18.0f;
+        return (mg.x >= pol_r + kMenuSideClearance - 0.5f) ||
+               (mg.x + mg.w <= pol_l - kMenuSideClearance + 0.5f);
+    };
+    auto lyrics_clear = [](const MenuCardGeometry& mg, float lx) {
+        if (!mg.show_lyrics_preview) return true;
+        const float lyr_l = lx;
+        const float lyr_r = lx + kMenuLyricsPreviewW;
+        return (mg.x >= lyr_r + kMenuSideClearance - 0.5f) ||
+               (mg.x + mg.w <= lyr_l - kMenuSideClearance + 0.5f);
+    };
+
+    // 12A. Exact R2 review reproduction:
+    //      police_x=86, police_font_scale=2.0 (strip_w=1456), lyrics_x=2000, lyrics_y=824
+    {
+        ViceConfig cfg;
+        cfg.police_x = 86.0f;
+        cfg.police_font_scale = 2.0f;
+        cfg.lyrics_x = 2000.0f;
+        cfg.lyrics_y = 824.0f;
+        cfg.clamp_all();
+        const float pw = std::min(1500.0f, 728.0f * std::max(1.0f, cfg.police_font_scale));
+        check(std::fabs(pw - 1456.0f) < 1e-3f, "R2-P2-01 repro: police_strip_w = 1456 at 2.0x");
+
+        for (bool wide : {false, true}) {
+            const float min_w = wide ? kMenuMinWidthWide : kMenuMinWidthCompact;
+            // Tab 1 (Lyrics tab): keeps Lyrics preview visible, hides Police preview, ZERO overlap!
+            auto mg_lyr = compute_menu_card_geometry(wide, cfg.police_x, pw, cfg.lyrics_x, 10, false, false,
+                                                     DialogueAnchor::Bottom, {}, true, true, 1);
+            check(!mg_lyr.show_police_preview && mg_lyr.show_lyrics_preview,
+                  "R2-P2-01 repro (Lyrics tab): keeps Lyrics preview, degrades Police preview");
+            check(mg_lyr.w >= min_w - 0.5f && lyrics_clear(mg_lyr, cfg.lyrics_x),
+                  "R2-P2-01 repro (Lyrics tab): readable menu width & zero overlap with lyrics at X=2000");
+
+            // Tab 2 (Police tab): keeps Police preview visible, hides Lyrics preview, ZERO overlap!
+            auto mg_pol = compute_menu_card_geometry(wide, cfg.police_x, pw, cfg.lyrics_x, 10, false, false,
+                                                     DialogueAnchor::Bottom, {}, true, true, 2);
+            check(mg_pol.show_police_preview && !mg_pol.show_lyrics_preview,
+                  "R2-P2-01 repro (Police tab): keeps Police preview, degrades Lyrics preview");
+            check(mg_pol.w >= min_w - 0.5f && police_clear(mg_pol, cfg.police_x, pw),
+                  "R2-P2-01 repro (Police tab): readable menu width & zero overlap with police strip");
+
+            // Tab 0 (General): degrades one side preview cleanly so menu has zero overlap
+            auto mg_gen = compute_menu_card_geometry(wide, cfg.police_x, pw, cfg.lyrics_x, 10, false, false,
+                                                     DialogueAnchor::Bottom, {}, true, true, 0);
+            check(mg_gen.w >= min_w - 0.5f && police_clear(mg_gen, cfg.police_x, pw) && lyrics_clear(mg_gen, cfg.lyrics_x),
+                  "R2-P2-01 repro (General tab): zero horizontal overlap with any visible preview");
+        }
+        // Real user config MUST remain untouched
+        check(std::fabs(cfg.police_x - 86.0f) < 1e-3f && std::fabs(cfg.police_font_scale - 2.0f) < 1e-3f &&
+                  std::fabs(cfg.lyrics_x - 2000.0f) < 1e-3f && std::fabs(cfg.lyrics_y - 824.0f) < 1e-3f,
+              "R2-P2-01 repro: real user config never mutated");
+    }
+
+    // 12B. Default layout preserves BOTH left & right previews without degradation
+    {
+        for (bool wide : {false, true}) {
+            auto mg = compute_menu_card_geometry(wide, 86.0f, 728.0f, 2480.0f, 10, false, true,
+                                                 DialogueAnchor::Bottom, {}, true, true, 0);
+            check(mg.show_police_preview && mg.show_lyrics_preview,
+                  "R2-P2-01 default: both left & right previews kept when center lane fits");
+            check(police_clear(mg, 86.0f, 728.0f) && lyrics_clear(mg, 2480.0f),
+                  "R2-P2-01 default: full side clearances respected");
+        }
+    }
+
+    // 12C. Full combinatorial sweep: 6 police_x x 5 scales x 5 lyrics_x x 2 menu widths x 4 preview toggle states x 3 tabs = 3,600 cases!
+    size_t hcases = 0;
+    size_t degraded_cases = 0;
+    const float pxs[]     = {20.f, 86.f, 400.f, 900.f, 1400.f, 1800.f};
+    const float pscales[] = {0.8f, 1.0f, 1.5f, 2.0f, 2.5f};
+    const float lxs[]     = {1400.f, 1800.f, 2000.f, 2480.f, 3000.f};
+
+    for (float px : pxs) {
+        for (float sc : pscales) {
+            const float pw = std::min(1500.0f, 728.0f * std::max(1.0f, sc));
+            for (float lx : lxs) {
+                for (bool wide : {false, true}) {
+                    const float min_w = wide ? kMenuMinWidthWide : kMenuMinWidthCompact;
+                    for (int mask = 0; mask < 4; ++mask) {
+                        const bool want_pol = (mask & 1) != 0;
+                        const bool want_lyr = (mask & 2) != 0;
+                        for (int tab : {0, 1, 2}) {
+                            auto mg = compute_menu_card_geometry(wide, px, pw, lx, 10, false, false,
+                                                                 DialogueAnchor::Bottom, {}, want_pol, want_lyr, tab);
+                            check(mg.x >= kMenuSafeLeft - 0.5f && mg.x + mg.w <= kMenuSafeRight + 0.5f,
+                                  "R2-P2-01 sweep: card strictly inside safe horizontal bounds");
+                            check(mg.w >= min_w - 0.5f,
+                                  "R2-P2-01 sweep: menu always meets minimum readable width");
+                            if (!want_pol) check(!mg.show_police_preview, "R2-P2-01 sweep: respects disabled police preview");
+                            if (!want_lyr) check(!mg.show_lyrics_preview, "R2-P2-01 sweep: respects disabled lyrics preview");
+                            check(police_clear(mg, px, pw), "R2-P2-01 sweep: zero overlap with kept police preview");
+                            check(lyrics_clear(mg, lx),     "R2-P2-01 sweep: zero overlap with kept lyrics preview");
+                            if ((want_pol && !mg.show_police_preview) || (want_lyr && !mg.show_lyrics_preview)) {
+                                ++degraded_cases;
+                            }
+                            ++hcases;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    check(hcases == 3600u && degraded_cases > 0u, "R2-P2-01 sweep: verified 3,600 combinations including active degradation");
+
+    // 12D. Single obstacle & extreme lane subtraction edge checks
+    {
+        auto mg = compute_menu_card_geometry(true, 1100.0f, 1600.0f, 2480.0f, 10, false, false,
+                                             DialogueAnchor::Bottom, {}, true, false, 2);
+        check(mg.show_police_preview && police_clear(mg, 1100.0f, 1600.0f) && mg.w >= kMenuMinWidthWide - 0.5f,
+              "R2-P2-01: wide single police obstacle still fits in left lane when >= min_w");
+        auto lane = find_widest_horizontal_lane(true, 900.0f, 3000.0f, false, 0.0f, 0.0f);
+        check(std::fabs(lane.width() - (900.0f - kMenuSafeLeft)) < 1.0f && lane.width() < kMenuMinWidthWide,
+              "R2-P2-01: find_widest_horizontal_lane identifies sub-minimum lanes accurately");
+    }
+    std::cout << "  [menu_preview horizontal sweep] verified " << hcases
+              << " (police_x x scale x lyrics_x x wide x toggles x tab) combinations ("
+              << degraded_cases << " degraded cleanly, 0 overlaps)\n";
+}
+
+// R3 R2-P2-02: Strict weak ordering, non-finite float safety, transitivity & permutation stability
+void test_13_r3_p202_strict_weak_ordering() {
+    using namespace vicehud_bar;
+
+    auto mk = [](int prio, int sub_prio, float gain, const char* asset, uint16_t slot,
+                 const char* key, uint32_t rem_ms, size_t idx) {
+        BottomScheduleCandidate c{};
+        c.prio = prio;
+        c.sub_prio = sub_prio;
+        c.gain = gain;
+        c.asset = asset;
+        c.slot = slot;
+        c.formatted = key;
+        c.display_key = key;
+        c.rem_ms = rem_ms;
+        c.user_index = idx;
+        return c;
+    };
+
+    // 13A. Exact R2 review reproduction: A=0.100000, B=0.100075, C=0.100150 (must NOT form cycle A < B < C < A!)
+    {
+        auto A = mk(2, 2, 0.100000f, "a", 1, "keyA", 2000, 0);
+        auto B = mk(2, 2, 0.100075f, "b", 2, "keyB", 2000, 1);
+        auto C = mk(2, 2, 0.100150f, "c", 3, "keyC", 2000, 2);
+        check(compare_gain_desc(C.gain, B.gain) < 0 && compare_gain_desc(B.gain, A.gain) < 0 &&
+                  compare_gain_desc(C.gain, A.gain) < 0,
+              "R2-P2-02 repro: deterministic gain comparison strictly orders C > B > A");
+        check(bottom_candidate_before(C, B) && bottom_candidate_before(B, A) && bottom_candidate_before(C, A),
+              "R2-P2-02 repro: transitive strict order C < B < A");
+        check(!bottom_candidate_before(A, B) && !bottom_candidate_before(B, C) && !bottom_candidate_before(A, C),
+              "R2-P2-02 repro: zero cycle (asymmetric)");
+    }
+
+    // 13B. Exhaustive strict-weak-ordering axiom verification over finite, equal, extreme & non-finite floats
+    {
+        const float qnan = std::numeric_limits<float>::quiet_NaN();
+        const float pinf = std::numeric_limits<float>::infinity();
+        const float ninf = -std::numeric_limits<float>::infinity();
+
+        std::vector<BottomScheduleCandidate> corpus = {
+            mk(2, 2, 0.100000f, "a", 1, "k01", 2000, 0),
+            mk(2, 2, 0.100000f, "b", 2, "k02", 2000, 1), // exact equal gain -> deterministic asset tie-break
+            mk(2, 2, 0.100075f, "c", 3, "k03", 2000, 2),
+            mk(2, 2, 0.100150f, "d", 4, "k04", 2000, 3),
+            mk(2, 2, 0.100000f, "a", 1, "k01", 2000, 4), // semantically identical duplicate
+            mk(2, 2, 0.100000f, "a", 1, "k01", 3500, 5), // tie broken by rem_ms
+            mk(2, 2, 0.0f,      "e", 5, "k05", 2000, 6),
+            mk(2, 2, -0.0f,     "e", 5, "k05", 2000, 7), // -0.0f == +0.0f
+            mk(2, 2, -1.5f,     "f", 6, "k06", 2000, 8),
+            mk(2, 2, 1e9f,      "g", 7, "k07", 2000, 9),
+            mk(2, 2, -1e9f,     "h", 8, "k08", 2000, 10),
+            mk(2, 2, qnan,      "n1", 9, "k09", 2000, 11),
+            mk(2, 2, qnan,      "n2", 10, "k10", 2000, 12),
+            mk(2, 2, pinf,      "p1", 11, "k11", 2000, 13),
+            mk(2, 2, ninf,      "m1", 12, "k12", 2000, 14),
+            mk(1, 1, qnan,      "hi", 13, "k13", 2000, 15), // higher prio beats lower prio even with NaN gain
+        };
+
+        auto equiv = [](const BottomScheduleCandidate& x, const BottomScheduleCandidate& y) {
+            return !bottom_candidate_before(x, y) && !bottom_candidate_before(y, x);
+        };
+
+        const size_t N = corpus.size();
+        for (size_t i = 0; i < N; ++i) {
+            check(!bottom_candidate_before(corpus[i], corpus[i]), "R2-P2-02 axiom: irreflexivity");
+            for (size_t j = 0; j < N; ++j) {
+                const bool ij = bottom_candidate_before(corpus[i], corpus[j]);
+                const bool ji = bottom_candidate_before(corpus[j], corpus[i]);
+                check(!(ij && ji), "R2-P2-02 axiom: asymmetry");
+                for (size_t k = 0; k < N; ++k) {
+                    if (ij && bottom_candidate_before(corpus[j], corpus[k])) {
+                        check(bottom_candidate_before(corpus[i], corpus[k]), "R2-P2-02 axiom: transitivity");
+                    }
+                    if (equiv(corpus[i], corpus[j]) && equiv(corpus[j], corpus[k])) {
+                        check(equiv(corpus[i], corpus[k]), "R2-P2-02 axiom: transitivity of equivalence");
+                    }
+                }
+            }
+        }
+
+        // Non-finite floats MUST always sort strictly after every finite gain of the same prio/sub_prio
+        check(compare_gain_desc(qnan, pinf) == 0 && compare_gain_desc(pinf, ninf) == 0 &&
+                  compare_gain_desc(qnan, ninf) == 0,
+              "R2-P2-02: NaN, +Inf, -Inf form a single deterministic invalid-gain equivalence class");
+        check(compare_gain_desc(-1e9f, qnan) < 0 && compare_gain_desc(-1e9f, pinf) < 0 &&
+                  compare_gain_desc(-1e9f, ninf) < 0,
+              "R2-P2-02: all finite gains rank strictly above non-finite floats");
+        check(compare_gain_desc(0.0f, -0.0f) == 0, "R2-P2-02: +0.0f and -0.0f are equivalent");
+    }
+
+    // 13C. Permutation stability across ALL 6! = 720 input permutations (including A/B/C, equal gain, NaN, +Inf)
+    {
+        const float qnan = std::numeric_limits<float>::quiet_NaN();
+        const float pinf = std::numeric_limits<float>::infinity();
+        const std::vector<BottomScheduleCandidate> base = {
+            mk(2, 2, 0.100000f, "a", 1, "kA", 2000, 0),
+            mk(2, 2, 0.100000f, "a2", 2, "kA2", 2000, 1), // exact equal gain to A, tie-broken by asset "a" < "a2"
+            mk(2, 2, 0.100075f, "b", 3, "kB", 2000, 2),
+            mk(2, 2, 0.100150f, "c", 4, "kC", 2000, 3),
+            mk(2, 2, qnan,      "z_nan", 5, "kNaN", 2000, 4),
+            mk(2, 2, pinf,      "z_inf", 6, "kInf", 2000, 5),
+        };
+        const std::vector<std::string> expected_sorted_assets = {"c", "b", "a", "a2", "z_inf", "z_nan"};
+        const std::string expected_sig = join_dialogue_display_keys({"kC", "kB"});
+
+        std::vector<size_t> perm(base.size());
+        std::iota(perm.begin(), perm.end(), 0u);
+        size_t perm_count = 0;
+        BottomPresenterState empty_own{};
+        do {
+            std::vector<BottomScheduleCandidate> v;
+            v.reserve(base.size());
+            for (size_t idx : perm) v.push_back(base[idx]);
+
+            auto sorted = v;
+            std::sort(sorted.begin(), sorted.end(), bottom_candidate_before);
+            for (size_t i = 0; i < sorted.size(); ++i) {
+                check(sorted[i].asset == expected_sorted_assets[i],
+                      "R2-P2-02 perm: sorted asset sequence identical across all 720 permutations");
+            }
+
+            auto sched = evaluate_bottom_schedule(v, empty_own, 2, false, false, 1000ULL);
+            check(sched.should_submit && sched.desired_sig == expected_sig,
+                  "R2-P2-02 perm: evaluate_bottom_schedule deterministic across all 720 permutations");
+            ++perm_count;
+        } while (std::next_permutation(perm.begin(), perm.end()));
+        check(perm_count == 720u, "R2-P2-02 perm: verified all 6! = 720 permutations");
+    }
+}
+
 } // namespace
 
 int main() try {
@@ -906,7 +1321,10 @@ int main() try {
     test_08_r2_p102_display_identity_scheduler();
     test_09_r2_p103_menu_preview_collision_avoidance();
     test_10_r2_p201_semantic_preview_pairing();
-    std::cout << "PASS all v0.13.0 R2 dialogue, story matrix, standalone bar, collision-free menu, display identity, recovery & liveness tests\n";
+    test_11_r3_p101_height_cache_invalidation();
+    test_12_r3_p201_horizontal_menu_degradation();
+    test_13_r3_p202_strict_weak_ordering();
+    std::cout << "PASS all v0.13.0 R3 dialogue, story matrix, standalone bar, height cache, vertical+horizontal menu, strict weak ordering, recovery & liveness tests\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

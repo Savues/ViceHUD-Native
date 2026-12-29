@@ -1587,7 +1587,7 @@ class PoliceCardBridge {
     struct RealLine {
         std::string zh;
         std::string en;
-        float h = 0.0f;
+        vicehud_bar::CachedDialogueHeight cached_h{};
     };
     std::vector<RealLine> recent_police_;
     std::vector<RealLine> recent_npc_;
@@ -1649,15 +1649,20 @@ class PoliceCardBridge {
         for (const auto& e : vec) {
             if (e.zh == zh && e.en == en) return;
         }
-        vec.push_back({zh, en, 0.0f});
+        vec.push_back({zh, en, {}});
         if (vec.size() > 24u) vec.erase(vec.begin());
     }
 
-    void remember_dialogue_height(const std::string& primary, float h) {
-        if (primary.empty() || !vicehud_lyric::is_valid_measured_height(h)) return;
+    void remember_dialogue_height(const std::string& raw_zh,
+                                  const std::string& raw_en,
+                                  const vicehud_bar::DialogueHeightCacheKey& layout_key,
+                                  float h) {
+        if ((raw_zh.empty() && raw_en.empty()) || !vicehud_lyric::is_valid_measured_height(h)) return;
         for (auto& e : recent_npc_) {
-            if (e.zh == primary || e.en == primary) {
-                e.h = h;
+            if (e.zh == raw_zh && e.en == raw_en) {
+                e.cached_h.valid = true;
+                e.cached_h.height = h;
+                e.cached_h.key = layout_key;
                 return;
             }
         }
@@ -1930,7 +1935,9 @@ class PoliceCardBridge {
                         need_dlg_reflow = true;
                     }
                     if (valid_h) {
-                        remember_dialogue_height(dlg_bar_.slots[i].last_primary, mh);
+                        remember_dialogue_height(dlg_bar_.slots[i].last_raw_zh,
+                                                 dlg_bar_.slots[i].last_raw_en,
+                                                 dlg_bar_.slots[i].last_layout_key, mh);
                     }
                 }
             }
@@ -2330,7 +2337,7 @@ public:
         std::string tag_hex;
         std::string text;
         std::string en;
-        float h_hint = 0.0f;
+        vicehud_bar::CachedDialogueHeight cached_h{};
     };
 
     bool is_dialogue_bar_visible() const { return dlg_bar_.any_visible(); }
@@ -2388,16 +2395,28 @@ public:
                 en_sz, "#CBD5E1", txt.secondary, txt.want_bilingual, VH_HTML_CAP - 1);
             if (built.html.empty()) continue;
 
+            vicehud_bar::DialogueHeightCacheKey hkey{};
+            hkey.lang_mode      = eff.lang_mode;
+            hkey.want_bilingual = txt.want_bilingual && !built.kept_en.empty();
+            hkey.main_sz        = main_sz;
+            hkey.en_sz          = en_sz;
+            hkey.box_w          = box_w;
+            hkey.tag            = ln.tag;
+            hkey.primary        = built.kept_text;
+            hkey.secondary      = built.kept_en;
+
             const bool width_changed = (std::fabs(s.w - box_w) > 0.5f);
-            const bool html_changed = (built.html != st.last_html) || width_changed;
-            const bool fresh = (!st.visible || html_changed);
-            if (html_changed) {
+            const bool key_changed   = !st.last_layout_key.matches(hkey);
+            const bool html_changed  = (built.html != st.last_html) || width_changed || key_changed;
+            const bool fresh         = (!st.visible || html_changed);
+            if (fresh) {
                 s.w = box_w;
                 copy_cstr(s.html, sizeof(s.html), built.html);
                 s.html_seq++;
                 const float est_h = vicehud_bar::estimate_dialogue_line_height(
                     ln.tag, built.kept_text, built.kept_en, main_sz, en_sz, box_w);
-                dlg_bar_.begin_line(i, s.html_seq, est_h, ln.h_hint, menu_mode_, now, built.html, txt.primary);
+                dlg_bar_.begin_line(i, s.html_seq, est_h, ln.cached_h, hkey,
+                                    menu_mode_, now, built.html, ln.text, ln.en);
             } else {
                 st.visible = true;
             }
@@ -3308,10 +3327,11 @@ public:
         for (int r : {0, 3, 8, 9, 10, 11}) {
             shadow_mb_.rects[r].flags = VH_RF_OWNED_BY_TEXT;
         }
-        // Clear non-menu slots initially
+        // Clear non-menu slots initially and reset dialogue bar tracker so menu preview re-validates layout keys cleanly
         for (int sl : {6, 7, VH_BILINGUAL_SLOT, VH_BILINGUAL_SLOT2, VH_PILL_SLOT, VH_MENU_ROW_SLOT3, VH_MENU_ROW_SLOT4}) {
             shadow_mb_.texts[sl].flags = 0;
         }
+        dlg_bar_.reset_all();
         have_last_flushed_ = false;
         pthread_mutex_unlock(&mb_mtx_);
     }
@@ -3392,16 +3412,16 @@ public:
             prev_items.reserve(2);
             if (menu_line_npc_ >= 0 && static_cast<size_t>(menu_line_npc_) < recent_npc_.size()) {
                 const auto& r1 = recent_npc_[static_cast<size_t>(menu_line_npc_)];
-                prev_items.push_back({g_lang.tag_npc, "#86EFAC", r1.zh, r1.en, r1.h});
+                prev_items.push_back({g_lang.tag_npc, "#86EFAC", r1.zh, r1.en, r1.cached_h});
                 if (menu_line_npc2_ >= 0 && static_cast<size_t>(menu_line_npc2_) < recent_npc_.size()) {
                     const auto& r2 = recent_npc_[static_cast<size_t>(menu_line_npc2_)];
-                    prev_items.push_back({g_lang.tag_radio, "#FCD34D", r2.zh, r2.en, r2.h});
+                    prev_items.push_back({g_lang.tag_radio, "#FCD34D", r2.zh, r2.en, r2.cached_h});
                 } else {
                     const auto p2 = vicehud_bar::resolve_fallback_preview_pair(
                         g_lang.custom_loaded, g_lang.active_code,
                         kFbNpcHans[fb_npc2_], kFbNpcHant[fb_npc2_], kFbNpcEn[fb_npc2_],
                         g_lang.prev_bil_line2, vicehud_bar::kCanonicalPrevBil2En);
-                    prev_items.push_back({g_lang.tag_radio, "#FCD34D", p2.primary, p2.en, 0.0f});
+                    prev_items.push_back({g_lang.tag_radio, "#FCD34D", p2.primary, p2.en, {}});
                 }
             } else {
                 const auto p1 = vicehud_bar::resolve_fallback_preview_pair(
@@ -3412,8 +3432,8 @@ public:
                     g_lang.custom_loaded, g_lang.active_code,
                     kFbNpcHans[fb_npc2_], kFbNpcHant[fb_npc2_], kFbNpcEn[fb_npc2_],
                     g_lang.prev_bil_line2, vicehud_bar::kCanonicalPrevBil2En);
-                prev_items.push_back({g_lang.tag_npc, "#86EFAC", p1.primary, p1.en, 0.0f});
-                prev_items.push_back({g_lang.tag_radio, "#FCD34D", p2.primary, p2.en, 0.0f});
+                prev_items.push_back({g_lang.tag_npc, "#86EFAC", p1.primary, p1.en, {}});
+                prev_items.push_back({g_lang.tag_radio, "#FCD34D", p2.primary, p2.en, {}});
             }
             set_dialogue_bar(prev_items, 60000u, now, &prev_eff);
             const bool pvis[2] = {dlg_bar_.slots[0].visible, dlg_bar_.slots[1].visible};
@@ -3429,10 +3449,13 @@ public:
             dlg_bar_.reset_all();
         }
 
-        // 2. Center Native 4K Adaptive Menu Card (10-row layout, collision-free with side & real dialogue preview bounds)
+        // 2. Center Native 4K Adaptive Menu Card (vertical & horizontal collision-free, R2 P1-03 + R3 R2-P2-01)
+        const bool want_pol_prev = cfg_.enabled;
+        const bool want_lyr_prev = cfg_.enabled && cfg_.lyrics_enabled;
         const auto mg = vicehud_bar::compute_menu_card_geometry(
             g_lang.wide_menu, cfg_.police_x, police_strip_w(), cfg_.lyrics_x,
-            ms.visible_count, ms.has_peek_next, show_dlg_prev, prev_eff.effective_anchor, dlg_prev_bounds);
+            ms.visible_count, ms.has_peek_next, show_dlg_prev, prev_eff.effective_anchor,
+            dlg_prev_bounds, want_pol_prev, want_lyr_prev, ms.tab);
         const auto win = vicehud_bar::slice_menu_window(
             ms.row, ms.total_rows, ms.scroll, ms.visible_count, mg.max_visible_rows);
         const float footer_y = mg.y + mg.h - mg.footer_h;
@@ -3498,7 +3521,7 @@ public:
         set_txt(kTacticalSlot, ftr, mg.x + 36.0f, footer_y + 14.0f, mg.w - 72.0f, 1.0f, 0u);
 
         // 6. Left Live Preview (Police Card slot 0 [rects 0,3] + Tactical Status Pill slot 14 [rects 10,11])
-        if (cfg_.enabled) {
+        if (want_pol_prev && mg.show_police_preview) {
             const int pol_sz = scale_sz(29, cfg_.police_font_scale);
             const int pol_en_sz = std::max(18, scale_sz(22, cfg_.police_font_scale));
             const float pw = police_strip_w();
@@ -3559,7 +3582,7 @@ public:
         }
 
         // 6. Right Live Preview (Scrolling Lyrics slots 3..5 + Song Banner slot 8; preserves v0.12.1 adaptive layout!)
-        if (cfg_.enabled && cfg_.lyrics_enabled) {
+        if (want_lyr_prev && mg.show_lyrics_preview) {
             const float ls = cfg_.lyrics_font_scale;
             if (cfg_.lyrics_banner) {
                 int t_sz = scale_sz(26, ls), s_sz = scale_sz(20, ls);
@@ -5449,7 +5472,8 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
 
         // ---- v0.11.0-m1 NPC Placement Engine (Bar default vs Single-NPC Hybrid Overhead on GFx slot 10) ----
         std::sort(audible_npcs.begin(), audible_npcs.end(), [](const AudibleNpc& a, const AudibleNpc& b) {
-            if (std::fabs(a.sort_g - b.sort_g) > 1e-4f) return a.sort_g > b.sort_g;
+            const int gcmp = vicehud_bar::compare_gain_desc(a.sort_g, b.sort_g);
+            if (gcmp != 0) return gcmp < 0;
             if (a.hit->asset != b.hit->asset) return a.hit->asset < b.hit->asset;
             return a.hit->slot < b.hit->slot;
         });
@@ -5675,7 +5699,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                 std::vector<PoliceCardBridge::BilBottomLine> bil_items;
                 bil_items.reserve(picked.size());
                 for (const auto* pc : picked) {
-                    bil_items.push_back({pc->tag, pc->tag_hex, pc->text, pc->en, 0.0f});
+                    bil_items.push_back({pc->tag, pc->tag_hex, pc->text, pc->en, {}});
                 }
                 card.set_dialogue_bar(bil_items, submit_dur, now);
                 own_bar.own_prio = primary->prio;

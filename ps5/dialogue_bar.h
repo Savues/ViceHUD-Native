@@ -132,6 +132,50 @@ inline DialogueBarLayout solve_dialogue_bar_layout(vicehud_dialogue::DialogueAnc
     return out;
 }
 
+// Complete layout signature required for a cached historical measured height to be valid in preview mode (R3 R2-P1-01).
+struct DialogueHeightCacheKey {
+    vicehud_dialogue::DialogueLangMode lang_mode = vicehud_dialogue::DialogueLangMode::Translated;
+    bool want_bilingual = false;
+    int main_sz = 0;
+    int en_sz = 0;
+    float box_w = 0.0f;
+    std::string tag;
+    std::string primary;
+    std::string secondary;
+
+    bool matches(const DialogueHeightCacheKey& o) const noexcept {
+        return lang_mode == o.lang_mode &&
+               want_bilingual == o.want_bilingual &&
+               main_sz == o.main_sz &&
+               en_sz == o.en_sz &&
+               std::fabs(box_w - o.box_w) <= 0.5f &&
+               tag == o.tag &&
+               primary == o.primary &&
+               secondary == o.secondary;
+    }
+};
+
+struct CachedDialogueHeight {
+    bool valid = false;
+    float height = 0.0f;
+    DialogueHeightCacheKey key{};
+};
+
+// Validates whether a cached historical height can safely be reused for the current layout.
+// Rejects on ANY layout mismatch (lang_mode, bilingual flag, font sizes, box width, tag, primary, secondary)
+// OR if the cached height conflicts strongly with the current calibrated estimate (ratio outside [0.65, 1.55]).
+inline bool is_cached_dialogue_height_usable(const CachedDialogueHeight& cached,
+                                             const DialogueHeightCacheKey& current_key,
+                                             float current_est_h,
+                                             float calib_ratio = 1.05f) noexcept {
+    if (!cached.valid || !vicehud_lyric::is_valid_measured_height(cached.height)) return false;
+    if (!cached.key.matches(current_key)) return false;
+    const float expected = std::max(32.0f, current_est_h) * std::clamp(calib_ratio, 0.85f, 1.35f);
+    const float ratio = cached.height / expected;
+    if (!std::isfinite(ratio) || ratio < 0.65f || ratio > 1.55f) return false;
+    return true;
+}
+
 // Pure measure-before-reveal & stale-measurement-rejection state machine for slots 0..1.
 struct DialogueSlotState {
     bool visible = false;
@@ -143,7 +187,9 @@ struct DialogueSlotState {
     float est_h = 92.0f;
     float active_h = 92.0f;
     std::string last_html;
-    std::string last_primary;
+    std::string last_raw_zh;
+    std::string last_raw_en;
+    DialogueHeightCacheKey last_layout_key{};
 
     void reset() {
         visible = false;
@@ -155,7 +201,9 @@ struct DialogueSlotState {
         est_h = 92.0f;
         active_h = 92.0f;
         last_html.clear();
-        last_primary.clear();
+        last_raw_zh.clear();
+        last_raw_en.clear();
+        last_layout_key = DialogueHeightCacheKey{};
     }
 };
 
@@ -173,20 +221,26 @@ struct DialogueBarTracker {
         return (slots[0].visible && slots[0].pending) || (slots[1].visible && slots[1].pending);
     }
 
-    void begin_line(int i, uint32_t html_seq, float est_h, float h_hint,
+    void begin_line(int i, uint32_t html_seq, float est_h,
+                    const CachedDialogueHeight& cached_h,
+                    const DialogueHeightCacheKey& layout_key,
                     bool preview_mode, uint64_t now_ms,
-                    const std::string& html, const std::string& primary) {
+                    const std::string& html,
+                    const std::string& raw_zh,
+                    const std::string& raw_en) {
         auto& st = slots[i];
         st.visible = true;
         st.expected_html_seq = html_seq;
         st.est_h = std::max(32.0f, est_h);
         st.last_html = html;
-        st.last_primary = primary;
+        st.last_raw_zh = raw_zh;
+        st.last_raw_en = raw_en;
+        st.last_layout_key = layout_key;
         if (preview_mode) {
             st.pending = false;
             st.revealed = true;
-            st.active_h = (h_hint > 20.0f && h_hint < vicehud_lyric::kMaxMeasuredHeightPx)
-                ? h_hint
+            st.active_h = is_cached_dialogue_height_usable(cached_h, layout_key, st.est_h, calib_ratio)
+                ? cached_h.height
                 : (st.est_h * calib_ratio);
         } else {
             st.pending = true;
@@ -257,8 +311,14 @@ struct DialogueBarTracker {
     }
 };
 
-// ---- Pure 10-Row Adaptive Menu Card Geometry (collision-free with real dialogue preview bounds, R2 P1-03) ----
+// ---- Pure 10-Row Adaptive Menu Card Geometry (vertical + horizontal preview collision avoidance, R2 P1-03 + R3 R2-P2-01) ----
 inline constexpr std::array<int, 5> kMenuRowSlots = {1, 2, 11, VH_MENU_ROW_SLOT3, VH_MENU_ROW_SLOT4};
+inline constexpr float kMenuSafeLeft         = 48.0f;
+inline constexpr float kMenuSafeRight        = 3792.0f;
+inline constexpr float kMenuSideClearance    = 36.0f;
+inline constexpr float kMenuLyricsPreviewW   = 1284.0f;
+inline constexpr float kMenuMinWidthCompact  = 820.0f;
+inline constexpr float kMenuMinWidthWide     = 920.0f;
 inline constexpr float kMenuSafeTop          = 48.0f;
 inline constexpr float kMenuSafeBot          = 2112.0f;
 inline constexpr float kMenuPreviewClearance = 24.0f;
@@ -299,6 +359,56 @@ inline DialoguePreviewBounds compute_dialogue_preview_bounds(const DialogueBarLa
     return b;
 }
 
+struct HorizontalLane {
+    float left = kMenuSafeLeft;
+    float right = kMenuSafeRight;
+    float width() const noexcept { return std::max(0.0f, right - left); }
+};
+
+inline HorizontalLane find_widest_horizontal_lane(bool has_obs1, float o1_l, float o1_r,
+                                                  bool has_obs2, float o2_l, float o2_r) noexcept {
+    struct Span { float l; float r; };
+    Span spans[4] = {{kMenuSafeLeft, kMenuSafeRight}, {}, {}, {}};
+    int count = 1;
+
+    auto subtract_obs = [&](float ol, float or_) {
+        if (or_ <= ol) return;
+        Span next[4]{};
+        int ncnt = 0;
+        for (int i = 0; i < count; ++i) {
+            const float a = spans[i].l;
+            const float b = spans[i].r;
+            if (or_ <= a || ol >= b) {
+                if (ncnt < 4) next[ncnt++] = {a, b};
+            } else {
+                if (ol > a && ncnt < 4) next[ncnt++] = {a, ol};
+                if (b > or_ && ncnt < 4) next[ncnt++] = {or_, b};
+            }
+        }
+        count = ncnt;
+        for (int i = 0; i < count; ++i) spans[i] = next[i];
+    };
+
+    if (has_obs1) subtract_obs(o1_l, o1_r);
+    if (has_obs2) subtract_obs(o2_l, o2_r);
+
+    HorizontalLane best{kMenuSafeLeft, kMenuSafeLeft};
+    float best_w = -1.0f;
+    float best_center_dist = 1e9f;
+    for (int i = 0; i < count; ++i) {
+        const float ql = std::ceil(spans[i].l);
+        const float qr = std::floor(spans[i].r);
+        const float w = qr - ql;
+        const float cdist = std::fabs((ql + qr) * 0.5f - 1920.0f);
+        if (w > best_w + 0.5f || (std::fabs(w - best_w) <= 0.5f && cdist < best_center_dist)) {
+            best_w = w;
+            best_center_dist = cdist;
+            best = {ql, std::max(ql, qr)};
+        }
+    }
+    return best;
+}
+
 struct MenuCardGeometry {
     float x = 1140.0f;
     float y = 470.0f;
@@ -312,6 +422,8 @@ struct MenuCardGeometry {
     int max_visible_rows = 10;
     bool allow_peek = true;
     bool placed_below_preview = false;
+    bool show_police_preview = true;
+    bool show_lyrics_preview = true;
 };
 
 inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
@@ -322,14 +434,64 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
                                                    bool has_peek_next,
                                                    bool dialogue_preview_active,
                                                    vicehud_dialogue::DialogueAnchor dialogue_anchor,
-                                                   DialoguePreviewBounds preview_bounds = {}) noexcept {
+                                                   DialoguePreviewBounds preview_bounds = {},
+                                                   bool want_police_preview = true,
+                                                   bool want_lyrics_preview = true,
+                                                   int active_tab = 0) noexcept {
     MenuCardGeometry g{};
-    const float base_w = wide_menu ? 1460.0f : 1320.0f;
-    const float left_lim = std::max(60.0f, police_x + police_strip_w + 36.0f);
-    const float right_lim = std::max(left_lim + 620.0f, lyrics_x - 36.0f);
-    g.w = std::min(base_w, std::max(820.0f, right_lim - left_lim));
-    g.x = std::floor(left_lim + std::max(0.0f, right_lim - left_lim - g.w) * 0.5f);
-    g.x = std::min(g.x, 3840.0f - g.w - 24.0f);
+    const float pref_w = wide_menu ? 1460.0f : 1320.0f;
+    const float min_w  = wide_menu ? kMenuMinWidthWide : kMenuMinWidthCompact;
+
+    // Exact horizontal obstacle spans (including hug-strip margins + side clearance)
+    const float px = std::isfinite(police_x) ? std::clamp(police_x, 0.0f, 3840.0f) : 86.0f;
+    const float pw = std::isfinite(police_strip_w) ? std::clamp(police_strip_w, 200.0f, 1600.0f) : 728.0f;
+    const float lx = std::isfinite(lyrics_x) ? std::clamp(lyrics_x, 0.0f, 3840.0f) : 2480.0f;
+    const float pol_obs_l = std::max(0.0f, px - 14.0f - kMenuSideClearance);
+    const float pol_obs_r = std::min(3840.0f, px + pw + 18.0f + kMenuSideClearance);
+    const float lyr_obs_l = std::max(0.0f, lx - kMenuSideClearance);
+    const float lyr_obs_r = std::min(3840.0f, lx + kMenuLyricsPreviewW + kMenuSideClearance);
+
+    // Tiered horizontal degradation (R3 R2-P2-01): prioritize menu readability without modifying user config!
+    bool keep_pol = want_police_preview;
+    bool keep_lyr = want_lyrics_preview;
+    HorizontalLane lane = find_widest_horizontal_lane(keep_pol, pol_obs_l, pol_obs_r,
+                                                      keep_lyr, lyr_obs_l, lyr_obs_r);
+    if (lane.width() < min_w) {
+        if (want_police_preview && want_lyrics_preview) {
+            const HorizontalLane lane_pol_only = find_widest_horizontal_lane(true, pol_obs_l, pol_obs_r, false, 0.0f, 0.0f);
+            const HorizontalLane lane_lyr_only = find_widest_horizontal_lane(false, 0.0f, 0.0f, true, lyr_obs_l, lyr_obs_r);
+            const bool pol_fits = (lane_pol_only.width() >= min_w);
+            const bool lyr_fits = (lane_lyr_only.width() >= min_w);
+            if (pol_fits && lyr_fits) {
+                if (active_tab == 1) {
+                    keep_pol = false; keep_lyr = true; lane = lane_lyr_only;
+                } else if (active_tab == 2) {
+                    keep_pol = true; keep_lyr = false; lane = lane_pol_only;
+                } else if (lane_pol_only.width() >= lane_lyr_only.width()) {
+                    keep_pol = true; keep_lyr = false; lane = lane_pol_only;
+                } else {
+                    keep_pol = false; keep_lyr = true; lane = lane_lyr_only;
+                }
+            } else if (pol_fits) {
+                keep_pol = true; keep_lyr = false; lane = lane_pol_only;
+            } else if (lyr_fits) {
+                keep_pol = false; keep_lyr = true; lane = lane_lyr_only;
+            } else {
+                keep_pol = false; keep_lyr = false;
+                lane = {kMenuSafeLeft, kMenuSafeRight};
+            }
+        } else {
+            keep_pol = false; keep_lyr = false;
+            lane = {kMenuSafeLeft, kMenuSafeRight};
+        }
+    }
+
+    g.show_police_preview = keep_pol;
+    g.show_lyrics_preview = keep_lyr;
+    g.w = std::floor(std::min(pref_w, std::max(min_w, lane.width())));
+    g.w = std::min(g.w, lane.width());
+    g.x = std::floor(lane.left + std::max(0.0f, lane.width() - g.w) * 0.5f);
+    g.x = std::clamp(g.x, lane.left, std::max(lane.left, lane.right - g.w));
 
     const int eff_rows = std::max(1, visible_count);
     const int desired_blocks = std::clamp((eff_rows + (has_peek_next ? 1 : 0) + 1) / 2, 1, 5);
@@ -518,6 +680,37 @@ struct BottomScheduleResult {
     bool should_submit = false;
 };
 
+// Deterministic strict-weak-ordered gain comparison (R3 R2-P2-02).
+// Returns -1 if a ranks strictly before b, +1 if b ranks strictly before a, 0 if equivalent.
+// Equivalent to lexicographic descending order on the pure key:
+//   K(x) = (std::isfinite(x) ? 1 : 0, std::isfinite(x) ? (x == 0.0f ? 0.0f : x) : 0.0f)
+// Guarantees irreflexivity, asymmetry, transitivity, and equivalence transitivity across ALL IEEE-754 floats.
+// Non-finite floats (NaN, +/-Inf) always rank strictly below all finite gains and fall through to tie-breakers.
+inline int compare_gain_desc(float a, float b) noexcept {
+    const bool fa = std::isfinite(a);
+    const bool fb = std::isfinite(b);
+    if (fa != fb) return fa ? -1 : 1;
+    if (!fa) return 0;
+    const float va = (a == 0.0f) ? 0.0f : a;
+    const float vb = (b == 0.0f) ? 0.0f : b;
+    if (va > vb) return -1;
+    if (va < vb) return 1;
+    return 0;
+}
+
+inline bool bottom_candidate_before(const BottomScheduleCandidate& a,
+                                    const BottomScheduleCandidate& b) noexcept {
+    if (a.prio != b.prio) return a.prio < b.prio;
+    if (a.sub_prio != b.sub_prio) return a.sub_prio < b.sub_prio;
+    const int gcmp = compare_gain_desc(a.gain, b.gain);
+    if (gcmp != 0) return gcmp < 0;
+    if (a.asset != b.asset) return a.asset < b.asset;
+    if (a.slot != b.slot) return a.slot < b.slot;
+    if (a.display_key != b.display_key) return a.display_key < b.display_key;
+    if (a.formatted != b.formatted) return a.formatted < b.formatted;
+    return a.rem_ms > b.rem_ms;
+}
+
 inline BottomScheduleResult evaluate_bottom_schedule(std::vector<BottomScheduleCandidate> cands,
                                                      const BottomPresenterState& own,
                                                      size_t npc_max_lines,
@@ -525,13 +718,7 @@ inline BottomScheduleResult evaluate_bottom_schedule(std::vector<BottomScheduleC
                                                      bool block_for_story,
                                                      uint64_t now) {
     BottomScheduleResult res{};
-    std::sort(cands.begin(), cands.end(), [](const BottomScheduleCandidate& a, const BottomScheduleCandidate& b) {
-        if (a.prio != b.prio) return a.prio < b.prio;
-        if (a.sub_prio != b.sub_prio) return a.sub_prio < b.sub_prio;
-        if (std::fabs(a.gain - b.gain) > 1e-4f) return a.gain > b.gain;
-        if (a.asset != b.asset) return a.asset < b.asset;
-        return a.slot < b.slot;
-    });
+    std::sort(cands.begin(), cands.end(), bottom_candidate_before);
 
     const bool has_speech = (!cands.empty() && cands[0].prio <= 2);
     const size_t max_lines = (!cands.empty() && cands[0].prio == 2) ? npc_max_lines : 2u;
