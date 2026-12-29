@@ -620,6 +620,279 @@ void test_06_liveness_recovery_and_abi() {
     check(js.find("\"card_warning\":\"test warning\"") != std::string::npos, "6E: card_warning serialized");
 }
 
+// R2 P1-01: Actual call-sequencing regression for probe_process_confirmed_gone()
+void test_07_r2_p101_liveness_probe_order() {
+    using namespace vicehud_dialogue;
+
+    // 1. Pre-existing dirty errno=ESRCH MUST be cleared before invoking probe
+    errno = ESRCH;
+    int seen_errno_at_entry = -1;
+    int out_rc = 0, out_err = -1;
+    bool gone_stale = probe_process_confirmed_gone([&]() -> int {
+        seen_errno_at_entry = errno;
+        return -1; // does NOT set errno -> must not falsely inherit stale ESRCH!
+    }, &out_rc, &out_err);
+    check(seen_errno_at_entry == 0, "P1-01: errno is reset to 0 before probe call");
+    check(!gone_stale && out_rc == -1 && out_err == 0, "P1-01: stale pre-call ESRCH never causes false exit");
+
+    // 2. Probe sets errno=ESRCH DURING call -> must be observed AFTER probe returns!
+    errno = 0;
+    bool gone_esrch = probe_process_confirmed_gone([&]() -> int {
+        errno = ESRCH;
+        return -1;
+    }, &out_rc, &out_err);
+    check(gone_esrch && out_rc == -1 && out_err == ESRCH, "P1-01: post-call ESRCH reliably detected");
+
+    // 3. Probe sets EPERM or EINTR -> must NOT falsely report process gone
+    bool gone_eperm = probe_process_confirmed_gone([&]() -> int { errno = EPERM; return -1; });
+    bool gone_eintr = probe_process_confirmed_gone([&]() -> int { errno = EINTR; return -1; });
+    check(!gone_eperm && !gone_eintr, "P1-01: EPERM/EINTR never report process gone");
+
+    // 4. Probe returns 0 (alive) even if errno had stale ESRCH before call
+    errno = ESRCH;
+    bool gone_ok = probe_process_confirmed_gone([&]() -> int { return 0; }, &out_rc, &out_err);
+    check(!gone_ok && out_rc == 0 && out_err == 0, "P1-01: alive process returns false cleanly");
+}
+
+// R2 P1-02: Complete display identity across dedup, sticky order, subset, minimum dwell, and submit
+void test_08_r2_p102_display_identity_scheduler() {
+    using namespace vicehud_dialogue;
+    using namespace vicehud_bar;
+
+    auto make_cand = [](size_t idx, int prio, float gain, uint16_t slot, uint32_t rem,
+                        const std::string& tag, const std::string& zh, const std::string& en,
+                        DialogueLangMode mode, bool eff_bilingual) {
+        const auto txt = resolve_dialogue_text(mode, zh, en);
+        const std::string fmt = "~HC_0x00~" + tag + ":~s~ " + txt.primary;
+        const std::string key = make_dialogue_display_key(mode, eff_bilingual, fmt, zh, en, true);
+        BottomScheduleCandidate c{};
+        c.prio = prio;
+        c.sub_prio = 0;
+        c.gain = gain;
+        c.slot = slot;
+        c.rem_ms = rem;
+        c.asset = "a" + std::to_string(idx);
+        c.formatted = fmt;
+        c.display_key = key;
+        c.user_index = idx;
+        return c;
+    };
+
+    // 8A. Bilingual: same role + same translation + DIFFERENT original -> distinct keys, NOT merged!
+    {
+        auto c0 = make_cand(0, 2, 0.80f, 1, 2500, "NPC", "嘿！", "Hey, watch it!", DialogueLangMode::Bilingual, true);
+        auto c1 = make_cand(1, 2, 0.70f, 2, 2500, "NPC", "嘿！", "Hey, over here!", DialogueLangMode::Bilingual, true);
+        check(c0.formatted == c1.formatted, "P1-02A: primary formatted matches");
+        check(c0.display_key != c1.display_key, "P1-02A: bilingual display_key distinguishes different originals");
+
+        BottomPresenterState own{};
+        auto r = evaluate_bottom_schedule({c0, c1}, own, 2, false, false, 1000ULL);
+        check(r.should_submit && r.picked_indices.size() == 2u,
+              "P1-02A: concurrent cues with same translation & different originals are NOT merged");
+
+        // Update active state to c0 alone; next cue is c1 (same zh, different en)
+        own.own_prio = 2;
+        own.own_keys = {c0.display_key};
+        own.own_display_sig = c0.display_key;
+        own.own_shown_ms = 1000ULL;
+        own.own_expire_ms = 4000ULL;
+
+        // Within 1400ms dwell -> held because c1 is a genuinely DIFFERENT line (not matched to own_keys[0])
+        auto r_dwell = evaluate_bottom_schedule({c1}, own, 1, true, false, 1500ULL);
+        check(r_dwell.hold_min_dwell && !r_dwell.should_submit,
+              "P1-02A: minimum dwell recognizes different original as a distinct line");
+
+        // After dwell expires -> MUST submit c1 so stale secondary "Hey, watch it!" is replaced!
+        auto r_swap = evaluate_bottom_schedule({c1}, own, 1, true, false, 2600ULL);
+        check(!r_swap.hold_min_dwell && r_swap.should_submit && r_swap.desired_sig == c1.display_key,
+              "P1-02A: submits updated secondary instead of keeping stale bilingual text");
+
+        // Subset check: active = [c0, c1]; incoming c2 (same zh, THIRD en) must NOT be treated as subset!
+        auto c2 = make_cand(2, 2, 0.75f, 3, 2500, "NPC", "嘿！", "Hey, stop!", DialogueLangMode::Bilingual, true);
+        own.own_keys = {c0.display_key, c1.display_key};
+        own.own_display_sig = join_dialogue_display_keys(own.own_keys);
+        auto r_not_sub = evaluate_bottom_schedule({c2}, own, 2, true, false, 2600ULL);
+        check(!r_not_sub.is_subset_of_current && r_not_sub.should_submit,
+              "P1-02A: different secondary text is NOT falsely suppressed as subset");
+
+        // Whereas incoming [c0] alone IS a true subset of [c0, c1]
+        auto r_sub = evaluate_bottom_schedule({c0}, own, 2, true, false, 2600ULL);
+        check(r_sub.is_subset_of_current && !r_sub.should_submit,
+              "P1-02A: identical bilingual cue remains suppressed as subset");
+
+        // Sticky order: active = [c1, c0]; when both remain active, c1 stays first even though c0 has higher gain!
+        own.own_keys = {c1.display_key, c0.display_key};
+        own.own_display_sig = join_dialogue_display_keys(own.own_keys);
+        auto r_sticky = evaluate_bottom_schedule({c0, c1}, own, 2, true, false, 2600ULL);
+        check(r_sticky.picked_indices.size() == 2u && r_sticky.picked_indices[0] == 1u &&
+              r_sticky.picked_indices[1] == 0u && !r_sticky.should_submit,
+              "P1-02A: sticky order preserves exact full bilingual identity");
+    }
+
+    // 8B. Bilingual: same original + DIFFERENT translation
+    {
+        auto c0 = make_cand(0, 2, 0.8f, 1, 2500, "NPC", "嘿！", "Hey!", DialogueLangMode::Bilingual, true);
+        auto c1 = make_cand(1, 2, 0.7f, 2, 2500, "NPC", "喂！", "Hey!", DialogueLangMode::Bilingual, true);
+        check(c0.display_key != c1.display_key, "P1-02B: same original + different translation -> distinct keys");
+        auto r = evaluate_bottom_schedule({c0, c1}, {}, 2, false, false, 1000ULL);
+        check(r.should_submit && r.picked_indices.size() == 2u, "P1-02B: both kept");
+    }
+
+    // 8C. Bilingual: missing original vs present original
+    {
+        auto c_no_en = make_cand(0, 3, 0.8f, 1, 2500, "Radio", "欢迎收听", "", DialogueLangMode::Bilingual, true);
+        auto c_no_en2 = make_cand(1, 3, 0.7f, 2, 2500, "Radio", "欢迎收听", "", DialogueLangMode::Bilingual, true);
+        auto c_en = make_cand(2, 3, 0.8f, 3, 2500, "Radio", "欢迎收听", "Welcome to the show", DialogueLangMode::Bilingual, true);
+        check(c_no_en.display_key == c_no_en2.display_key, "P1-02C: identical missing-original lines share key");
+        check(c_no_en.display_key != c_en.display_key, "P1-02C: missing original vs present original have distinct keys");
+
+        BottomPresenterState own{};
+        own.own_prio = 3;
+        own.own_keys = {c_no_en.display_key};
+        own.own_display_sig = c_no_en.display_key;
+        own.own_shown_ms = 1000ULL;
+        own.own_expire_ms = 4000ULL;
+        auto r = evaluate_bottom_schedule({c_en}, own, 2, true, false, 2000ULL);
+        check(r.should_submit, "P1-02C: adding original text triggers re-submit cleanly");
+    }
+
+    // 8D. Single-language modes (Translated & Original) + Native fallback when card unavailable
+    {
+        // Translated: different unused originals share identity -> no spurious re-submit
+        auto t0 = make_cand(0, 2, 0.8f, 1, 2500, "NPC", "嘿！", "Hey, watch it!", DialogueLangMode::Translated, false);
+        auto t1 = make_cand(1, 2, 0.8f, 2, 2500, "NPC", "嘿！", "Hey, over here!", DialogueLangMode::Translated, false);
+        check(t0.display_key == t1.display_key, "P1-02D: Translated mode ignores unused original differences");
+
+        // Bilingual requested, but effective_bilingual=false (card not installed -> native fallback)
+        auto nb0 = make_cand(0, 2, 0.8f, 1, 2500, "NPC", "嘿！", "Hey, watch it!", DialogueLangMode::Bilingual, false);
+        auto nb1 = make_cand(1, 2, 0.8f, 2, 2500, "NPC", "嘿！", "Hey, over here!", DialogueLangMode::Bilingual, false);
+        check(nb0.display_key == nb1.display_key, "P1-02D: native fallback keeps primary-only identity");
+
+        // Original mode: different originals are distinct; missing original falls back to translation
+        auto o0 = make_cand(0, 2, 0.8f, 1, 2500, "NPC", "嘿！", "Hey, watch it!", DialogueLangMode::Original, false);
+        auto o1 = make_cand(1, 2, 0.8f, 2, 2500, "NPC", "嘿！", "Hey, over here!", DialogueLangMode::Original, false);
+        auto o_miss = make_cand(2, 2, 0.8f, 3, 2500, "NPC", "嘿！", "", DialogueLangMode::Original, false);
+        check(o0.display_key != o1.display_key && o0.display_key != o_miss.display_key,
+              "P1-02D: Original mode distinguishes originals and handles missing original fallback");
+    }
+}
+
+// R2 P1-03: Menu card preview collision avoidance across custom Y, scale, gap, bilingual & row counts
+void test_09_r2_p103_menu_preview_collision_avoidance() {
+    using namespace vicehud_dialogue;
+    using namespace vicehud_bar;
+
+    // 9A. Exact R1 review reproduction: 10-row menu + custom Y=900 (preview Y=900..1094) -> ZERO overlap!
+    {
+        ViceConfig cfg;
+        cfg.dialogue_renderer = "custom";
+        cfg.dialogue_pos_preset = "custom";
+        cfg.dialogue_bar_y = 900.0f;
+        cfg.bilingual_font_scale = 1.0f;
+        cfg.bilingual_line_gap = 12.0f;
+        auto eff = cfg.effective_dialogue(true, true);
+        check(std::fabs(eff.effective_y - 900.0f) < 1e-3f && eff.effective_anchor == DialogueAnchor::Top,
+              "P1-03 repro: real config Y=900 preserved");
+
+        bool vis[2] = {true, true};
+        float hs[2] = {91.0f, 91.0f};
+        auto lay = solve_dialogue_bar_layout(eff.effective_anchor, eff.effective_y,
+                                             cfg.bilingual_font_scale, cfg.bilingual_line_gap, vis, hs);
+        auto pb = compute_dialogue_preview_bounds(lay, vis, hs, false);
+        auto mg = compute_menu_card_geometry(false, 110.0f, 728.0f, 2480.0f, 10, false, true, eff.effective_anchor, pb);
+        const bool clear_above = (mg.y + mg.h <= pb.top - kMenuPreviewClearance + 0.5f);
+        const bool clear_below = (mg.y >= pb.bottom + kMenuPreviewClearance - 0.5f);
+        check(clear_above || clear_below, "P1-03 repro: 10-row menu avoids custom Y=900 preview completely");
+        check(mg.y >= kMenuSafeTop - 0.5f && mg.y + mg.h <= kMenuSafeBot + 0.5f, "P1-03 repro: stays inside stage safe bounds");
+        for (int r = 0; r < 10; ++r) {
+            auto win = slice_menu_window(r, 10, 0, 10, mg.max_visible_rows);
+            check(r >= win.scroll && r < win.scroll + win.visible_count, "P1-03 repro: selected row always visible in sliced window");
+        }
+    }
+
+    // 9B. Full combinatorial sweep: 14 positions x 4 scales x 3 gaps x 2 lang modes x 4 row counts x 2 backdrop states = 2,688 cases!
+    size_t cases = 0;
+    const float ys[] = {120.f, 150.f, 260.f, 450.f, 700.f, 900.f, 1079.f, 1080.f, 1250.f, 1500.f, 1750.f, 1950.f, 2100.f, 2145.f};
+    const float scales[] = {0.70f, 1.00f, 1.30f, 1.60f};
+    const float gaps[] = {0.0f, 12.0f, 25.0f};
+    const int row_counts[] = {4, 5, 7, 10};
+
+    for (float y : ys) {
+        const DialogueAnchor anc = (y < kTopAnchorSplitY) ? DialogueAnchor::Top : DialogueAnchor::Bottom;
+        const float box_w = bar_w_for_anchor(anc);
+        for (float sc : scales) {
+            const int main_sz = std::clamp(static_cast<int>(std::lround(40.0f * sc)), 12, 96);
+            const int en_sz   = std::clamp(static_cast<int>(std::lround(30.0f * sc)), 12, 96);
+            for (float gap : gaps) {
+                for (bool bil : {false, true}) {
+                    const std::string en1 = bil ? kCanonicalPrevBil1En : "";
+                    const std::string en2 = bil ? kCanonicalPrevBil2En : "";
+                    const float h0 = estimate_dialogue_line_height("路人", "这辆车酷毙了，回头率绝对拉满！", en1, main_sz, en_sz, box_w) * 1.05f;
+                    const float h1 = estimate_dialogue_line_height("电台", "刚才那辆车开得也太快了，差点撞到我。", en2, main_sz, en_sz, box_w) * 1.05f;
+                    bool vis[2] = {true, true};
+                    float hs[2] = {h0, h1};
+                    auto lay = solve_dialogue_bar_layout(anc, y, sc, gap, vis, hs);
+                    for (bool bg : {false, true}) {
+                        auto pb = compute_dialogue_preview_bounds(lay, vis, hs, bg);
+                        for (int rc : row_counts) {
+                            auto mg = compute_menu_card_geometry(true, 110.0f, 728.0f, 2480.0f, rc, false, true, anc, pb);
+                            check(mg.y >= kMenuSafeTop - 0.5f && mg.y + mg.h <= kMenuSafeBot + 0.5f,
+                                  "P1-03 sweep: card strictly inside safe vertical bounds");
+                            const bool above_ok = (mg.y + mg.h <= pb.top - kMenuPreviewClearance + 0.5f);
+                            const bool below_ok = (mg.y >= pb.bottom + kMenuPreviewClearance - 0.5f);
+                            check(above_ok || below_ok, "P1-03 sweep: zero overlap with dialogue preview");
+                            if ((std::fabs(y - 150.0f) < 0.1f || std::fabs(y - 2100.0f) < 0.1f) &&
+                                std::fabs(sc - 1.0f) < 0.01f && std::fabs(gap - 12.0f) < 0.1f && rc == 10) {
+                                check(mg.max_visible_rows == 10 && mg.blocks_used == 5,
+                                      "P1-03 sweep: Top/Bottom presets keep full 10 rows without scrolling");
+                            }
+                            for (int r = 0; r < rc; ++r) {
+                                auto win = slice_menu_window(r, rc, 0, rc, mg.max_visible_rows);
+                                check(win.visible_count >= 1 && r >= win.scroll && r < win.scroll + win.visible_count,
+                                      "P1-03 sweep: sliced window always contains selected row");
+                            }
+                            ++cases;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    std::cout << "  [menu_preview collision sweep] verified " << cases
+              << " (Y x scale x gap x bilingual x rows x backdrop) combinations with 0 overlaps\n";
+}
+
+// R2 P2-01: Semantic pairing for fallback menu previews across zh-Hans, zh-Hant, en & custom lang.ini
+void test_10_r2_p201_semantic_preview_pairing() {
+    using namespace vicehud_bar;
+
+    // Built-in zh-Hans / zh-Hant: paired pool entries
+    auto zh = resolve_fallback_preview_pair(false, "zh-Hans", "简体句", "繁體句", "Pool EN", "Custom", kCanonicalPrevBil2En);
+    check(zh.primary == "简体句" && zh.en == "Pool EN", "P2-01: zh-Hans uses paired pool entry");
+    auto tw = resolve_fallback_preview_pair(false, "zh-Hant", "简体句", "繁體句", "Pool EN", "Custom", kCanonicalPrevBil2En);
+    check(tw.primary == "繁體句" && tw.en == "Pool EN", "P2-01: zh-Hant uses paired pool entry");
+
+    // Built-in en: primary == en == pool_en (never mismatched!)
+    auto en = resolve_fallback_preview_pair(false, "en", "简体句", "繁體句", "Random Pool EN", "Fixed EN", kCanonicalPrevBil2En);
+    check(en.primary == "Random Pool EN" && en.en == "Random Pool EN", "P2-01: built-in en self-paired cleanly");
+
+    // Custom external lang.ini (e.g. Korean): fixed lang.ini preview ALWAYS pairs with its canonical English twin, NOT random pool!
+    auto ko_pol = resolve_fallback_preview_pair(true, "ko", "简体", "繁體", "Unrelated Random Police EN",
+                                                "2-L-4 수신, 항공 지원대 워싱턴 비치로 이동 중.", kCanonicalPrevPoliceEn);
+    check(ko_pol.primary == "2-L-4 수신, 항공 지원대 워싱턴 비치로 이동 중." && ko_pol.en == kCanonicalPrevPoliceEn,
+          "P2-01: custom lang.ini police preview paired with canonical police EN");
+
+    auto ko_l1 = resolve_fallback_preview_pair(true, "ko", "简体", "繁體", "Unrelated Random NPC EN 1",
+                                               "차 진짜 멋지네, 다들 쳐다본다!", kCanonicalPrevBil1En);
+    check(ko_l1.primary == "차 진짜 멋지네, 다들 쳐다본다!" && ko_l1.en == kCanonicalPrevBil1En,
+          "P2-01: custom lang.ini dialogue line 1 paired with canonical EN 1");
+
+    auto ko_l2 = resolve_fallback_preview_pair(true, "ko", "简体", "繁體", "Unrelated Random NPC EN 2",
+                                               "방금 그 차 엄청 빨랐어, 치일 뻔했네.", kCanonicalPrevBil2En);
+    check(ko_l2.primary == "방금 그 차 엄청 빨랐어, 치일 뻔했네." && ko_l2.en == kCanonicalPrevBil2En,
+          "P2-01: custom lang.ini dialogue line 2 paired with canonical EN 2 (never random pool EN)");
+}
+
 } // namespace
 
 int main() try {
@@ -629,7 +902,11 @@ int main() try {
     test_04_dialogue_bar_layout_and_state_machine();
     test_05_menu_slots_submenu_prompts_and_i18n();
     test_06_liveness_recovery_and_abi();
-    std::cout << "PASS all v0.13.0 dialogue, story matrix, standalone bar, 10-row menu, recovery & liveness tests\n";
+    test_07_r2_p101_liveness_probe_order();
+    test_08_r2_p102_display_identity_scheduler();
+    test_09_r2_p103_menu_preview_collision_avoidance();
+    test_10_r2_p201_semantic_preview_pairing();
+    std::cout << "PASS all v0.13.0 R2 dialogue, story matrix, standalone bar, collision-free menu, display identity, recovery & liveness tests\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

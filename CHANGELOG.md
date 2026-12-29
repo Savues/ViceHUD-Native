@@ -8,7 +8,7 @@ All notable changes to **ViceHUD Native** are documented in this file.
 
 ## [v0.13.0] - 2026-12-29
 
-> Community credits: Special thanks to **`@Savues`** (PR [#3](https://github.com/vyouweiyou/ViceHUD-Native/pull/3)) for the dead-PID exit fix, measure-before-reveal standalone dialogue bar ideas, adaptive 10-row menu layout, 3-state station banner, and live preview enhancements, and to **`@abendale89`** (Issue [#5](https://github.com/vyouweiyou/ViceHUD-Native/issues/5)) for the top-positioned standalone Radio/NPC subtitle bar and independent story coexistence design!
+> Community credits: Special thanks to **`@Savues`** (PR [#3](https://github.com/vyouweiyou/ViceHUD-Native/pull/3)) for the dead-PID exit fix (`c5f17f81`), bilingual backdrop/animation/line-gap settings (`1734b9d9`, `8224368e`, `e3a18b67`), `VHMBOX07`/`VHSTAT09` protocol expansion, `01.002.001` `VH_STUB_LEGACY_HUG` split, adaptive 10-row settings card, `lyrics_station_keep`, and mission/bilingual previews (`45cbac9d`), and to **`@abendale89`** (Issue [#5](https://github.com/vyouweiyou/ViceHUD-Native/issues/5)) for the top-positioned standalone Radio/NPC subtitle bar and independent story coexistence design!
 
 ### Added
 - **Unified Standalone 4K Dialogue Subtitle Bar (resolves [#5](https://github.com/vyouweiyou/ViceHUD-Native/issues/5))**:

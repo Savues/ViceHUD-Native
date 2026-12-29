@@ -310,7 +310,30 @@ inline ResolvedDialogueText resolve_dialogue_text(DialogueLangMode mode,
     return out;
 }
 
-// ---- Process Liveness Helper (evaluates PR #3 c5f17f81 cleanly without false exits on transient errors) ----
+// Complete canonical display identity for a bottom/standalone subtitle line (R2 P1-02).
+// Includes tag/color prefix + primary text (formatted_primary) AND secondary text when bilingual is
+// actually rendered, so dedup / sticky order / subset / minimum dwell / submit checks never conflate
+// lines that share translation but differ in original text (or vice versa).
+inline std::string make_dialogue_display_key(DialogueLangMode mode,
+                                             bool effective_bilingual,
+                                             const std::string& formatted_primary,
+                                             const std::string& translated,
+                                             const std::string& original,
+                                             bool secondary_renderable = true) {
+    const auto txt = resolve_dialogue_text(mode, translated, original);
+    if (txt.skip || formatted_primary.empty()) return {};
+    if (effective_bilingual && txt.want_bilingual && !txt.secondary.empty() && secondary_renderable) {
+        std::string key;
+        key.reserve(formatted_primary.size() + 1u + txt.secondary.size());
+        key += formatted_primary;
+        key.push_back('\x1f');
+        key += txt.secondary;
+        return key;
+    }
+    return formatted_primary;
+}
+
+// ---- Process Liveness Helper (evaluates PR #3 c5f17f81 cleanly without false exits or arg-order UB) ----
 enum class LivenessDecision : uint8_t {
     Alive = 0,
     TransientSkip = 1,
@@ -319,6 +342,18 @@ enum class LivenessDecision : uint8_t {
 
 inline bool is_kill_confirmed_gone(int kill_rc, int err_no) noexcept {
     return (kill_rc != 0) && (err_no == ESRCH);
+}
+
+// Enforces strict sequencing: reset errno -> invoke probe -> capture errno -> classify (R2 P1-01).
+// Eliminates unspecified C++ function-argument evaluation order bugs like is_kill_confirmed_gone(kill(pid, 0), errno).
+template <typename ProbeFn>
+inline bool probe_process_confirmed_gone(ProbeFn&& probe_fn, int* out_rc = nullptr, int* out_errno = nullptr) {
+    errno = 0;
+    const int rc = probe_fn();
+    const int err = errno;
+    if (out_rc) *out_rc = rc;
+    if (out_errno) *out_errno = err;
+    return is_kill_confirmed_gone(rc, err);
 }
 
 inline LivenessDecision evaluate_mem_liveness(bool mem_ok, int& fail_streak, int max_fails = 3) noexcept {

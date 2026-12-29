@@ -2045,7 +2045,8 @@ public:
     bool install(bool pad_blocks_card_install = false) {
         install_warning_.clear();
         uint32_t gt_chk = 0;
-        if (kill(mem_.pid, 0) != 0 || !mem_.get(kAddrGameTimeMs, gt_chk)) return false;
+        if (vicehud_dialogue::probe_process_confirmed_gone([&]() { return kill(mem_.pid, 0); }) ||
+            !mem_.get(kAddrGameTimeMs, gt_chk)) return false;
         hud_obj_ = find_hud();
         if (!hud_obj_) {
             logf("PoliceCard: HUD movie not found yet (will use bottom bar fallback)");
@@ -3383,78 +3384,120 @@ public:
             prev_eff = vicehud_dialogue::resolve_effective_dialogue(pin);
         }
 
-        // 1. Center Native 4K Adaptive Menu Card (10-row layout, collision-free with side & dialogue previews)
+        // 1. Render Standalone Dialogue Bar 2-Line Live Preview FIRST (slots 12..13, rects 8..9) so menu card
+        //    can compute exact vertical preview bounds and avoid any overlap across the full custom Y [120..2145] range (R2 P1-03).
+        vicehud_bar::DialoguePreviewBounds dlg_prev_bounds{};
+        if (show_dlg_prev) {
+            std::vector<BilBottomLine> prev_items;
+            prev_items.reserve(2);
+            if (menu_line_npc_ >= 0 && static_cast<size_t>(menu_line_npc_) < recent_npc_.size()) {
+                const auto& r1 = recent_npc_[static_cast<size_t>(menu_line_npc_)];
+                prev_items.push_back({g_lang.tag_npc, "#86EFAC", r1.zh, r1.en, r1.h});
+                if (menu_line_npc2_ >= 0 && static_cast<size_t>(menu_line_npc2_) < recent_npc_.size()) {
+                    const auto& r2 = recent_npc_[static_cast<size_t>(menu_line_npc2_)];
+                    prev_items.push_back({g_lang.tag_radio, "#FCD34D", r2.zh, r2.en, r2.h});
+                } else {
+                    const auto p2 = vicehud_bar::resolve_fallback_preview_pair(
+                        g_lang.custom_loaded, g_lang.active_code,
+                        kFbNpcHans[fb_npc2_], kFbNpcHant[fb_npc2_], kFbNpcEn[fb_npc2_],
+                        g_lang.prev_bil_line2, vicehud_bar::kCanonicalPrevBil2En);
+                    prev_items.push_back({g_lang.tag_radio, "#FCD34D", p2.primary, p2.en, 0.0f});
+                }
+            } else {
+                const auto p1 = vicehud_bar::resolve_fallback_preview_pair(
+                    g_lang.custom_loaded, g_lang.active_code,
+                    kFbNpcHans[fb_npc_], kFbNpcHant[fb_npc_], kFbNpcEn[fb_npc_],
+                    g_lang.prev_bil_line, vicehud_bar::kCanonicalPrevBil1En);
+                const auto p2 = vicehud_bar::resolve_fallback_preview_pair(
+                    g_lang.custom_loaded, g_lang.active_code,
+                    kFbNpcHans[fb_npc2_], kFbNpcHant[fb_npc2_], kFbNpcEn[fb_npc2_],
+                    g_lang.prev_bil_line2, vicehud_bar::kCanonicalPrevBil2En);
+                prev_items.push_back({g_lang.tag_npc, "#86EFAC", p1.primary, p1.en, 0.0f});
+                prev_items.push_back({g_lang.tag_radio, "#FCD34D", p2.primary, p2.en, 0.0f});
+            }
+            set_dialogue_bar(prev_items, 60000u, now, &prev_eff);
+            const bool pvis[2] = {dlg_bar_.slots[0].visible, dlg_bar_.slots[1].visible};
+            const float phs[2] = {dlg_bar_.slots[0].active_h, dlg_bar_.slots[1].active_h};
+            const auto play_dlg = vicehud_bar::solve_dialogue_bar_layout(
+                prev_eff.effective_anchor, prev_eff.effective_y,
+                cfg_.bilingual_font_scale, cfg_.bilingual_line_gap, pvis, phs);
+            dlg_prev_bounds = vicehud_bar::compute_dialogue_preview_bounds(
+                play_dlg, pvis, phs, prev_eff.backdrop_effective);
+        } else {
+            shadow_mb_.texts[VH_BILINGUAL_SLOT].flags = 0;
+            shadow_mb_.texts[VH_BILINGUAL_SLOT2].flags = 0;
+            dlg_bar_.reset_all();
+        }
+
+        // 2. Center Native 4K Adaptive Menu Card (10-row layout, collision-free with side & real dialogue preview bounds)
         const auto mg = vicehud_bar::compute_menu_card_geometry(
             g_lang.wide_menu, cfg_.police_x, police_strip_w(), cfg_.lyrics_x,
-            ms.visible_count, ms.has_peek_next, show_dlg_prev, prev_eff.effective_anchor);
-        const float footer_h = 160.0f;
-        const float footer_y = mg.y + mg.h - footer_h;
+            ms.visible_count, ms.has_peek_next, show_dlg_prev, prev_eff.effective_anchor, dlg_prev_bounds);
+        const auto win = vicehud_bar::slice_menu_window(
+            ms.row, ms.total_rows, ms.scroll, ms.visible_count, mg.max_visible_rows);
+        const float footer_y = mg.y + mg.h - mg.footer_h;
         set_rect(1, 0x090D16u, mg.x, mg.y, mg.w, mg.h, 0.90f);                // Obsidian card backdrop
-        set_rect(2, 0x111827u, mg.x, mg.y, mg.w, 140.0f, 0.96f);              // Top header band
+        set_rect(2, 0x111827u, mg.x, mg.y, mg.w, mg.header_h, 0.96f);         // Top header band
         set_rect(4, 0x38BDF8u, mg.x, mg.y, mg.w, 5.0f, 0.98f);                // Top cyan neon stripe
-        set_rect(5, 0x0F172Au, mg.x, footer_y, mg.w, footer_h, 0.95f);        // Bottom footer band
+        set_rect(5, 0x0F172Au, mg.x, footer_y, mg.w, mg.footer_h, 0.95f);     // Bottom footer band
         set_rect(7, 0x334155u, mg.x, footer_y - 2.0f, mg.w, 2.0f, 0.85f);     // Footer divider
 
-        // Right-edge proportional Scrollbar Thumb (rect 6) when page exceeds 10 visible rows
-        if (ms.total_rows > vicehud_menu::kVisibleRows) {
-            const float track_y = mg.y + 162.0f;
-            const float track_h = std::max(120.0f, footer_y - track_y - 24.0f);
-            float thumb_h = track_h * static_cast<float>(vicehud_menu::kVisibleRows) / static_cast<float>(ms.total_rows);
-            float max_scroll = static_cast<float>(ms.total_rows - vicehud_menu::kVisibleRows);
-            float thumb_y = track_y + (track_h - thumb_h) * (static_cast<float>(ms.scroll) / max_scroll);
+        // Right-edge proportional Scrollbar Thumb (rect 6) when page exceeds visible window
+        if (ms.total_rows > win.visible_count && win.visible_count > 0) {
+            const float track_y = mg.y + mg.rows_y_off;
+            const float track_h = std::max(80.0f, footer_y - track_y - 16.0f);
+            float thumb_h = track_h * static_cast<float>(win.visible_count) / static_cast<float>(ms.total_rows);
+            float max_scroll = static_cast<float>(ms.total_rows - win.visible_count);
+            float thumb_y = track_y + (track_h - thumb_h) * (static_cast<float>(win.scroll) / max_scroll);
             set_rect(6, 0x38BDF8u, mg.x + mg.w - 20.0f, thumb_y, 6.0f, thumb_h, 0.85f);
         } else {
             shadow_mb_.rects[6].flags = 0;
         }
 
-        // 2. Header + 4 Tab Pills (text slot 10, strictly <= VH_HTML_CAP - 1)
+        // 3. Header + 4 Tab Pills (text slot 10, strictly <= VH_HTML_CAP - 1)
         std::string hdr = vicehud_html::build_menu_header_html(
             "v0.13.0", g_lang.menu_title_sub, ms.row + 1, ms.total_rows,
-            ms.items_above, ms.items_below, ms.tab, ms.tab_names, VH_HTML_CAP - 1);
+            win.items_above, win.items_below, ms.tab, ms.tab_names, VH_HTML_CAP - 1);
         set_txt(10, hdr, mg.x + 36.0f, mg.y + 18.0f, mg.w - 72.0f, 1.0f, 0u);
 
-        // 3. Menu Rows (up to 10 rows across 5 dedicated root text slots: {1, 2, 11, 15, 16}; zero slot 12..13 collision!)
+        // 4. Menu Rows (up to 10 rows across 5 dedicated root text slots: {1, 2, 11, 15, 16}; zero slot 12..13 collision!)
         const int sel_sz = g_lang.wide_menu ? 30 : 33;
         const int nrm_sz = g_lang.wide_menu ? 27 : 30;
         for (int blk = 0; blk < 5; ++blk) {
             const int slot_id = vicehud_bar::kMenuRowSlots[blk];
             int r0 = blk * 2;
-            if (r0 >= ms.visible_count) {
+            if (blk >= mg.blocks_used || r0 >= win.visible_count) {
                 shadow_mb_.texts[slot_id].flags = 0;
                 continue;
             }
-            const bool has_peek = (blk == 4 && ms.has_peek_next);
+            const bool has_peek = mg.allow_peek && (blk == mg.blocks_used - 1) && ms.has_peek_next;
             vicehud_html::MenuRowInput r_in[2]{};
             int rcnt = 0;
-            for (int k = 0; k < 2 && (r0 + k) < ms.visible_count; ++k) {
-                int idx = r0 + k;
+            for (int k = 0; k < 2 && (r0 + k) < win.visible_count; ++k) {
+                int idx = win.rel_start + r0 + k;
                 const char* rlbl = ms.rows[idx].label ? ms.rows[idx].label : "";
-                r_in[rcnt++] = {rlbl, ms.rows[idx].value, (ms.scroll + idx == ms.row)};
+                r_in[rcnt++] = {rlbl, ms.rows[idx].value, (win.scroll + r0 + k == ms.row)};
             }
             std::string more = has_peek
-                ? vicehud_html::replace_first_int_placeholder(g_lang.menu_more_fmt, ms.items_below)
+                ? vicehud_html::replace_first_int_placeholder(g_lang.menu_more_fmt, win.items_below)
                 : std::string{};
             std::string pk_lbl = (has_peek && ms.peek_next.label) ? std::string(ms.peek_next.label) : std::string{};
             std::string pk_val = has_peek ? ms.peek_next.value : std::string{};
             std::string body = vicehud_html::build_menu_row_block_html(
                 r_in, rcnt, sel_sz, nrm_sz, has_peek,
                 pk_lbl, pk_val, more, VH_HTML_CAP - 1);
-            set_txt(slot_id, body, mg.x + 40.0f, mg.y + 168.0f + static_cast<float>(blk) * mg.row_pitch,
+            set_txt(slot_id, body, mg.x + 40.0f, mg.y + mg.rows_y_off + static_cast<float>(blk) * mg.row_pitch,
                     mg.w - 92.0f, 1.0f, 0u);
         }
 
-        // 4. Footer Description + Localized Control Hints (text slot 9, strictly <= VH_HTML_CAP - 1)
+        // 5. Footer Description + Localized Control Hints (text slot 9, strictly <= VH_HTML_CAP - 1)
         const std::string& footer_hint = in_dlg_submenu ? g_lang.menu_sub_footer : g_lang.menu_footer;
         std::string ftr = vicehud_html::build_menu_footer_html(
             ms.toast, ms.selected_desc ? std::string(ms.selected_desc) : std::string{},
             footer_hint, VH_HTML_CAP - 1);
-        set_txt(kTacticalSlot, ftr, mg.x + 36.0f, footer_y + 16.0f, mg.w - 72.0f, 1.0f, 0u);
+        set_txt(kTacticalSlot, ftr, mg.x + 36.0f, footer_y + 14.0f, mg.w - 72.0f, 1.0f, 0u);
 
-        // Helper: language-safe fallback selection (never injects hardcoded CJK into en or custom non-Chinese lang.ini!)
-        const bool use_hans_pool = (!g_lang.custom_loaded && g_lang.active_code == "zh-Hans");
-        const bool use_hant_pool = (!g_lang.custom_loaded && g_lang.active_code == "zh-Hant");
-
-        // 5. Left Live Preview (Police Card slot 0 [rects 0,3] + Tactical Status Pill slot 14 [rects 10,11])
+        // 6. Left Live Preview (Police Card slot 0 [rects 0,3] + Tactical Status Pill slot 14 [rects 10,11])
         if (cfg_.enabled) {
             const int pol_sz = scale_sz(29, cfg_.police_font_scale);
             const int pol_en_sz = std::max(18, scale_sz(22, cfg_.police_font_scale));
@@ -3466,12 +3509,19 @@ public:
                 pol_zh = recent_police_[static_cast<size_t>(menu_line_police_)].zh;
                 pol_en = recent_police_[static_cast<size_t>(menu_line_police_)].en;
             } else if (cfg_.police_tactical) {
-                pol_zh = use_hans_pool ? sample.card_hans : (use_hant_pool ? sample.card_hant : g_lang.prev_police_line);
-                pol_en = sample.card_en;
+                const auto pp = vicehud_bar::resolve_fallback_preview_pair(
+                    g_lang.custom_loaded, g_lang.active_code,
+                    sample.card_hans, sample.card_hant, sample.card_en,
+                    g_lang.prev_police_line, vicehud_bar::kCanonicalPrevPoliceEn);
+                pol_zh = pp.primary;
+                pol_en = pp.en;
             } else {
-                pol_zh = use_hans_pool ? kFbPoliceHans[fb_police_]
-                                       : (use_hant_pool ? kFbPoliceHant[fb_police_] : g_lang.prev_police_line);
-                pol_en = kFbPoliceEn[fb_police_];
+                const auto pp = vicehud_bar::resolve_fallback_preview_pair(
+                    g_lang.custom_loaded, g_lang.active_code,
+                    kFbPoliceHans[fb_police_], kFbPoliceHant[fb_police_], kFbPoliceEn[fb_police_],
+                    g_lang.prev_police_line, vicehud_bar::kCanonicalPrevPoliceEn);
+                pol_zh = pp.primary;
+                pol_en = pp.en;
             }
 
             const auto ptxt = vicehud_dialogue::resolve_dialogue_text(prev_eff.lang_mode, pol_zh, pol_en);
@@ -3567,39 +3617,7 @@ public:
             shadow_mb_.texts[VH_BANNER_SLOT].flags = 0;
         }
 
-        // 7. Standalone Dialogue Bar 2-Line Live Preview (slots 12..13, top or bottom or custom Y; zero menu slot conflict!)
-        if (show_dlg_prev) {
-            std::vector<BilBottomLine> prev_items;
-            prev_items.reserve(2);
-            if (menu_line_npc_ >= 0 && static_cast<size_t>(menu_line_npc_) < recent_npc_.size()) {
-                const auto& r1 = recent_npc_[static_cast<size_t>(menu_line_npc_)];
-                prev_items.push_back({g_lang.tag_npc, "#86EFAC", r1.zh, r1.en, r1.h});
-                if (menu_line_npc2_ >= 0 && static_cast<size_t>(menu_line_npc2_) < recent_npc_.size()) {
-                    const auto& r2 = recent_npc_[static_cast<size_t>(menu_line_npc2_)];
-                    prev_items.push_back({g_lang.tag_radio, "#FCD34D", r2.zh, r2.en, r2.h});
-                } else {
-                    const std::string l2_zh = use_hans_pool ? kFbNpcHans[fb_npc2_]
-                                                            : (use_hant_pool ? kFbNpcHant[fb_npc2_] : g_lang.prev_bil_line2);
-                    prev_items.push_back({g_lang.tag_radio, "#FCD34D", l2_zh, kFbNpcEn[fb_npc2_], 0.0f});
-                }
-            } else {
-                const std::string l1_zh = use_hans_pool ? kFbNpcHans[fb_npc_]
-                                                        : (use_hant_pool ? kFbNpcHant[fb_npc_] : g_lang.prev_bil_line);
-                const std::string l1_en = (use_hans_pool || use_hant_pool)
-                    ? kFbNpcEn[fb_npc_]
-                    : "That ride is clean, turning heads all down the strip!";
-                const std::string l2_zh = use_hans_pool ? kFbNpcHans[fb_npc2_]
-                                                        : (use_hant_pool ? kFbNpcHant[fb_npc2_] : g_lang.prev_bil_line2);
-                const std::string l2_en = kFbNpcEn[fb_npc2_];
-                prev_items.push_back({g_lang.tag_npc, "#86EFAC", l1_zh, l1_en, 0.0f});
-                prev_items.push_back({g_lang.tag_radio, "#FCD34D", l2_zh, l2_en, 0.0f});
-            }
-            set_dialogue_bar(prev_items, 60000u, now, &prev_eff);
-        } else {
-            shadow_mb_.texts[VH_BILINGUAL_SLOT].flags = 0;
-            shadow_mb_.texts[VH_BILINGUAL_SLOT2].flags = 0;
-            dlg_bar_.reset_all();
-        }
+        // 7. Standalone Dialogue Bar preview was already positioned & bounded in Step 1 above.
 
         // Flush payload-owned fields only (strictly preserves stub-written measured_seq/w/h!), then bump revision
         shadow_mb_.master_visible = 1u;
@@ -4106,13 +4124,17 @@ PoliceRoleStyle classify_police_role(const Cue& cue, bool via_scanner_fe) {
 struct BottomCueParts {
     bool skip = false;
     std::string formatted;
+    std::string display_key;
     std::string tag;
     std::string tag_hex;
     std::string text;
     std::string en;
 };
 
-BottomCueParts make_bottom_cue(int prio, const Cue& cue, vicehud_dialogue::DialogueLangMode lang_mode) {
+BottomCueParts make_bottom_cue(int prio,
+                               const Cue& cue,
+                               vicehud_dialogue::DialogueLangMode lang_mode,
+                               bool effective_bilingual) {
     BottomCueParts out{};
     const auto txt = vicehud_dialogue::resolve_dialogue_text(lang_mode, cue.text, cue.original);
     if (txt.skip) {
@@ -4121,12 +4143,15 @@ BottomCueParts make_bottom_cue(int prio, const Cue& cue, vicehud_dialogue::Dialo
     }
     out.text = cue.text;
     out.en = cue.original;
+    const bool sec_safe = is_scaleform_safe_text(txt.secondary);
     if (prio == 0) {
         auto rs = classify_police_role(cue, false);
         out.tag = rs.tag;
         out.tag_hex = rs.is_radio_role ? "#8ED6FF" : "#93C5FD";
         out.formatted = std::string("~HC_0x") + (rs.is_radio_role ? kColorDispatch : kColorPolice) +
                         "~" + rs.tag + ":~s~ " + txt.primary;
+        out.display_key = vicehud_dialogue::make_dialogue_display_key(
+            lang_mode, effective_bilingual, out.formatted, cue.text, cue.original, sec_safe);
         return out;
     }
     if (prio == 1) {
@@ -4134,12 +4159,16 @@ BottomCueParts make_bottom_cue(int prio, const Cue& cue, vicehud_dialogue::Dialo
         out.tag = role;
         out.tag_hex = "#86EFAC";
         out.formatted = std::string("~HC_0x") + kColorNpc + "~" + role + ":~s~ " + txt.primary;
+        out.display_key = vicehud_dialogue::make_dialogue_display_key(
+            lang_mode, effective_bilingual, out.formatted, cue.text, cue.original, sec_safe);
         return out;
     }
     std::string role = cue.role.empty() ? g_lang.tag_radio : cue.role;
     out.tag = role;
     out.tag_hex = "#FCD34D";
     out.formatted = std::string("~HC_0x") + kColorRadio + "~" + role + ":~s~ " + txt.primary;
+    out.display_key = vicehud_dialogue::make_dialogue_display_key(
+        lang_mode, effective_bilingual, out.formatted, cue.text, cue.original, sec_safe);
     return out;
 }
 
@@ -4190,6 +4219,7 @@ struct Candidate {
     uint32_t pos_ms = 0;
     uint32_t rem_ms = 0;
     std::string formatted;
+    std::string display_key;
     std::string tag;
     std::string tag_hex;
     std::string text;
@@ -4312,8 +4342,7 @@ private:
         uint64_t last_frame_us[2] = {0, 0};
 
         while (!stop_flag_.load(std::memory_order_acquire) && !g_stop) {
-            errno = 0;
-            if (vicehud_dialogue::is_kill_confirmed_gone(kill(pid_, 0), errno)) {
+            if (vicehud_dialogue::probe_process_confirmed_gone([&]() { return kill(pid_, 0); })) {
                 break;
             }
             Target snap[2]{};
@@ -4637,13 +4666,9 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         return pc;
     };
 
-    // Bottom / standalone dialogue subtitle anti-flicker presenter state
+    // Bottom / standalone dialogue subtitle anti-flicker presenter state (uses full canonical display identity, R2 P1-02)
     uint32_t own_id = 0;
-    int own_prio = 9;
-    std::vector<std::string> own_lines;
-    std::string own_text;
-    uint64_t own_shown_ms = 0;
-    uint64_t own_expire_ms = 0;
+    vicehud_bar::BottomPresenterState own_bar{};
     uint16_t own_npc_slot = 0xffff;
     uint64_t own_npc_lock_until = 0;
     struct DialogueSig {
@@ -4686,11 +4711,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         if (clear_bil && card.installed) {
             card.clear_dialogue_bar(now_ts, instant_bil);
         }
-        own_prio = 9;
-        own_lines.clear();
-        own_text.clear();
-        own_shown_ms = 0;
-        own_expire_ms = 0;
+        own_bar = vicehud_bar::BottomPresenterState{};
     };
 
     int mem_fail_streak = 0;
@@ -4791,12 +4812,9 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         uint64_t now = mono_ms();
         uint32_t gt = 0;
         uint8_t p_code = 0, p_user = 0, p_sys = 0, hud_ready = 1;
-        // Hardened liveness gate: exit immediately when ESRCH confirms process gone,
-        // and require 3 consecutive memory read failures before exiting on transient copyout errors.
-        errno = 0;
-        const int krc = kill(pid, 0);
-        const int kerr = errno;
-        if (vicehud_dialogue::is_kill_confirmed_gone(krc, kerr)) {
+        // Hardened liveness gate (unified with HeadTrackerThread via strictly-sequenced probe_process_confirmed_gone):
+        // exit immediately when ESRCH confirms process gone, and require 3 consecutive memory read failures otherwise.
+        if (vicehud_dialogue::probe_process_confirmed_gone([&]() { return kill(pid, 0); })) {
             logf("Lost process PID %d (game exited, ESRCH)", static_cast<int>(pid));
             pad.installed = false;
             bridge.installed = false;
@@ -4895,11 +4913,11 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                 if (tid) {
                     // Track toast as own_id so inspect_sub_mgr does NOT misclassify it as story_visible!
                     own_id = tid;
-                    own_prio = -1;
-                    own_lines = {toast};
-                    own_text = toast;
-                    own_shown_ms = now;
-                    own_expire_ms = now + 3000ULL;
+                    own_bar.own_prio = -1;
+                    own_bar.own_keys = {toast};
+                    own_bar.own_display_sig = toast;
+                    own_bar.own_shown_ms = now;
+                    own_bar.own_expire_ms = now + 3000ULL;
                 }
             }
             if (!card.installed && now - last_card_retry_ms >= 1000) {
@@ -4958,11 +4976,11 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                         uint32_t wid = bridge.submit(warn, 3500);
                         if (wid) {
                             own_id = wid;
-                            own_prio = -1;
-                            own_lines = {warn};
-                            own_text = warn;
-                            own_shown_ms = now;
-                            own_expire_ms = now + 3500ULL;
+                            own_bar.own_prio = -1;
+                            own_bar.own_keys = {warn};
+                            own_bar.own_display_sig = warn;
+                            own_bar.own_shown_ms = now;
+                            own_bar.own_expire_ms = now + 3500ULL;
                         }
                     }
                 } else if (mo.need_render && menu.is_open()) {
@@ -4979,11 +4997,9 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         }
 
         SubMgrState sm = inspect_sub_mgr(mem, own_id);
-        if (own_id && sm.ok && !sm.own_visible && now > own_expire_ms) {
+        if (own_id && sm.ok && !sm.own_visible && now > own_bar.own_expire_ms) {
             own_id = 0;
-            own_prio = 9;
-            own_lines.clear();
-            own_text.clear();
+            own_bar = vicehud_bar::BottomPresenterState{};
         }
 
         // Hide left card & lyrics cleanly on pause / map / menu / HUD hidden
@@ -5309,10 +5325,11 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                         continue;
                     }
                     float g = rc.is_tuned ? std::max(rad_g, 1.0f) : rad_g;
-                    auto bp = make_bottom_cue(2, h.cue, eff_dlg.lang_mode);
+                    auto bp = make_bottom_cue(2, h.cue, eff_dlg.lang_mode, eff_dlg.use_standalone_bar() && eff_dlg.is_bilingual());
                     if (!bp.skip) {
                         cands.push_back({3, rc.is_tuned ? 0 : 1, g, h.slot, rc.is_tuned ? "RadioTuned" : "RadioWorld",
-                                         h.asset, h.pos_ms, h.rem_ms, bp.formatted, bp.tag, bp.tag_hex, bp.text, bp.en});
+                                         h.asset, h.pos_ms, h.rem_ms, bp.formatted, bp.display_key,
+                                         bp.tag, bp.tag_hex, bp.text, bp.en});
                     }
                     continue;
                 }
@@ -5381,10 +5398,10 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
 
                     int bprio = rs.is_radio_role ? 0 : 1;
                     int sp = via_fe ? 0 : 1;
-                    auto bp = make_bottom_cue(0, h.cue, eff_dlg.lang_mode);
+                    auto bp = make_bottom_cue(0, h.cue, eff_dlg.lang_mode, eff_dlg.use_standalone_bar() && eff_dlg.is_bilingual());
                     if (!bp.skip) {
                         cands.push_back({bprio, sp, eff_g, h.slot, bus_nm, h.asset, h.pos_ms, h.rem_ms,
-                                         bp.formatted, bp.tag, bp.tag_hex, bp.text, bp.en});
+                                         bp.formatted, bp.display_key, bp.tag, bp.tag_hex, bp.text, bp.en});
                     }
                     continue;
                 }
@@ -5605,10 +5622,10 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                     own_npc_lock_until = now + std::max<uint64_t>(h.rem_ms + 500u, 4000ULL);
                 }
             } else if (d.route == vicehud::npc::Route::Bar) {
-                auto bp = make_bottom_cue(1, h.cue, eff_dlg.lang_mode);
+                auto bp = make_bottom_cue(1, h.cue, eff_dlg.lang_mode, eff_dlg.use_standalone_bar() && eff_dlg.is_bilingual());
                 if (!bp.skip) {
                     cands.push_back({2, 0, an.sort_g, h.slot, an.bus, h.asset, h.pos_ms, d.remaining_ms,
-                                     bp.formatted, bp.tag, bp.tag_hex, bp.text, bp.en});
+                                     bp.formatted, bp.display_key, bp.tag, bp.tag_hex, bp.text, bp.en});
                 }
             }
         }
@@ -5625,91 +5642,30 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
             head_gens[hs] = card.update_npc_head(hs, head_decs[hs]);
         }
 
-        // ---- Bottom Subtitle Scheduler (Native Bar OR Dedicated 4K Bilingual Slot 12) ----
-        std::sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) {
-            if (a.prio != b.prio) return a.prio < b.prio;
-            if (a.sub_prio != b.sub_prio) return a.sub_prio < b.sub_prio;
-            if (std::fabs(a.gain - b.gain) > 1e-4f) return a.gain > b.gain;
-            if (a.asset != b.asset) return a.asset < b.asset;
-            return a.slot < b.slot;
-        });
-
-        bool has_speech = (!cands.empty() && cands[0].prio <= 2);
-        std::vector<std::string> lines;
-        std::vector<const Candidate*> picked;
-        uint32_t desired_rem = 0;
-        const Candidate* primary = nullptr;
-
+        // ---- Bottom / Standalone Dialogue Subtitle Scheduler (canonical full display identity, R2 P1-02) ----
         const bool use_standalone_bar = eff_dlg.use_standalone_bar();
-        const size_t max_lines =
-            (!cands.empty() && cands[0].prio == 2)
-                ? static_cast<size_t>(cfg.npc_max_lines)
-                : 2u;
-
-        // Sticky Line Order: if an already-displayed line is still active among same/top priority candidates, keep it first!
-        if (!own_lines.empty() && now < own_expire_ms) {
-            for (const auto& ol : own_lines) {
-                for (const auto& c : cands) {
-                    if (has_speech && c.prio >= 3) break;
-                    if (c.formatted == ol) {
-                        if (!cands.empty() && cands[0].prio < c.prio) break;
-                        if (std::find(lines.begin(), lines.end(), c.formatted) == lines.end()) {
-                            if (!primary) primary = &c;
-                            lines.push_back(c.formatted);
-                            picked.push_back(&c);
-                            desired_rem = std::max(desired_rem, c.rem_ms);
-                        }
-                        break;
-                    }
-                }
-                if (lines.size() >= max_lines) break;
-            }
-        }
-
-        // Fill remaining slot(s), avoiding cluttering a long line (>105 bytes) with a lower-priority 2nd line
-        for (const auto& c : cands) {
-            if (lines.size() >= max_lines) break;
-            if (has_speech && c.prio >= 3) break;
-            if (std::find(lines.begin(), lines.end(), c.formatted) != lines.end()) continue;
-            if (!lines.empty()) {
-                if (lines[0].size() >= 105 && primary && c.prio > primary->prio) continue;
-                if (lines[0].size() >= 135) break;
-            }
-            if (!primary) primary = &c;
-            lines.push_back(c.formatted);
-            picked.push_back(&c);
-            desired_rem = std::max(desired_rem, c.rem_ms);
-            if (lines.size() >= max_lines) break;
-        }
-
-        bool is_subset_of_current = false;
         const bool cur_bottom_alive = use_standalone_bar ? card.is_dialogue_bar_visible() : (own_id != 0);
-        if (cur_bottom_alive && !lines.empty() && lines.size() < own_lines.size() && now < own_expire_ms) {
-            is_subset_of_current = true;
-            for (const auto& l : lines) {
-                if (std::find(own_lines.begin(), own_lines.end(), l) == own_lines.end()) {
-                    is_subset_of_current = false;
-                    break;
-                }
-            }
+
+        std::vector<vicehud_bar::BottomScheduleCandidate> sched_in;
+        sched_in.reserve(cands.size());
+        for (size_t i = 0; i < cands.size(); ++i) {
+            const auto& c = cands[i];
+            sched_in.push_back({c.prio, c.sub_prio, c.gain, c.slot, c.rem_ms,
+                                c.asset, c.formatted, c.display_key, i});
         }
+        const auto sched = vicehud_bar::evaluate_bottom_schedule(
+            std::move(sched_in), own_bar, static_cast<size_t>(cfg.npc_max_lines),
+            cur_bottom_alive, block_dialogue_for_story, now);
 
-        std::string desired;
-        for (size_t i = 0; i < lines.size(); ++i) {
-            if (i > 0) desired += "~n~";
-            desired += lines[i];
+        std::vector<const Candidate*> picked;
+        picked.reserve(sched.picked_indices.size());
+        for (size_t idx : sched.picked_indices) {
+            if (idx < cands.size()) picked.push_back(&cands[idx]);
         }
+        const Candidate* primary = picked.empty() ? nullptr : picked[0];
 
-        // Priority hold + minimum dwell time (1400ms for NPCs to avoid crowd thrashing, 700ms for police/radio)
-        const uint64_t min_dwell_ms = (own_prio == 2) ? 1400ULL : 700ULL;
-        const bool has_active_bottom = cur_bottom_alive && now < own_expire_ms && !own_text.empty();
-        bool hold_higher_prio = (has_active_bottom && primary != nullptr && primary->prio > own_prio);
-        bool hold_min_dwell   = (has_active_bottom && primary != nullptr && primary->prio == own_prio &&
-                                 (now - own_shown_ms) < min_dwell_ms &&
-                                 (own_lines.empty() || std::find(lines.begin(), lines.end(), own_lines[0]) == lines.end()));
-
-        if (!block_dialogue_for_story && !desired.empty() && desired != own_text && !is_subset_of_current && !hold_higher_prio && !hold_min_dwell) {
-            uint32_t submit_dur = desired_rem + 500u;
+        if (sched.should_submit) {
+            uint32_t submit_dur = sched.desired_rem_ms + 500u;
             if (primary && primary->prio == 0 && submit_dur < 2800u) submit_dur = 2800u;
             if (use_standalone_bar && !picked.empty()) {
                 if (own_id) {
@@ -5722,11 +5678,11 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                     bil_items.push_back({pc->tag, pc->tag_hex, pc->text, pc->en, 0.0f});
                 }
                 card.set_dialogue_bar(bil_items, submit_dur, now);
-                own_prio = primary->prio;
-                own_lines = lines;
-                own_text = desired;
-                own_shown_ms = now;
-                own_expire_ms = now + submit_dur;
+                own_bar.own_prio = primary->prio;
+                own_bar.own_keys = sched.picked_keys;
+                own_bar.own_display_sig = sched.desired_sig;
+                own_bar.own_shown_ms = now;
+                own_bar.own_expire_ms = now + submit_dur;
                 if (primary->prio == 2) {
                     own_npc_slot = primary->slot;
                     own_npc_lock_until = now + std::max<uint64_t>(submit_dur, 4000ULL);
@@ -5737,14 +5693,14 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                      primary->pos_ms, primary->rem_ms, primary->text.c_str(), primary->en.c_str());
             } else {
                 if (own_id) bridge.withdraw(own_id);
-                uint32_t rid = bridge.submit(desired, submit_dur);
+                uint32_t rid = bridge.submit(sched.desired_native, submit_dur);
                 if (rid) {
                     own_id = rid;
-                    own_prio = primary ? primary->prio : 9;
-                    own_lines = lines;
-                    own_text = desired;
-                    own_shown_ms = now;
-                    own_expire_ms = now + submit_dur;
+                    own_bar.own_prio = primary ? primary->prio : 9;
+                    own_bar.own_keys = sched.picked_keys;
+                    own_bar.own_display_sig = sched.desired_sig;
+                    own_bar.own_shown_ms = now;
+                    own_bar.own_expire_ms = now + submit_dur;
                     if (primary && primary->prio == 2) {
                         own_npc_slot = primary->slot;
                         own_npc_lock_until = now + std::max<uint64_t>(submit_dur, 4000ULL);
@@ -5753,13 +5709,13 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                     if (primary) {
                         logf("SHOW id=%u p=%d bus=%s g=%.3f %s @%ums rem=%ums -> %s",
                              rid, primary->prio, primary->bus, primary->gain, primary->asset.c_str(),
-                             primary->pos_ms, primary->rem_ms, desired.c_str());
+                             primary->pos_ms, primary->rem_ms, sched.desired_native.c_str());
                     }
                 }
             }
         } else if (block_dialogue_for_story) {
             clear_bottom_state(now, false, true, true);
-        } else if (use_standalone_bar && (!card.is_dialogue_bar_visible() || now >= own_expire_ms)) {
+        } else if (use_standalone_bar && (!card.is_dialogue_bar_visible() || now >= own_bar.own_expire_ms)) {
             clear_bottom_state(now, false, false, false);
         }
 

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "dialogue_policy.h"
 #include "gfx_html.h"
@@ -256,16 +257,61 @@ struct DialogueBarTracker {
     }
 };
 
-// ---- Pure 10-Row Adaptive Menu Card Geometry (zero slot collision with dialogue slots 12..13) ----
+// ---- Pure 10-Row Adaptive Menu Card Geometry (collision-free with real dialogue preview bounds, R2 P1-03) ----
 inline constexpr std::array<int, 5> kMenuRowSlots = {1, 2, 11, VH_MENU_ROW_SLOT3, VH_MENU_ROW_SLOT4};
+inline constexpr float kMenuSafeTop          = 48.0f;
+inline constexpr float kMenuSafeBot          = 2112.0f;
+inline constexpr float kMenuPreviewClearance = 24.0f;
+inline constexpr float kMenuHeaderH          = 140.0f;
+inline constexpr float kMenuRowsYOff         = 160.0f;
+inline constexpr float kMenuFooterH          = 148.0f;
+inline constexpr float kMenuChromeH          = kMenuRowsYOff + 16.0f + kMenuFooterH; // 324 px
+inline constexpr float kMenuPitchRoomy       = 176.0f;
+inline constexpr float kMenuPitchCompact     = 144.0f;
+
+struct DialoguePreviewBounds {
+    bool valid = false;
+    float top = 0.0f;
+    float bottom = 0.0f;
+};
+
+inline DialoguePreviewBounds compute_dialogue_preview_bounds(const DialogueBarLayout& lay,
+                                                             const bool visible[2],
+                                                             const float heights[2],
+                                                             bool with_backdrop = false) noexcept {
+    DialoguePreviewBounds b{};
+    const float pad_top = with_backdrop ? 6.0f : 4.0f;
+    const float pad_bot = with_backdrop ? 8.0f : 6.0f;
+    for (int i = 0; i < 2; ++i) {
+        if (!visible[i]) continue;
+        const float h = std::max(24.0f, std::isfinite(heights[i]) ? heights[i] : 92.0f);
+        const float t = std::max(0.0f, lay.y[i] - pad_top);
+        const float bt = std::min(2160.0f, lay.y[i] + h + pad_bot);
+        if (!b.valid) {
+            b.valid = true;
+            b.top = t;
+            b.bottom = bt;
+        } else {
+            b.top = std::min(b.top, t);
+            b.bottom = std::max(b.bottom, bt);
+        }
+    }
+    return b;
+}
 
 struct MenuCardGeometry {
     float x = 1140.0f;
     float y = 470.0f;
     float w = 1320.0f;
     float h = 990.0f;
-    float row_pitch = 192.0f;
+    float header_h = kMenuHeaderH;
+    float rows_y_off = kMenuRowsYOff;
+    float footer_h = kMenuFooterH;
+    float row_pitch = kMenuPitchRoomy;
     int blocks_used = 3;
+    int max_visible_rows = 10;
+    bool allow_peek = true;
+    bool placed_below_preview = false;
 };
 
 inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
@@ -275,7 +321,8 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
                                                    int visible_count,
                                                    bool has_peek_next,
                                                    bool dialogue_preview_active,
-                                                   vicehud_dialogue::DialogueAnchor dialogue_anchor) noexcept {
+                                                   vicehud_dialogue::DialogueAnchor dialogue_anchor,
+                                                   DialoguePreviewBounds preview_bounds = {}) noexcept {
     MenuCardGeometry g{};
     const float base_w = wide_menu ? 1460.0f : 1320.0f;
     const float left_lim = std::max(60.0f, police_x + police_strip_w + 36.0f);
@@ -284,20 +331,283 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
     g.x = std::floor(left_lim + std::max(0.0f, right_lim - left_lim - g.w) * 0.5f);
     g.x = std::min(g.x, 3840.0f - g.w - 24.0f);
 
-    g.blocks_used = std::clamp((visible_count + (has_peek_next ? 1 : 0) + 1) / 2, 1, 5);
-    g.row_pitch = 192.0f;
-    g.h = 172.0f + static_cast<float>(g.blocks_used) * g.row_pitch + 204.0f;
+    const int eff_rows = std::max(1, visible_count);
+    const int desired_blocks = std::clamp((eff_rows + (has_peek_next ? 1 : 0) + 1) / 2, 1, 5);
+    g.header_h = kMenuHeaderH;
+    g.rows_y_off = kMenuRowsYOff;
+    g.footer_h = kMenuFooterH;
 
-    if (g.blocks_used >= 5) {
-        if (dialogue_preview_active && dialogue_anchor == vicehud_dialogue::DialogueAnchor::Top) {
-            g.y = 440.0f; // Leaves 40..90px below top 2-line preview while keeping footer at 1776
-        } else {
-            g.y = 410.0f; // Ends at 1746 -> 100+px clear above bottom 2-line preview
-        }
-    } else {
-        g.y = 470.0f;
+    if (!dialogue_preview_active) {
+        g.blocks_used = desired_blocks;
+        g.row_pitch = kMenuPitchRoomy;
+        g.max_visible_rows = std::min(10, g.blocks_used * 2);
+        g.allow_peek = has_peek_next;
+        g.h = kMenuChromeH + static_cast<float>(g.blocks_used) * g.row_pitch;
+        const float pref_y = (g.blocks_used >= 5) ? 410.0f : 470.0f;
+        g.y = std::floor(std::clamp(pref_y, kMenuSafeTop, std::max(kMenuSafeTop, kMenuSafeBot - g.h)));
+        return g;
     }
+
+    if (!preview_bounds.valid) {
+        // Conservative default bounds when caller enables preview without explicit bounds
+        preview_bounds.valid = true;
+        if (dialogue_anchor == vicehud_dialogue::DialogueAnchor::Top) {
+            preview_bounds.top = 144.0f;
+            preview_bounds.bottom = 378.0f;
+        } else {
+            preview_bounds.top = 1872.0f;
+            preview_bounds.bottom = 2106.0f;
+        }
+    }
+
+    // Real vertical collision avoidance against preview_bounds [top, bottom] (preserves full custom Y [120, 2145]!)
+    // Quantize zone limits inward to whole pixels so integer card placement never violates clearance by sub-pixel rounding.
+    const float zone_a_top = kMenuSafeTop;
+    const float zone_a_bot = std::max(zone_a_top, std::floor(preview_bounds.top - kMenuPreviewClearance));
+    const float avail_a = zone_a_bot - zone_a_top;
+
+    const float zone_b_top = std::min(kMenuSafeBot, std::ceil(preview_bounds.bottom + kMenuPreviewClearance));
+    const float zone_b_bot = kMenuSafeBot;
+    const float avail_b = zone_b_bot - zone_b_top;
+
+    const float full_roomy_h = kMenuChromeH + static_cast<float>(desired_blocks) * kMenuPitchRoomy;
+    bool use_below = false;
+    if (dialogue_anchor == vicehud_dialogue::DialogueAnchor::Top && avail_b >= full_roomy_h) {
+        use_below = true;
+    } else if (dialogue_anchor == vicehud_dialogue::DialogueAnchor::Bottom && avail_a >= full_roomy_h) {
+        use_below = false;
+    } else {
+        use_below = (avail_b > avail_a);
+    }
+
+    const float z_top = use_below ? zone_b_top : zone_a_top;
+    const float z_bot = use_below ? zone_b_bot : zone_a_bot;
+    const float avail = std::max(0.0f, z_bot - z_top);
+    g.placed_below_preview = use_below;
+
+    int blocks = desired_blocks;
+    while (blocks > 1 && (kMenuChromeH + static_cast<float>(blocks) * kMenuPitchCompact) > avail + 0.5f) {
+        --blocks;
+    }
+    const float fit_pitch = (avail > kMenuChromeH)
+        ? ((avail - kMenuChromeH) / static_cast<float>(blocks))
+        : 112.0f;
+    g.blocks_used = blocks;
+    g.row_pitch = std::floor(std::clamp(fit_pitch, 112.0f, kMenuPitchRoomy));
+    g.h = std::floor(std::min(avail, kMenuChromeH + static_cast<float>(blocks) * g.row_pitch));
+    if (g.h < kMenuChromeH + static_cast<float>(blocks) * 112.0f) {
+        // Extreme synthetic preview occupying most of stage height: shrink footer/pitch cleanly without overflowing zone
+        g.h = std::max(0.0f, avail);
+    }
+    g.max_visible_rows = std::min(10, blocks * 2);
+    g.allow_peek = has_peek_next && (g.max_visible_rows >= eff_rows);
+
+    const float max_y = std::max(z_top, z_bot - g.h);
+    float pref_y = (blocks >= 5) ? (use_below ? std::max(z_top, 440.0f) : std::min(max_y, 410.0f))
+                                 : (z_top + (avail - g.h) * 0.5f);
+    if (blocks < 5 && avail >= g.h + 120.0f) {
+        pref_y = std::clamp(470.0f, z_top, max_y);
+    }
+    g.y = std::floor(std::clamp(pref_y, z_top, max_y));
     return g;
+}
+
+struct MenuWindowSlice {
+    int rel_start = 0;      // offset into MenuRenderState::rows[]
+    int scroll = 0;         // global 0-based top row index
+    int visible_count = 0;
+    int items_above = 0;
+    int items_below = 0;
+};
+
+inline MenuWindowSlice slice_menu_window(int row,
+                                         int total_rows,
+                                         int base_scroll,
+                                         int base_visible_count,
+                                         int max_visible_rows) noexcept {
+    MenuWindowSlice s{};
+    if (base_visible_count <= 0 || total_rows <= 0) return s;
+    const int w = std::clamp(max_visible_rows, 1, base_visible_count);
+    const int rel_row = std::clamp(row - base_scroll, 0, base_visible_count - 1);
+    int rel_start = 0;
+    if (w < base_visible_count) {
+        rel_start = std::clamp(rel_row - (w / 2), 0, base_visible_count - w);
+    }
+    s.rel_start = rel_start;
+    s.scroll = base_scroll + rel_start;
+    s.visible_count = w;
+    s.items_above = std::max(0, s.scroll);
+    s.items_below = std::max(0, total_rows - (s.scroll + s.visible_count));
+    return s;
+}
+
+// ---- Semantic Fallback Preview Pair Resolver (R2 P2-01) ----
+struct PreviewTextPair {
+    std::string primary;
+    std::string en;
+};
+
+inline constexpr const char* kCanonicalPrevPoliceEn =
+    "2-L-4 copy, Air Unit on station heading to Washington Beach.";
+inline constexpr const char* kCanonicalPrevBil1En =
+    "That ride is clean, turning heads all down the strip!";
+inline constexpr const char* kCanonicalPrevBil2En =
+    "That car was flying, almost ran right into me.";
+
+inline PreviewTextPair resolve_fallback_preview_pair(bool custom_loaded,
+                                                     const std::string& active_code,
+                                                     const char* hans_text,
+                                                     const char* hant_text,
+                                                     const char* pool_en_text,
+                                                     const std::string& lang_prev_text,
+                                                     const char* canonical_en_text) {
+    if (!custom_loaded && active_code == "zh-Hans") {
+        return {hans_text ? hans_text : "", pool_en_text ? pool_en_text : ""};
+    }
+    if (!custom_loaded && active_code == "zh-Hant") {
+        return {hant_text ? hant_text : "", pool_en_text ? pool_en_text : ""};
+    }
+    if (!custom_loaded && active_code == "en") {
+        const std::string s = pool_en_text ? pool_en_text : (canonical_en_text ? canonical_en_text : "");
+        return {s, s};
+    }
+    return {lang_prev_text, canonical_en_text ? canonical_en_text : ""};
+}
+
+// ---- Pure Bottom / Standalone Subtitle Scheduler Identity & Dwell Logic (R2 P1-02) ----
+inline std::string join_dialogue_display_keys(const std::vector<std::string>& keys) {
+    std::string out;
+    for (size_t i = 0; i < keys.size(); ++i) {
+        if (i > 0) out.push_back('\x1e');
+        out += keys[i];
+    }
+    return out;
+}
+
+struct BottomScheduleCandidate {
+    int prio = 9;
+    int sub_prio = 9;
+    float gain = 0.0f;
+    uint16_t slot = 0;
+    uint32_t rem_ms = 0;
+    std::string asset;
+    std::string formatted;    // Native GTA VI formatted text (primary only)
+    std::string display_key;  // Complete canonical display identity (includes secondary in bilingual mode)
+    size_t user_index = 0;
+};
+
+struct BottomPresenterState {
+    int own_prio = 9;
+    std::vector<std::string> own_keys;
+    std::string own_display_sig;
+    uint64_t own_shown_ms = 0;
+    uint64_t own_expire_ms = 0;
+};
+
+struct BottomScheduleResult {
+    std::vector<size_t> picked_indices;
+    std::vector<std::string> picked_keys;
+    std::string desired_native;
+    std::string desired_sig;
+    uint32_t desired_rem_ms = 0;
+    int primary_prio = 9;
+    bool has_primary = false;
+    bool is_subset_of_current = false;
+    bool hold_higher_prio = false;
+    bool hold_min_dwell = false;
+    bool should_submit = false;
+};
+
+inline BottomScheduleResult evaluate_bottom_schedule(std::vector<BottomScheduleCandidate> cands,
+                                                     const BottomPresenterState& own,
+                                                     size_t npc_max_lines,
+                                                     bool cur_bottom_alive,
+                                                     bool block_for_story,
+                                                     uint64_t now) {
+    BottomScheduleResult res{};
+    std::sort(cands.begin(), cands.end(), [](const BottomScheduleCandidate& a, const BottomScheduleCandidate& b) {
+        if (a.prio != b.prio) return a.prio < b.prio;
+        if (a.sub_prio != b.sub_prio) return a.sub_prio < b.sub_prio;
+        if (std::fabs(a.gain - b.gain) > 1e-4f) return a.gain > b.gain;
+        if (a.asset != b.asset) return a.asset < b.asset;
+        return a.slot < b.slot;
+    });
+
+    const bool has_speech = (!cands.empty() && cands[0].prio <= 2);
+    const size_t max_lines = (!cands.empty() && cands[0].prio == 2) ? npc_max_lines : 2u;
+
+    std::vector<std::string> picked_formatted;
+    auto push_cand = [&](const BottomScheduleCandidate& c) {
+        if (!res.has_primary) {
+            res.has_primary = true;
+            res.primary_prio = c.prio;
+        }
+        res.picked_indices.push_back(c.user_index);
+        res.picked_keys.push_back(c.display_key);
+        picked_formatted.push_back(c.formatted);
+        res.desired_rem_ms = std::max(res.desired_rem_ms, c.rem_ms);
+    };
+
+    // 1. Sticky Line Order (matched by full display_key so bilingual secondary changes never stick to stale text)
+    if (!own.own_keys.empty() && now < own.own_expire_ms) {
+        for (const auto& ok : own.own_keys) {
+            for (const auto& c : cands) {
+                if (has_speech && c.prio >= 3) break;
+                if (c.display_key == ok) {
+                    if (!cands.empty() && cands[0].prio < c.prio) break;
+                    if (std::find(res.picked_keys.begin(), res.picked_keys.end(), c.display_key) == res.picked_keys.end()) {
+                        push_cand(c);
+                    }
+                    break;
+                }
+            }
+            if (res.picked_keys.size() >= max_lines) break;
+        }
+    }
+
+    // 2. Fill remaining slot(s) (dedup by full display_key; long-line guard uses primary formatted byte length)
+    for (const auto& c : cands) {
+        if (res.picked_keys.size() >= max_lines) break;
+        if (has_speech && c.prio >= 3) break;
+        if (std::find(res.picked_keys.begin(), res.picked_keys.end(), c.display_key) != res.picked_keys.end()) continue;
+        if (!picked_formatted.empty()) {
+            if (picked_formatted[0].size() >= 105 && res.has_primary && c.prio > res.primary_prio) continue;
+            if (picked_formatted[0].size() >= 135) break;
+        }
+        push_cand(c);
+        if (res.picked_keys.size() >= max_lines) break;
+    }
+
+    // 3. Subset check (by full display_key)
+    if (cur_bottom_alive && !res.picked_keys.empty() && res.picked_keys.size() < own.own_keys.size() && now < own.own_expire_ms) {
+        res.is_subset_of_current = true;
+        for (const auto& k : res.picked_keys) {
+            if (std::find(own.own_keys.begin(), own.own_keys.end(), k) == own.own_keys.end()) {
+                res.is_subset_of_current = false;
+                break;
+            }
+        }
+    }
+
+    for (size_t i = 0; i < picked_formatted.size(); ++i) {
+        if (i > 0) res.desired_native += "~n~";
+        res.desired_native += picked_formatted[i];
+    }
+    res.desired_sig = join_dialogue_display_keys(res.picked_keys);
+
+    // 4. Priority hold + minimum dwell time (by full display_key)
+    const uint64_t min_dwell_ms = (own.own_prio == 2) ? 1400ULL : 700ULL;
+    const bool has_active_bottom = cur_bottom_alive && now < own.own_expire_ms && !own.own_display_sig.empty();
+    res.hold_higher_prio = (has_active_bottom && res.has_primary && res.primary_prio > own.own_prio);
+    res.hold_min_dwell   = (has_active_bottom && res.has_primary && res.primary_prio == own.own_prio &&
+                            (now - own.own_shown_ms) < min_dwell_ms &&
+                            (own.own_keys.empty() ||
+                             std::find(res.picked_keys.begin(), res.picked_keys.end(), own.own_keys[0]) == res.picked_keys.end()));
+
+    res.should_submit = !block_for_story && !res.desired_sig.empty() &&
+                        res.desired_sig != own.own_display_sig &&
+                        !res.is_subset_of_current && !res.hold_higher_prio && !res.hold_min_dwell;
+    return res;
 }
 
 } // namespace vicehud_bar
