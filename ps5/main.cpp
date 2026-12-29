@@ -43,6 +43,7 @@
 #include "web_settings.h"
 #include "native_menu.h"
 #include "gfx_html.h"
+#include "lyric_layout.h"
 
 extern "C" int sceKernelGetAppInfo(int pid, void* info);
 
@@ -1506,6 +1507,8 @@ class PoliceCardBridge {
         uint32_t html_seq = 0;
         uint32_t anim_seq = 0;
         float est_h = 68.0f;
+        float primary_only_h = 34.0f;
+        bool measured_done = false;
         float target_y = 0.0f;
         float target_a = 0.0f;
         uint64_t free_after_ms = 0;
@@ -1528,6 +1531,8 @@ class PoliceCardBridge {
     bool dirty_ = false;
 
     VhMailbox shadow_mb_{};
+    VhMailbox last_flushed_mb_{};
+    bool have_last_flushed_ = false;
     std::deque<PoliceCardEntry> entries_;
     uint64_t next_police_uid_ = 1;
     uint64_t police_slot_uid_[3] = {0, 0, 0};
@@ -1676,19 +1681,8 @@ class PoliceCardBridge {
         dst[n] = '\0';
     }
 
-    static float estimate_lyric_height(const std::string& zh, const std::string& en, int zh_sz, int en_sz) {
-        float h = 0.0f;
-        if (!zh.empty()) {
-            size_t chars = 0;
-            for (unsigned char c : zh) if ((c & 0xc0u) != 0x80u) ++chars;
-            int lines = std::max(1, static_cast<int>((chars * static_cast<size_t>(zh_sz) + 1150) / 1200));
-            h += static_cast<float>(lines) * (static_cast<float>(zh_sz) * 1.28f);
-        }
-        if (!en.empty() && en != zh && is_scaleform_safe_text(en)) {
-            int lines = std::max(1, static_cast<int>((en.size() * static_cast<size_t>(en_sz) * 6 / 10 + 1150) / 1200));
-            h += static_cast<float>(lines) * (static_cast<float>(en_sz) * 1.25f) + 4.0f;
-        }
-        return std::max(h, 34.0f);
+    static float estimate_lyric_height(const std::string& zh, const std::string& en, int zh_sz, int en_sz, bool bold = false) {
+        return vicehud_lyric::estimate_lyric_block_height(zh, en, zh_sz, en_sz, bold, kLyrW);
     }
 
     static float estimate_police_height(const std::string& tag, const std::string& text, const std::string& en = "") {
@@ -1716,7 +1710,7 @@ class PoliceCardBridge {
     }
 
     float lyric_anchor_y() const {
-        return kCurAnchorY * std::min(cfg_.lyrics_font_scale, 1.8f);
+        return vicehud_lyric::compute_cur_anchor_y(cfg_.lyrics_font_scale, shadow_mb_.clip_h);
     }
 
     float police_strip_w() const {
@@ -1731,7 +1725,7 @@ class PoliceCardBridge {
             banner_title_, banner_artist_, banner_station_, t_sz, s_sz, VH_HTML_CAP - 1);
     }
 
-    void poll_measured_heights() {
+    void poll_measured_heights(uint64_t now) {
         if (!installed) return;
         bool need_reflow = false;
         // Check police rows 0..2
@@ -1742,32 +1736,35 @@ class PoliceCardBridge {
                 uint32_t mseq = 0;
                 float mh = 0.0f;
                 if (mem_.get(base + offsetof(VhTextSlot, measured_seq), mseq) && mseq == s.html_seq &&
-                    mem_.get(base + offsetof(VhTextSlot, measured_h), mh) && mh > 8.0f && mh < 380.0f) {
+                    mem_.get(base + offsetof(VhTextSlot, measured_h), mh)) {
                     s.measured_seq = mseq;
-                    s.measured_h = mh;
-                    if (std::fabs(mh - police_h_[i]) > 3.0f) {
-                        police_h_[i] = mh;
-                        dirty_ = true;
+                    if (vicehud_lyric::is_valid_measured_height(mh)) {
+                        s.measured_h = mh;
+                        if (std::fabs(mh - police_h_[i]) > 3.0f) {
+                            police_h_[i] = mh;
+                            dirty_ = true;
+                        }
                     }
                 }
             }
         }
-        // Check lyric pool slots 3..7
+        // Check lyric pool slots 3..7 (at most one reflow adoption per html_seq to prevent jitter)
         for (int p = 0; p < 5; ++p) {
             auto& ps = pool_[p];
-            if (ps.role < 1) continue;
+            if (ps.role < 1 || ps.measured_done) continue;
             auto& s = shadow_mb_.texts[ps.slot_idx];
             if (s.html_seq > s.measured_seq) {
                 uint64_t base = kCardMboxAddr + offsetof(VhMailbox, texts) + static_cast<uint64_t>(ps.slot_idx) * sizeof(VhTextSlot);
                 uint32_t mseq = 0;
                 float mh = 0.0f;
                 if (mem_.get(base + offsetof(VhTextSlot, measured_seq), mseq) && mseq == s.html_seq &&
-                    mem_.get(base + offsetof(VhTextSlot, measured_h), mh) && mh > 8.0f && mh < 380.0f) {
+                    mem_.get(base + offsetof(VhTextSlot, measured_h), mh)) {
                     s.measured_seq = mseq;
-                    s.measured_h = mh;
-                    if (std::fabs(mh - ps.est_h) > 4.0f) {
-                        ps.est_h = mh;
-                        need_reflow = true;
+                    if (vicehud_lyric::is_valid_measured_height(mh)) {
+                        s.measured_h = mh;
+                        if (vicehud_lyric::adopt_lyric_measurement(ps.est_h, ps.measured_done, mh)) {
+                            need_reflow = true;
+                        }
                     }
                 }
             }
@@ -1783,55 +1780,96 @@ class PoliceCardBridge {
                 uint32_t mseq = 0;
                 float mh = 0.0f;
                 if (mem_.get(base + offsetof(VhTextSlot, measured_seq), mseq) && mseq == s.html_seq &&
-                    mem_.get(base + offsetof(VhTextSlot, measured_h), mh) && mh > 8.0f && mh < 380.0f) {
+                    mem_.get(base + offsetof(VhTextSlot, measured_h), mh)) {
                     s.measured_seq = mseq;
-                    s.measured_h = mh;
-                    if (std::fabs(mh - bil_h_[i]) > 3.0f) {
-                        bil_h_[i] = mh;
-                        need_bil_reflow = true;
+                    if (vicehud_lyric::is_valid_measured_height(mh)) {
+                        s.measured_h = mh;
+                        if (std::fabs(mh - bil_h_[i]) > 3.0f) {
+                            bil_h_[i] = mh;
+                            need_bil_reflow = true;
+                        }
                     }
                 }
             }
         }
         if (need_bil_reflow) layout_bilingual_slots(false);
-        if (need_reflow) reflow_lyric_targets(160u);
+        if (need_reflow) reflow_lyric_targets(160u, now);
     }
 
-    void reflow_lyric_targets(uint32_t dur_ms) {
+    void reflow_lyric_targets(uint32_t dur_ms, uint64_t now) {
         int prev_p = -1, cur_p = -1, nxt_p = -1;
         for (int p = 0; p < 5; ++p) {
             if (pool_[p].role == 1) prev_p = p;
             else if (pool_[p].role == 2) cur_p = p;
             else if (pool_[p].role == 3) nxt_p = p;
         }
-        float cur_h = (cur_p >= 0) ? pool_[cur_p].est_h : (68.0f * cfg_.lyrics_font_scale);
-        float y_cur = lyric_anchor_y();
-        float gap_prev = 22.0f * cfg_.lyrics_font_scale;
-        float gap_nxt  = 24.0f * cfg_.lyrics_font_scale;
+        vicehud_lyric::LyricLayoutInput lin{};
+        lin.font_scale = cfg_.lyrics_font_scale;
+        lin.lyrics_y   = cfg_.lyrics_y;
+        lin.has_prev   = (prev_p >= 0);
+        lin.has_cur    = (cur_p >= 0);
+        lin.has_nxt    = (nxt_p >= 0);
+        lin.prev_h     = (prev_p >= 0) ? pool_[prev_p].est_h : 0.0f;
+        lin.cur_h      = (cur_p >= 0)  ? pool_[cur_p].est_h  : 0.0f;
+        lin.cur_primary_only_h = (cur_p >= 0) ? pool_[cur_p].primary_only_h : 0.0f;
+        lin.nxt_h      = (nxt_p >= 0)  ? pool_[nxt_p].est_h  : 0.0f;
+        lin.prev_was_visible = (prev_p >= 0);
+        lin.nxt_was_visible  = (nxt_p >= 0);
+        lin.has_cur_y_actual = (cur_p >= 0);
+        lin.cur_y_actual     = (cur_p >= 0) ? pool_[cur_p].target_y : 0.0f;
+        lin.is_reflow = true;
+
+        const auto lay = vicehud_lyric::solve_lyric_vertical_layout(lin);
+
+        const vicehud_lyric::AppliedRowState old_prev{prev_p >= 0, prev_p >= 0 ? pool_[prev_p].target_y : 0.0f, lin.prev_h};
+        const vicehud_lyric::AppliedRowState old_cur {cur_p >= 0,  cur_p >= 0  ? pool_[cur_p].target_y  : 0.0f, lin.cur_h};
+        const vicehud_lyric::AppliedRowState old_nxt {nxt_p >= 0,  nxt_p >= 0  ? pool_[nxt_p].target_y  : 0.0f, lin.nxt_h};
+        const auto applied = vicehud_lyric::apply_lyric_reflow_state(old_prev, old_cur, old_nxt, lay);
+
+        auto fade_degraded = [&](int p) {
+            auto& s = shadow_mb_.texts[pool_[p].slot_idx];
+            s.flags = VH_TF_VISIBLE | VH_TF_SHADOW | VH_TF_FADE_HIDE;
+            s.alpha = 0.0f;
+            s.anim_dur_ms = dur_ms;
+            s.anim_seq = ++pool_[p].anim_seq;
+            pool_[p].role = 0;
+            pool_[p].target_a = 0.0f;
+            pool_[p].free_after_ms = now + dur_ms + 80u;
+            dirty_ = true;
+        };
+
+        auto move_row = [&](int p, float new_y) {
+            pool_[p].target_y = new_y;
+            auto& s = shadow_mb_.texts[pool_[p].slot_idx];
+            s.flags &= ~VH_TF_FROM_EXPLICIT;
+            s.y = new_y;
+            s.anim_dur_ms = dur_ms;
+            s.anim_seq = ++pool_[p].anim_seq;
+            dirty_ = true;
+        };
+
+        if (cur_p >= 0 && applied.cur_moved) {
+            move_row(cur_p, applied.cur.y);
+        }
         if (prev_p >= 0) {
-            float y_prev = y_cur - pool_[prev_p].est_h - gap_prev;
-            if (std::fabs(y_prev - pool_[prev_p].target_y) > 2.0f) {
-                pool_[prev_p].target_y = y_prev;
-                auto& s = shadow_mb_.texts[pool_[prev_p].slot_idx];
-                s.flags &= ~VH_TF_FROM_EXPLICIT;
-                s.y = y_prev;
-                s.anim_dur_ms = dur_ms;
-                s.anim_seq = ++pool_[prev_p].anim_seq;
-                dirty_ = true;
-            }
+            if (applied.prev_faded) fade_degraded(prev_p);
+            else if (applied.prev_moved) move_row(prev_p, applied.prev.y);
         }
         if (nxt_p >= 0) {
-            float y_nxt = (cur_p >= 0) ? (y_cur + cur_h + gap_nxt) : y_cur;
-            if (std::fabs(y_nxt - pool_[nxt_p].target_y) > 2.0f) {
-                pool_[nxt_p].target_y = y_nxt;
-                auto& s = shadow_mb_.texts[pool_[nxt_p].slot_idx];
-                s.flags &= ~VH_TF_FROM_EXPLICIT;
-                s.y = y_nxt;
-                s.anim_dur_ms = dur_ms;
-                s.anim_seq = ++pool_[nxt_p].anim_seq;
-                dirty_ = true;
-            }
+            if (applied.nxt_faded) fade_degraded(nxt_p);
+            else if (applied.nxt_moved) move_row(nxt_p, applied.nxt.y);
         }
+    }
+
+    // Flush payload-owned fields only, strictly skipping stub-written measured_seq / measured_w / measured_h.
+    // Returns false and invalidates incremental cache on any write failure so caller keeps dirty_=true and retries.
+    bool flush_shadow_mailbox() {
+        const auto stats = vicehud_lyric::flush_mailbox_payload(
+            shadow_mb_, last_flushed_mb_, have_last_flushed_,
+            [&](size_t mbox_off, const void* src, size_t len) -> bool {
+                return mem_.write(kCardMboxAddr + static_cast<uint64_t>(mbox_off), src, len);
+            });
+        return stats.ok;
     }
 
     void reset_pool_slots() {
@@ -1931,7 +1969,7 @@ public:
         shadow_mb_.clip_x = cfg_.lyrics_x;
         shadow_mb_.clip_y = cfg_.lyrics_y;
         shadow_mb_.clip_w = kClipW;
-        shadow_mb_.clip_h = kClipH;
+        shadow_mb_.clip_h = vicehud_lyric::compute_clip_height(cfg_.lyrics_font_scale, cfg_.lyrics_y);
         for (int i = 0; i < VH_MAX_TEXTS; ++i) {
             shadow_mb_.texts[i].bg_rect_idx = -1;
             shadow_mb_.texts[i].bar_rect_idx = -1;
@@ -1984,6 +2022,8 @@ public:
                  static_cast<unsigned long long>(kCardMboxAddr));
             return false;
         }
+        last_flushed_mb_ = shadow_mb_;
+        have_last_flushed_ = true;
         uint64_t verify_magic = 0;
         if (!mem_.get(kCardMboxAddr, verify_magic) || verify_magic != VH_MBOX_MAGIC) {
             logf("PoliceCard: RW mailbox readback failed (got 0x%llx)",
@@ -2062,7 +2102,7 @@ public:
 
     void on_config_reloaded(uint64_t now) {
         if (!installed) return;
-        float clip_h = std::clamp(kClipH * std::max(1.0f, cfg_.lyrics_font_scale * 0.85f), kClipH, 1100.0f);
+        float clip_h = vicehud_lyric::compute_clip_height(cfg_.lyrics_font_scale, cfg_.lyrics_y);
         if (std::fabs(shadow_mb_.clip_x - cfg_.lyrics_x) > 0.5f ||
             std::fabs(shadow_mb_.clip_y - cfg_.lyrics_y) > 0.5f ||
             std::fabs(shadow_mb_.clip_h - clip_h) > 0.5f) {
@@ -2437,6 +2477,7 @@ public:
         }
 
         auto configure_role = [&](int p, int new_role, const LyricCueInput& c,
+                                  const std::string& eff_en,
                                   int zh_sz, int en_sz, bool bold,
                                   const char* zh_col, const char* en_col,
                                   float target_y, float target_a, float enter_dy) {
@@ -2445,7 +2486,7 @@ public:
             auto& s = shadow_mb_.texts[ps.slot_idx];
             bool fresh = (ps.role < 1 || ps.track_id != track_id || ps.cue_idx != c.cue_idx);
 
-            std::string html = format_lyric_html(c.zh, cfg_.lyrics_bilingual ? c.en : std::string{}, zh_sz, en_sz, bold, zh_col, en_col);
+            std::string html = format_lyric_html(c.zh, eff_en, zh_sz, en_sz, bold, zh_col, en_col);
             if (html.empty()) {
                 ps.role = -1;
                 s.flags = 0;
@@ -2453,9 +2494,12 @@ public:
             }
             if (html != ps.last_html || fresh) {
                 copy_cstr(s.html, sizeof(s.html), html);
-                s.html_seq = ++ps.html_seq;
+                s.html_seq = std::max(s.html_seq, ps.html_seq) + 1u;
+                ps.html_seq = s.html_seq;
                 ps.last_html = html;
-                ps.est_h = estimate_lyric_height(c.zh, cfg_.lyrics_bilingual ? c.en : std::string{}, zh_sz, en_sz);
+                ps.measured_done = false;
+                ps.est_h = estimate_lyric_height(c.zh, eff_en, zh_sz, en_sz, bold);
+                ps.primary_only_h = estimate_lyric_height(c.zh, std::string{}, zh_sz, en_sz, bold);
             }
             ps.track_id = track_id;
             ps.cue_idx = c.cue_idx;
@@ -2483,35 +2527,106 @@ public:
             dirty_ = true;
         };
 
+        auto retire_degraded_slot = [&](int p, bool glide_up) {
+            if (p < 0) return;
+            auto& ps = pool_[p];
+            auto& s = shadow_mb_.texts[ps.slot_idx];
+            if (ps.role >= 1) {
+                s.flags = VH_TF_VISIBLE | VH_TF_SHADOW | VH_TF_FADE_HIDE;
+                if (glide_up) {
+                    s.y = std::min(ps.target_y - 56.0f, -48.0f);
+                    ps.target_y = s.y;
+                }
+                s.alpha = 0.0f;
+                s.anim_dur_ms = kLyricScrollMs;
+                s.anim_seq = ++ps.anim_seq;
+                ps.role = 0;
+                ps.target_a = 0.0f;
+                ps.free_after_ms = now + kLyricScrollMs + 80u;
+                dirty_ = true;
+            } else {
+                ps.role = -1;
+                ps.track_id = 0;
+                ps.cue_idx = static_cast<size_t>(-1);
+                s.flags = 0;
+                dirty_ = true;
+            }
+        };
+
         const float ls = cfg_.lyrics_font_scale;
         const int p_zh = scale_sz(27, ls), p_en = scale_sz(20, ls);
         const int c_zh = scale_sz(35, ls), c_en = scale_sz(26, ls);
         const int n_zh = scale_sz(30, ls), n_en = scale_sz(22, ls);
 
-        // Pre-estimate heights for accurate initial layout (refined to pixel-exact once measured_h arrives)
-        float est_cur_h = (slot_cur >= 0)
+        const std::string p_en_txt = cfg_.lyrics_bilingual ? prev_c.en : std::string{};
+        const std::string c_en_txt = cfg_.lyrics_bilingual ? cur_c.en  : std::string{};
+        const std::string n_en_txt = cfg_.lyrics_bilingual ? nxt_c.en  : std::string{};
+
+        // Calibrated initial heights (reusing live measured height if same cue already occupies role)
+        const float est_prev_h = (slot_prev >= 0)
+            ? ((pool_[slot_prev].role == 1 && pool_[slot_prev].cue_idx == prev_c.cue_idx && !pool_[slot_prev].last_html.empty())
+               ? pool_[slot_prev].est_h
+               : estimate_lyric_height(prev_c.zh, p_en_txt, p_zh, p_en, false))
+            : 0.0f;
+        const float est_cur_h = (slot_cur >= 0)
             ? ((pool_[slot_cur].role == 2 && pool_[slot_cur].cue_idx == cur_c.cue_idx && !pool_[slot_cur].last_html.empty())
                ? pool_[slot_cur].est_h
-               : estimate_lyric_height(cur_c.zh, cfg_.lyrics_bilingual ? cur_c.en : std::string{}, c_zh, c_en))
-            : (68.0f * ls);
-        float est_prev_h = (slot_prev >= 0)
-            ? estimate_lyric_height(prev_c.zh, cfg_.lyrics_bilingual ? prev_c.en : std::string{}, p_zh, p_en)
-            : (54.0f * ls);
+               : estimate_lyric_height(cur_c.zh, c_en_txt, c_zh, c_en, true))
+            : 0.0f;
+        const float est_cur_prim_h = (slot_cur >= 0)
+            ? estimate_lyric_height(cur_c.zh, std::string{}, c_zh, c_en, true)
+            : 0.0f;
+        const float est_nxt_h = (slot_nxt >= 0)
+            ? ((pool_[slot_nxt].role == 3 && pool_[slot_nxt].cue_idx == nxt_c.cue_idx && !pool_[slot_nxt].last_html.empty())
+               ? pool_[slot_nxt].est_h
+               : estimate_lyric_height(nxt_c.zh, n_en_txt, n_zh, n_en, false))
+            : 0.0f;
 
-        float y_cur  = lyric_anchor_y();
-        float y_prev = y_cur - est_prev_h - 22.0f * ls;
-        float y_nxt  = (slot_cur >= 0) ? (y_cur + est_cur_h + 24.0f * ls) : y_cur;
+        vicehud_lyric::LyricLayoutInput lin{};
+        lin.font_scale = ls;
+        lin.lyrics_y   = cfg_.lyrics_y;
+        lin.has_prev   = (slot_prev >= 0);
+        lin.has_cur    = (slot_cur >= 0);
+        lin.has_nxt    = (slot_nxt >= 0);
+        lin.prev_h     = est_prev_h;
+        lin.cur_h      = est_cur_h;
+        lin.cur_primary_only_h = est_cur_prim_h;
+        lin.nxt_h      = est_nxt_h;
+        lin.is_reflow  = false;
 
-        configure_role(slot_prev, 1, prev_c, p_zh, p_en, false, "#E2E8F0", "#94A3B8", y_prev, 0.28f, 36.0f * ls);
-        configure_role(slot_cur,  2, cur_c,  c_zh, c_en, true,  "#FFFFFF", "#CBD5E1", y_cur,  1.00f, 44.0f * ls);
-        configure_role(slot_nxt,  3, nxt_c,  n_zh, n_en, false, "#E2E8F0", "#CBD5E1", y_nxt,  0.65f, 54.0f * ls);
+        const auto lay = vicehud_lyric::solve_lyric_vertical_layout(lin);
+
+        if (slot_prev >= 0) {
+            if (lay.show_prev) {
+                configure_role(slot_prev, 1, prev_c, p_en_txt, p_zh, p_en, false, "#E2E8F0", "#94A3B8", lay.y_prev, 0.28f, 36.0f * ls);
+            } else {
+                retire_degraded_slot(slot_prev, true);
+            }
+        }
+        if (slot_cur >= 0) {
+            const std::string eff_c_en = lay.cur_drop_secondary ? std::string{} : c_en_txt;
+            const int eff_c_zh = (lay.cur_scale_mul < 0.99f) ? scale_sz(c_zh, lay.cur_scale_mul) : c_zh;
+            const int eff_c_en_sz = (lay.cur_scale_mul < 0.99f) ? scale_sz(c_en, lay.cur_scale_mul) : c_en;
+            LyricCueInput eff_cur_c = cur_c;
+            if (lay.cur_requires_truncate) {
+                eff_cur_c.zh = vicehud_lyric::truncate_text_to_fit_height(cur_c.zh, eff_c_zh, true, lay.clip_h, kLyrW);
+            }
+            configure_role(slot_cur, 2, eff_cur_c, eff_c_en, eff_c_zh, eff_c_en_sz, true, "#FFFFFF", "#CBD5E1", lay.y_cur, 1.00f, 44.0f * ls);
+        }
+        if (slot_nxt >= 0) {
+            if (lay.show_nxt) {
+                configure_role(slot_nxt, 3, nxt_c, n_en_txt, n_zh, n_en, false, "#E2E8F0", "#CBD5E1", lay.y_nxt, 0.65f, 54.0f * ls);
+            } else {
+                retire_degraded_slot(slot_nxt, false);
+            }
+        }
     }
 
     void sync(uint64_t now, bool hide_now) {
         if (!installed || menu_mode_) return;
 
         // Read back Scaleform textHeight for newly measured slots (zero IPC once settled)
-        poll_measured_heights();
+        poll_measured_heights(now);
 
         // Expire old police entries
         for (auto it = entries_.begin(); it != entries_.end();) {
@@ -2667,24 +2782,32 @@ public:
         shadow_mb_.master_visible = want_master ? 1u : 0u;
         if (!want_master) {
             uint32_t z = 0;
-            ++rev_;
-            mem_.put(kCardMboxAddr + offsetof(VhMailbox, master_visible), z);
-            mem_.put(kCardMboxAddr + offsetof(VhMailbox, revision), rev_);
-            cur_master_vis_ = false;
-            dirty_ = false;
+            const uint32_t next_rev = rev_ + 1u;
+            if (mem_.put(kCardMboxAddr + offsetof(VhMailbox, master_visible), z) &&
+                mem_.put(kCardMboxAddr + offsetof(VhMailbox, revision), next_rev)) {
+                rev_ = next_rev;
+                last_flushed_mb_.master_visible = 0u;
+                cur_master_vis_ = false;
+                dirty_ = false;
+            } else {
+                have_last_flushed_ = false;
+                dirty_ = true;
+            }
             pthread_mutex_unlock(&mb_mtx_);
             return;
         }
 
-        // Write from master_visible onward (preserve hud_obj, orig_acq, applied_rev, ticks, init_ok), then bump revision!
-        constexpr size_t kWriteOff = offsetof(VhMailbox, master_visible);
-        mem_.write(kCardMboxAddr + kWriteOff,
-                   reinterpret_cast<const uint8_t*>(&shadow_mb_) + kWriteOff,
-                   sizeof(shadow_mb_) - kWriteOff);
-        ++rev_;
-        mem_.put(kCardMboxAddr + offsetof(VhMailbox, revision), rev_);
-        cur_master_vis_ = true;
-        dirty_ = false;
+        // Flush only changed payload-owned fields (strictly preserving stub-written measured_seq/w/h), then bump revision!
+        const uint32_t next_rev = rev_ + 1u;
+        if (flush_shadow_mailbox() &&
+            mem_.put(kCardMboxAddr + offsetof(VhMailbox, revision), next_rev)) {
+            rev_ = next_rev;
+            cur_master_vis_ = true;
+            dirty_ = false;
+        } else {
+            have_last_flushed_ = false;
+            dirty_ = true;
+        }
         pthread_mutex_unlock(&mb_mtx_);
     }
 
@@ -2807,6 +2930,7 @@ public:
         bool any_written = false;
         bool ok = true;
         constexpr size_t kPatchBytes = offsetof(VhTextSlot, alpha) + sizeof(float); // 44 B (flags..alpha)
+        bool slot_moved[2] = {false, false};
         for (int hs = 0; hs < 2; ++hs) {
             if (!moves[hs].valid) continue;
             auto& st = npc_heads_[hs];
@@ -2829,11 +2953,28 @@ public:
                 ok = false;
                 break;
             }
+            slot_moved[hs] = true;
             any_written = true;
         }
         if (ok && any_written) {
-            ++rev_;
-            ok = fast_mem.put(kCardMboxAddr + offsetof(VhMailbox, revision), rev_);
+            const uint32_t next_rev = rev_ + 1u;
+            ok = fast_mem.put(kCardMboxAddr + offsetof(VhMailbox, revision), next_rev);
+            if (ok) {
+                rev_ = next_rev;
+                if (have_last_flushed_) {
+                    for (int hs = 0; hs < 2; ++hs) {
+                        if (!slot_moved[hs]) continue;
+                        const auto& s = shadow_mb_.texts[kNpcHeadSlots[hs]];
+                        auto& lf = last_flushed_mb_.texts[kNpcHeadSlots[hs]];
+                        lf.x = s.x; lf.y = s.y; lf.alpha = s.alpha;
+                        lf.anim_dur_ms = s.anim_dur_ms; lf.anim_seq = s.anim_seq;
+                    }
+                }
+            }
+        }
+        if (!ok) {
+            have_last_flushed_ = false;
+            dirty_ = true;
         }
         pthread_mutex_unlock(&mb_mtx_);
         return ok;
@@ -2853,9 +2994,15 @@ public:
         const uint64_t slot_addr = kCardMboxAddr + offsetof(VhMailbox, texts) +
                                    static_cast<uint64_t>(kNpcHeadSlots[hs]) * sizeof(VhTextSlot);
         uint32_t z = 0;
-        fast_mem.put(slot_addr + offsetof(VhTextSlot, flags), z);
-        ++rev_;
-        fast_mem.put(kCardMboxAddr + offsetof(VhMailbox, revision), rev_);
+        const uint32_t next_rev = rev_ + 1u;
+        if (fast_mem.put(slot_addr + offsetof(VhTextSlot, flags), z) &&
+            fast_mem.put(kCardMboxAddr + offsetof(VhMailbox, revision), next_rev)) {
+            rev_ = next_rev;
+            if (have_last_flushed_) last_flushed_mb_.texts[kNpcHeadSlots[hs]].flags = 0;
+        } else {
+            have_last_flushed_ = false;
+            dirty_ = true;
+        }
         pthread_mutex_unlock(&mb_mtx_);
     }
 
@@ -2930,6 +3077,7 @@ public:
         shadow_mb_.texts[7].flags = 0;
         shadow_mb_.texts[VH_BILINGUAL_SLOT].flags = 0;
         shadow_mb_.texts[VH_BILINGUAL_SLOT2].flags = 0;
+        have_last_flushed_ = false;
         pthread_mutex_unlock(&mb_mtx_);
     }
 
@@ -2937,7 +3085,7 @@ public:
         if (!installed || !menu_mode_) return;
 
         // 0. Sync lyric_clip viewport immediately so right-side preview tracks live X/Y/scale!
-        float clip_h = std::clamp(kClipH * std::max(1.0f, cfg_.lyrics_font_scale * 0.85f), kClipH, 1100.0f);
+        float clip_h = vicehud_lyric::compute_clip_height(cfg_.lyrics_font_scale, cfg_.lyrics_y);
         if (std::fabs(shadow_mb_.clip_x - cfg_.lyrics_x) > 0.5f ||
             std::fabs(shadow_mb_.clip_y - cfg_.lyrics_y) > 0.5f ||
             std::fabs(shadow_mb_.clip_h - clip_h) > 0.5f) {
@@ -2995,7 +3143,7 @@ public:
 
         // 2. Header + 4 Tab Pills (text slot 10, strictly <= VH_HTML_CAP - 1)
         std::string hdr = vicehud_html::build_menu_header_html(
-            "v0.12.0", g_lang.menu_title_sub, ms.row + 1, ms.total_rows,
+            "v0.12.1", g_lang.menu_title_sub, ms.row + 1, ms.total_rows,
             ms.items_above, ms.items_below, ms.tab, ms.tab_names, VH_HTML_CAP - 1);
         set_txt(10, hdr, kMx + 36.0f, kMy + 18.0f, kMw - 72.0f, 1.0f, 0u);
 
@@ -3070,25 +3218,44 @@ public:
             const int p_zh = scale_sz(27, ls), p_en = scale_sz(20, ls);
             const int c_zh = scale_sz(35, ls), c_en = scale_sz(26, ls);
             const int n_zh = scale_sz(30, ls), n_en = scale_sz(22, ls);
-            float y_cur = lyric_anchor_y();
             std::string cur_en = (cfg_.lyrics_bilingual && g_lang.prev_lyric_cur != "I said, ooh, I'm blinded by the lights")
                                      ? "I said, ooh, I'm blinded by the lights" : "";
             std::string prv_en = (cfg_.lyrics_bilingual && g_lang.prev_lyric_prev != "I've been tryna call")
                                      ? "I've been tryna call" : "";
             std::string nxt_en = (cfg_.lyrics_bilingual && g_lang.prev_lyric_nxt != "No, I can't sleep until I feel your touch")
                                      ? "No, I can't sleep until I feel your touch" : "";
-            float est_cur_h = estimate_lyric_height(g_lang.prev_lyric_cur, cur_en, c_zh, c_en);
-            float est_prv_h = estimate_lyric_height(g_lang.prev_lyric_prev, prv_en, p_zh, p_en);
-            if (cfg_.lyrics_show_prev) {
+            vicehud_lyric::LyricLayoutInput plin{};
+            plin.font_scale = ls;
+            plin.lyrics_y   = cfg_.lyrics_y;
+            plin.has_prev   = cfg_.lyrics_show_prev;
+            plin.has_cur    = true;
+            plin.has_nxt    = true;
+            plin.prev_h     = cfg_.lyrics_show_prev ? estimate_lyric_height(g_lang.prev_lyric_prev, prv_en, p_zh, p_en, false) : 0.0f;
+            plin.cur_h      = estimate_lyric_height(g_lang.prev_lyric_cur, cur_en, c_zh, c_en, true);
+            plin.cur_primary_only_h = estimate_lyric_height(g_lang.prev_lyric_cur, std::string{}, c_zh, c_en, true);
+            plin.nxt_h      = estimate_lyric_height(g_lang.prev_lyric_nxt, nxt_en, n_zh, n_en, false);
+            const auto play = vicehud_lyric::solve_lyric_vertical_layout(plin);
+
+            if (play.show_prev) {
                 set_txt(3, format_lyric_html(g_lang.prev_lyric_prev, prv_en, p_zh, p_en, false, "#E2E8F0", "#94A3B8"),
-                        0.0f, y_cur - est_prv_h - 22.0f * ls, kLyrW, 0.28f, VH_TF_SHADOW);
+                        0.0f, play.y_prev, kLyrW, 0.28f, VH_TF_SHADOW);
             } else {
                 shadow_mb_.texts[3].flags = 0;
             }
-            set_txt(4, format_lyric_html(g_lang.prev_lyric_cur, cur_en, c_zh, c_en, true, "#FFFFFF", "#CBD5E1"),
-                    0.0f, y_cur, kLyrW, 1.00f, VH_TF_SHADOW);
-            set_txt(5, format_lyric_html(g_lang.prev_lyric_nxt, nxt_en, n_zh, n_en, false, "#E2E8F0", "#CBD5E1"),
-                    0.0f, y_cur + est_cur_h + 24.0f * ls, kLyrW, 0.65f, VH_TF_SHADOW);
+            const std::string eff_cur_en = play.cur_drop_secondary ? std::string{} : cur_en;
+            const int eff_c_zh = (play.cur_scale_mul < 0.99f) ? scale_sz(c_zh, play.cur_scale_mul) : c_zh;
+            const int eff_c_en = (play.cur_scale_mul < 0.99f) ? scale_sz(c_en, play.cur_scale_mul) : c_en;
+            const std::string eff_cur_zh = play.cur_requires_truncate
+                ? vicehud_lyric::truncate_text_to_fit_height(g_lang.prev_lyric_cur, eff_c_zh, true, play.clip_h, kLyrW)
+                : g_lang.prev_lyric_cur;
+            set_txt(4, format_lyric_html(eff_cur_zh, eff_cur_en, eff_c_zh, eff_c_en, true, "#FFFFFF", "#CBD5E1"),
+                    0.0f, play.y_cur, kLyrW, 1.00f, VH_TF_SHADOW);
+            if (play.show_nxt) {
+                set_txt(5, format_lyric_html(g_lang.prev_lyric_nxt, nxt_en, n_zh, n_en, false, "#E2E8F0", "#CBD5E1"),
+                        0.0f, play.y_nxt, kLyrW, 0.65f, VH_TF_SHADOW);
+            } else {
+                shadow_mb_.texts[5].flags = 0;
+            }
         } else {
             shadow_mb_.texts[3].flags = 0;
             shadow_mb_.texts[4].flags = 0;
@@ -3149,6 +3316,7 @@ public:
         cur_master_vis_ = false;
 
         // 2. Restore normal rect ownership and clear all menu/preview text flags
+        have_last_flushed_ = false;
         for (int i = 0; i < 8; ++i) shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
         for (int i = 0; i < VH_MAX_TEXTS; ++i) shadow_mb_.texts[i].flags = 0;
         for (int i = 0; i < 3; ++i) {
@@ -3175,6 +3343,8 @@ public:
         for (int p = 0; p < 5; ++p) {
             pool_[p].role = -1;
             pool_[p].last_html.clear();
+            pool_[p].measured_done = false;
+            pool_[p].html_seq = std::max(pool_[p].html_seq, shadow_mb_.texts[pool_[p].slot_idx].html_seq);
         }
         on_config_reloaded(now);
     }
@@ -4008,7 +4178,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         bridge.uninstall();
         return;
     }
-    logf("Attached v0.12.0 [%s] PID=%d WAVE_POOL=0x%llx (%u x 0x%x) BANK_POOL=0x%llx AE=0x%llx card=%d pad=%d mode=%s npc_place=%s bilingual=%d lang=%s%s leonida_dir=%d",
+    logf("Attached v0.12.1 [%s] PID=%d WAVE_POOL=0x%llx (%u x 0x%x) BANK_POOL=0x%llx AE=0x%llx card=%d pad=%d mode=%s npc_place=%s bilingual=%d lang=%s%s leonida_dir=%d",
          g_gp->version_name,
          static_cast<int>(pid), static_cast<unsigned long long>(pool_base),
          pool_cnt, pool_stride, static_cast<unsigned long long>(bank_pool),
@@ -5158,7 +5328,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
             last_stat_ms = now;
             uint64_t hf = 0, havg = 0, hmax = 0;
             head_tracker.take_stats(hf, havg, hmax);
-            logf("Heartbeat v0.12.0 [%s]: PID=%d card=%d pad=%d banks=%zu sub=%llu head=%llu trk=%llu(avg=%lluus max=%lluus) card_ev=%llu lyr=%llu drop_rad=%llu drop_mix=%llu",
+            logf("Heartbeat v0.12.1 [%s]: PID=%d card=%d pad=%d banks=%zu sub=%llu head=%llu trk=%llu(avg=%lluus max=%lluus) card_ev=%llu lyr=%llu drop_rad=%llu drop_mix=%llu",
                  g_gp->version_name,
                  static_cast<int>(pid), card.installed ? 1 : 0, pad.installed ? 1 : 0, bank_cache.size(),
                  static_cast<unsigned long long>(total_shown_sub),
@@ -5244,7 +5414,7 @@ int main() {
     }
 
     g_log = fopen(kLogPath, "wb");
-    logf("ViceHUD Native PS5 v0.12.0 starting (pid=%d, ASLR/PIE + FW 14.42 + multi-lang + bilingual standalone payload)", static_cast<int>(my_pid));
+    logf("ViceHUD Native PS5 v0.12.1 starting (pid=%d, ASLR/PIE + FW 14.42 + multi-lang + bilingual standalone payload)", static_cast<int>(my_pid));
 
     ViceConfig cfg;
     if (cfg.load(kConfigPath)) {
@@ -5312,7 +5482,7 @@ int main() {
     }
 
     web_srv.stop();
-    logf("ViceHUD Native PS5 v0.12.0 stopped cleanly");
+    logf("ViceHUD Native PS5 v0.12.1 stopped cleanly");
     if (g_log) fclose(g_log);
     {
         FILE* pf = fopen(kPidPath, "rb");

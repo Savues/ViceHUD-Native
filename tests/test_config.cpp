@@ -256,7 +256,7 @@ int main() try {
             "NPC-Untertitel & Empfindlichkeit"
         };
         auto mhdr = vicehud_html::build_menu_header_html(
-            "v0.12.0", "Offline-Einstellungen & Konfiguration", 7, 10, 4, 3, 2, huge_tabs, 447);
+            "v0.12.1", "Offline-Einstellungen & Konfiguration", 7, 10, 4, 3, 2, huge_tabs, 447);
         verify_intact_html(mhdr, "R2-P1-02: menu header with long 4 tabs & arrows <= 447B");
 
         vicehud_html::MenuRowInput mrows[2] = {
@@ -386,7 +386,7 @@ int main() try {
                 check(ms.peek_next.label != nullptr && ms.selected_desc != nullptr,
                       "R3-P0-01: MenuRenderState pointers non-null");
                 auto hdr = vicehud_html::build_menu_header_html(
-                    "v0.12.0", lang.menu_title_sub, ms.row + 1, ms.total_rows,
+                    "v0.12.1", lang.menu_title_sub, ms.row + 1, ms.total_rows,
                     ms.items_above, ms.items_below, ms.tab, ms.tab_names, 447);
                 verify_menu_html(hdr, "R3-P0-01: live menu header HTML valid");
                 for (int blk = 0; blk < 3; ++blk) {

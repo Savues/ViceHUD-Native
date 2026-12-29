@@ -164,7 +164,7 @@ struct ViceConfig {
         FILE* f = std::fopen(tmp_path.c_str(), "wb");
         if (!f) return false;
         int n = std::fprintf(f,
-            "# ViceHUD Native v0.12.0 Configuration (Hot-Reloaded)\n"
+            "# ViceHUD Native v0.12.1 Configuration (Hot-Reloaded)\n"
             "enabled=%d\n"
             "bilingual_dialogue=%d\n"
             "bilingual_font_scale=%.2f\n"
@@ -242,7 +242,7 @@ struct ViceConfig {
     std::string to_json() const {
         char buf[1536];
         std::snprintf(buf, sizeof(buf),
-            "{\"version\":\"v0.12.0\",\"enabled\":%s,\"bilingual_dialogue\":%s,"
+            "{\"version\":\"v0.12.1\",\"enabled\":%s,\"bilingual_dialogue\":%s,"
             "\"bilingual_font_scale\":%.2f,\"bilingual_bottom_y\":%.0f,\"ui_lang\":\"%s\",\"police_tactical\":%s,"
             "\"police_bg_alpha\":%.2f,\"police_x\":%.0f,\"police_y\":%.0f,\"police_font_scale\":%.2f,"
             "\"lyrics_enabled\":%s,\"lyrics_bilingual\":%s,\"lyrics_scroll\":%s,"

@@ -37,7 +37,7 @@ struct RuntimeStatus {
     std::string to_json() const {
         std::string out;
         out.reserve(256);
-        out += "{\"version\":\"v0.12.0\",\"build\":\"";
+        out += "{\"version\":\"v0.12.1\",\"build\":\"";
         out += esc(build, 32);
         out += "\",\"mapbase\":\"";
         out += esc(mapbase, 32);

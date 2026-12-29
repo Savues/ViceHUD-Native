@@ -43,9 +43,9 @@ Plugin ELF versions and subtitle database versions are managed independently:
 
 | Scenario | Recommended File | Size | Notes |
 | :--- | :--- | :--- | :--- |
-| **First-time install (Simplified Chinese)** | `ViceHUD-Native-v0.12.0-PS5.zip` | ~69 MB | Full bundle: ELF + `v1.4.0` `zh-Hans` index + `lang/` templates + guide |
-| **First-time install (Traditional Chinese)** | `ViceHUD-Native-v0.12.0-PS5-zh-Hant.zip` | ~69 MB | Full bundle: ELF + `v1.4.0` `zh-Hant` index + `lang/` templates + guide |
-| **Upgrade ELF only** | `ViceHUD-Native.elf` | ~2.0 MB | **Drop-in ELF upgrade** — `v0.11.0` users do not need to re-transfer the database |
+| **First-time install (Simplified Chinese)** | `ViceHUD-Native-v0.12.1-PS5.zip` | ~69 MB | Full bundle: ELF + `v1.4.0` `zh-Hans` index + `lang/` templates + guide |
+| **First-time install (Traditional Chinese)** | `ViceHUD-Native-v0.12.1-PS5-zh-Hant.zip` | ~69 MB | Full bundle: ELF + `v1.4.0` `zh-Hant` index + `lang/` templates + guide |
+| **Upgrade ELF only** | `ViceHUD-Native.elf` | ~2.0 MB | **Drop-in ELF upgrade** — `v0.12.0` / `v0.11.0` users do not need to re-transfer the database |
 | **Upgrade `v1.4.0` database only** | `ViceHUD-DB-v1.4.0-zh-Hans.zip` / `ViceHUD-DB-v1.4.0-zh-Hant.zip` | ~67 MB | Standalone `v1.4.0` 4-library index (unchanged from `v0.11.0`) |
 
 > ⚠️ **Game Language Matching Note**: GTA VI loads locale-specific CJK glyph subsets based on the active game language. When using the **Traditional Chinese (`zh-Hant`)** subtitle pack, please also set your PS5 / GTA VI game language to **Traditional Chinese** (and Simplified Chinese for `zh-Hans`) to avoid missing glyphs.
@@ -58,7 +58,7 @@ Plugin ELF versions and subtitle database versions are managed independently:
    /data/vicehud/vicehud.vhi
    /data/vicehud/vicehud_banks.vhb
    ```
-2. **Load `ViceHUD-Native.elf`** via your preferred PS5 payload loader after entering GTA VI. A bottom toast **`ViceHUD Native v0.12.0 Active · Touchpad Left Swipe to open settings`** (localized automatically for Simplified/Traditional Chinese or custom `/data/vicehud/lang.ini`) confirms it is active.
+2. **Load `ViceHUD-Native.elf`** via your preferred PS5 payload loader after entering GTA VI. A bottom toast **`ViceHUD Native v0.12.1 Active · Touchpad Left Swipe to open settings`** (localized automatically for Simplified/Traditional Chinese or custom `/data/vicehud/lang.ini`) confirms it is active.
 3. **Configure in-game**:
    - **Offline Gamepad Menu**: Single-finger **left swipe on the DualSense touchpad** (`L1/R1` switch tabs, `D-Pad` navigate/adjust, `Triangle` reset defaults, `Circle` or left swipe to save & close). Includes **Bilingual Dialogue** (replaces the native bottom bar with a custom 2-line upward-stacking 4K bilingual bar), **Bilingual Bar Scale** (`0.70x–1.60x`), and **Bilingual Bottom Y** (`1650–2145`, default `2100` near the screen edge).
    - **Optional LAN Web UI**: Open `http://<PS5-LAN-IP>:10271/` from any phone or PC on the same network (live `简体 / 繁體 / EN` toggle + runtime ASLR/DB/language status banner); changes hot-reload immediately and persist atomically to `/data/vicehud/config.ini`.

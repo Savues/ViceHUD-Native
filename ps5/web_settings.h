@@ -1,5 +1,5 @@
 #pragma once
-// Built-in lightweight LAN HTTP Settings UI for ViceHUD Native v0.12.0 (port 10271)
+// Built-in lightweight LAN HTTP Settings UI for ViceHUD Native v0.12.1 (port 10271)
 // Zero external dependencies, single background pthread, 100% optional (offline play unaffected).
 // Supports live zh-Hans / zh-Hant / English Web UI switching + live ASLR/VHI/lang.ini status.
 
@@ -30,7 +30,7 @@ static constexpr const char kSettingsHtml[] = R"HTML(<!DOCTYPE html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>ViceHUD Native v0.12.0</title>
+<title>ViceHUD Native v0.12.1</title>
 <style>
 :root{--bg:#090d16;--card:#111827;--line:#1f2937;--fg:#f3f4f6;--mut:#9ca3af;--cyan:#38bdf8;--pink:#f472b6;--red:#ef4444;--ok:#34d399}
 *{box-sizing:border-box}
@@ -80,7 +80,7 @@ button.btn{border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-
         <button class="lang-btn" id="lb-zh-Hant" onclick="setWebLang('zh-Hant')">繁體</button>
         <button class="lang-btn" id="lb-en" onclick="setWebLang('en')">EN</button>
       </div>
-      <span class="badge" id="ver">v0.12.0</span>
+      <span class="badge" id="ver">v0.12.1</span>
     </div>
   </header>
 
@@ -294,7 +294,7 @@ async function loadStatus(){
 async function loadCfg(){
   const [rc,st]=await Promise.all([fetch('/api/config',{cache:'no-store'}).then(r=>r.json()),loadStatus()]);
   const c=rc;
-  document.getElementById('ver').textContent=c.version||'v0.12.0';
+  document.getElementById('ver').textContent=c.version||'v0.12.1';
   checks.forEach(id=>document.getElementById(id).checked=!!c[id]);
   document.getElementById('ui_lang').value=c.ui_lang||'auto';
   document.getElementById('police_tactical').value=c.police_tactical?'true':'false';
@@ -440,7 +440,7 @@ class WebSettingsServer {
 
         if (s.rfind("GET /api/status", 0) == 0) {
             pthread_mutex_lock(cfg_mtx_);
-            std::string js = rt_status_ ? rt_status_->to_json() : std::string("{\"version\":\"v0.12.0\"}");
+            std::string js = rt_status_ ? rt_status_->to_json() : std::string("{\"version\":\"v0.12.1\"}");
             pthread_mutex_unlock(cfg_mtx_);
             send_resp(cfd, "200 OK", "application/json; charset=utf-8", js.data(), js.size());
         } else if (s.rfind("GET /api/config", 0) == 0) {

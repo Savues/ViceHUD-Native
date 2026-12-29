@@ -181,17 +181,17 @@ static __attribute__((noinline)) float measure_member(void* movie, uintptr_t o, 
     return def_v;
 }
 
-static __attribute__((noinline)) void set_text_html(void* movie, UiValue* f, const char* html, float w, uint32_t emb, float* out_w, float* out_h) {
-    if (!f->type) return;
+static __attribute__((noinline)) float set_text_html(void* movie, UiValue* f, const char* html, float w, uint32_t emb, float* out_w) {
+    if (!f->type) return 0.0f;
     uintptr_t o = f->value;
     ui_bool(movie, o, "embedFonts", emb ? 1 : 0);
     ui_num(movie, o, "width", w);
-    ui_num(movie, o, "height", 420.0f);
+    ui_num(movie, o, "height", 640.0f);
     ui_set(movie, o, "htmlText", 6, (uintptr_t)html);
-    float th = measure_member(movie, o, "textHeight", 32.0f, 4.0f, 400.0f);
-    if (out_h) *out_h = th;
+    float th = measure_member(movie, o, "textHeight", 0.0f, 8.0f, 600.0f);
     if (out_w) *out_w = measure_member(movie, o, "textWidth", w, 12.0f, w);
-    ui_num(movie, o, "height", th + 12.0f);
+    if (th > 0.0f) ui_num(movie, o, "height", th + 12.0f);
+    return th;
 }
 
 static __attribute__((noinline)) bool step_anim(AnimTrack* tr, uint32_t now_ms,
@@ -347,12 +347,12 @@ static void card_tick(uintptr_t hud) {
             if (s->flags & VH_TF_SHADOW) {
                 char sh_buf[VH_HTML_CAP];
                 make_shadow_html(sh_buf, s->html, VH_HTML_CAP);
-                set_text_html(movie, &st->text_sh[i], sh_buf, w, emb, 0, 0);
+                set_text_html(movie, &st->text_sh[i], sh_buf, w, emb, 0);
             }
-            float mw = w, mh = 32.0f;
-            set_text_html(movie, &st->text_fg[i], s->html, w, emb, &mw, &mh);
+            float mw = w;
+            float mh = set_text_html(movie, &st->text_fg[i], s->html, w, emb, &mw);
             tr->meas_w = mw;
-            tr->meas_h = mh;
+            tr->meas_h = (mh > 0.0f) ? mh : 32.0f;
             s->measured_w = mw;
             s->measured_h = mh;
             s->measured_seq = s->html_seq;

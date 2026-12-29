@@ -2,7 +2,19 @@
 
 All notable changes to **ViceHUD Native** are documented in this file.
 
-> **Database Compatibility**: Releases `v0.5.3` through `v0.12.0` share the `VHUD01LE` / `VHB1` compressed index schema. **`v0.12.0`** introduces **zero database changes** compared to `v0.11.0` (`v1.4.0` `zh-Hans` & `zh-Hant` indexes remain unchanged, and all `1,265,428` cues already store English originals for the new bilingual dialogue mode). Existing `v0.11.0` users only need to replace `ViceHUD-Native.elf`.
+> **Database Compatibility**: Releases `v0.5.3` through `v0.12.1` share the `VHUD01LE` / `VHB1` compressed index schema. **`v0.12.1`** introduces **zero database changes** compared to `v0.11.0` / `v0.12.0` (`v1.4.0` `zh-Hans` & `zh-Hant` indexes remain unchanged). Existing `v0.11.0` / `v0.12.0` users only need to replace `ViceHUD-Native.elf`.
+
+---
+
+## [v0.12.1] - 2026-12-29
+
+### Fixed
+- **Large-Scale & Wrapped Scrolling Lyrics Clipping (fixes [#4](https://github.com/vyouweiyou/ViceHUD-Native/issues/4); special thanks to `@Savues` for the detailed screenshots, pixel measurements, and root-cause triage!)**:
+  - Extracted standalone header-only layout, reflow-application, adaptive degradation, and metric-preserving mailbox flush engine in `ps5/lyric_layout.h`, backed by **3,528** exhaustive layout/reflow/vocal-gap transitions plus targeted regression cases in `tests/test_lyric_layout.cpp` (expanding desktop CTest to **19** suites).
+  - Unified `lyric_clip` viewport height (`compute_clip_height()`) across `install()`, `on_config_reloaded()`, and `render_menu_frame()` so fresh sessions immediately scale the lyric clip box smoothly from `620 px` (`<= 1.0x`) up to `1,240 px` (`2.0x–2.5x`) bounded by `lyrics_y`, preserving exact `1.0x–1.4x` visuals while eliminating startup clipping at `2.0x`.
+  - Implemented word-wrap-aware bilingual height estimation (`estimate_lyric_block_height()`) and strict **adaptive vertical degradation (`Current > Next > Previous`)** with independent top/bottom budgets, rock-steady Current anchor during normal playback, extreme Current-only fallback (lift → drop secondary line → step down scale to `0.40x` → UTF-8 safe truncation), and overlap-free inter-line vocal-gap handling (`has_prev && !has_cur && has_nxt`).
+  - Raised `card_stub.c` `set_text_html()` measurement box/cap from `420/400 px` to `640/600 px`, unified valid measurement range to `(8, 600) px` across stub and payload, replaced the `32 px` measurement-failure fallback in `s->measured_h` with an explicit `0.0f` failure sentinel (preserving `640 px` TextField height on failure and `32 px` internal `VH_TF_HUG_STRIP` fallback), and ensured every valid measurement participates in geometric safety checks (`adopt_lyric_measurement()` + `apply_lyric_reflow_state()`) without bypassing clipping/overlap correction.
+  - Replaced whole-struct `shadow_mb_` overwrites with failure-safe incremental payload-slice writes (`flush_mailbox_payload()`), skipping stub-owned `measured_seq`/`measured_w`/`measured_h` fields without changing the `VHMBOX06` binary ABI.
 
 ---
 
