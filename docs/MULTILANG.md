@@ -39,8 +39,8 @@ When `ui_lang=auto` (default in `/data/vicehud/config.ini`):
      kw_target_lost=+시야 상실|용의자 놓침|목표 상실
      ```
    - All in-game 4K gamepad menu tabs, labels, descriptions, interactive prompts, and live preview text (`tab_*`, `t0_*`..`t3_*`, `sub_0`..`sub_9`, `val_renderer_*`, `val_lang_*`, `val_pos_*`, `val_story_*`, `val_station_keep`, `toast_*`, `prev_*`).
-   - Starting in **v0.13.0**, the Dialogue Subtitles submenu uses `sub_0`..`sub_9` (while `t0_0`..`t0_10` remain backward-compatible for older `lang.ini` files), and the 3-state Lyrics Banner adds `val_banner_cutin` / `val_station_keep`. Any non-Chinese `lang.ini` automatically uses its own `prev_*` / English preview strings without injecting hardcoded CJK text.
-   - Set `wide_menu=1` for Latin/wider scripts (widens the 4K menu box from 1320 px to 1460 px) or `wide_menu=0` for compact CJK scripts.
+   - Starting in **v0.13.0**, the Dialogue Subtitles submenu uses `sub_0`..`sub_9` (while `t0_0`..`t0_10` remain backward-compatible for older `lang.ini` files), adds dedicated Level-2 header/footer and single-item reset strings (`ascii_nav`, `sub_hdr_active_prefix`, `menu_sub_footer_std`, `menu_reset_item_toast`), and the 3-state Lyrics Banner adds `val_banner_cutin` / `val_station_keep`. Any non-Chinese `lang.ini` automatically uses its own `prev_*` / English preview strings without injecting hardcoded CJK text.
+   - Set `wide_menu=1` for Latin/wider scripts (uses the `1040 px` centered 4K menu width) or `wide_menu=0` for compact CJK scripts (`1000 px` centered width). Set `ascii_nav=1` to use pure-ASCII `<` / `>` breadcrumb/submenu markers instead of `‹` / `›` on locales whose font subset omits guillemets.
 
 Community PRs adding verified templates under `lang/<code >.ini` (e.g., `lang/ko.ini`, `lang/ja.ini`) are very welcome!
 
