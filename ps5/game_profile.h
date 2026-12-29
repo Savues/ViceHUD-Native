@@ -78,6 +78,8 @@ struct GameProfile {
     size_t         card_stub_size;
     const uint8_t* pad_stub_bytes;
     size_t         pad_stub_size;
+
+    uint32_t       acq_prologue_off;   // offset of acq_prologue_entry inside card stub (0 = code-hook mode unavailable)
 };
 
 static constexpr GameProfile kProfiles[2] = {
@@ -106,6 +108,7 @@ static constexpr GameProfile kProfiles[2] = {
         kSubStub01002001Bytes, sizeof(kSubStub01002001Bytes),
         kCardStub01002001Bytes, sizeof(kCardStub01002001Bytes),
         kPadStub01002001Bytes, sizeof(kPadStub01002001Bytes),
+        0u,
     },
     // 1: GTA VI PPSA38500 01.003.001 (Live-Verified)
     {
@@ -132,6 +135,7 @@ static constexpr GameProfile kProfiles[2] = {
         kSubStub01003001Bytes, sizeof(kSubStub01003001Bytes),
         kCardStub01003001Bytes, sizeof(kCardStub01003001Bytes),
         kPadStub01003001Bytes, sizeof(kPadStub01003001Bytes),
+        kCardPrologueOff01003001,
     },
 };
 

@@ -459,3 +459,52 @@ void acq_entry(uintptr_t object) {
         card_tick(object);
     }
 }
+
+#ifdef VH_ACQ_CODEHOOK
+// ---- Code-hook mode (does NOT touch the OnAcquire vtable slot) ----
+// The game's Acquire routine prologue is patched with a 6-byte jmp to
+// acq_prologue_entry(). That lets another menu own the vtable slot while we
+// still get called for every Acquire (the other menu chains to the original
+// routine, which starts at our patch).
+__attribute__((noinline, used))
+void acq_codehook_tick(uintptr_t object) {
+    VhMailbox* mb = &sym_mbox;
+    if (mb->hud_obj && object == mb->hud_obj) {
+        mb->ticks = mb->ticks + 1;
+        card_tick(object);
+    }
+}
+
+// Entered exactly like the original function: rdi = holder object, rsp holds
+// the return address. We call the tick first (registers preserved), then run
+// the 6 overwritten bytes (push rbp; mov rbp, rsp; push r15) and jump back to
+// the rest of the original prologue (sym_acq_continue = acquire + 6).
+__attribute__((naked, section(".text.entry2"), used))
+void acq_prologue_entry(void) {
+    __asm__ volatile(
+        "push %rax\n\t"
+        "push %rdi\n\t"
+        "push %rsi\n\t"
+        "push %rdx\n\t"
+        "push %rcx\n\t"
+        "push %r8\n\t"
+        "push %r9\n\t"
+        "push %r10\n\t"
+        "push %r11\n\t"
+        "call acq_codehook_tick\n\t"
+        "pop %r11\n\t"
+        "pop %r10\n\t"
+        "pop %r9\n\t"
+        "pop %r8\n\t"
+        "pop %rcx\n\t"
+        "pop %rdx\n\t"
+        "pop %rsi\n\t"
+        "pop %rdi\n\t"
+        "pop %rax\n\t"
+        "push %rbp\n\t"
+        "mov %rsp, %rbp\n\t"
+        "push %r15\n\t"
+        "jmp sym_acq_continue\n\t"
+    );
+}
+#endif
