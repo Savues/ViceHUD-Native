@@ -21,6 +21,9 @@ struct RuntimeStatus {
     std::string vhi_tag;
     std::string active_lang = "zh-Hans";
     bool lang_ini_loaded = false;
+    bool supports_dialogue_backdrop = true;
+    bool card_installed = false;
+    std::string card_warning;
 
     static std::string esc(const std::string& s, size_t max_bytes = 64) {
         std::string clipped = vicehud_html::truncate_utf8(s, max_bytes);
@@ -36,8 +39,8 @@ struct RuntimeStatus {
 
     std::string to_json() const {
         std::string out;
-        out.reserve(256);
-        out += "{\"version\":\"v0.12.1\",\"build\":\"";
+        out.reserve(384);
+        out += "{\"version\":\"v0.13.0\",\"build\":\"";
         out += esc(build, 32);
         out += "\",\"mapbase\":\"";
         out += esc(mapbase, 32);
@@ -49,7 +52,13 @@ struct RuntimeStatus {
         out += esc(active_lang, 24);
         out += "\",\"lang_ini\":";
         out += lang_ini_loaded ? "true" : "false";
-        out += "}";
+        out += ",\"supports_dialogue_backdrop\":";
+        out += supports_dialogue_backdrop ? "true" : "false";
+        out += ",\"card_installed\":";
+        out += card_installed ? "true" : "false";
+        out += ",\"card_warning\":\"";
+        out += esc(card_warning, 128);
+        out += "\"}";
         return out;
     }
 };
