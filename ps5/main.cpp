@@ -2373,8 +2373,20 @@ public:
             fade_out_lyrics(200u, now);
             hide_banner_smooth(200u);
         } else {
-            if (banner_visible_) {
-                show_banner(banner_interlude_mode_ ? 0.62f : 0.94f, false, banner_hide_at_ms_);
+            if (!cfg_.lyrics_banner) {
+                // Banner switched off -> take it down right away
+                if (banner_visible_) hide_banner_smooth(300u);
+            } else if (banner_visible_) {
+                if (cfg_.lyrics_station_keep) {
+                    refresh_banner_in_place();   // switched to "always on": persistent, no re-animation
+                } else if (banner_hide_at_ms_ == 0 && !banner_interlude_mode_) {
+                    show_banner(0.94f, false, now + 6500ULL);   // was persistent, now song-change only
+                } else {
+                    show_banner(banner_interlude_mode_ ? 0.62f : 0.94f, false, banner_hide_at_ms_);
+                }
+            } else if (cfg_.lyrics_station_keep && !format_banner_html().empty()) {
+                // Hidden banner + "always on" selected: bring it back without waiting for a song change
+                show_banner_persistent();
             }
             last_prev_idx_ = static_cast<size_t>(-1);
             last_cur_idx_  = static_cast<size_t>(-1);
