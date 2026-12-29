@@ -15,6 +15,7 @@
 #include <string>
 
 #include "vice_lang.h"
+#include "dialogue_policy.h"
 
 #ifdef _WIN32
 extern "C" __declspec(dllimport) int __stdcall MoveFileExA(const char* existing_name,
@@ -24,9 +25,22 @@ extern "C" __declspec(dllimport) int __stdcall MoveFileExA(const char* existing_
 
 struct ViceConfig {
     bool enabled = true;
-    bool bilingual_dialogue = false; // true = show English original under Police, NPC (incl. overhead), and Radio (via 4K slots 12..13)
-    float bilingual_font_scale = 1.00f; // Font scale for custom 4K bilingual bottom bar (0.70..1.60)
-    float bilingual_bottom_y = 2100.0f; // Bottom-edge baseline Y in 4K stage coords (1650..2145); extra lines stack upward
+    // v0.13.0 Unified Dialogue Subtitle Bar Configuration (decoupled renderer / language / position / story policy)
+    std::string dialogue_renderer = "native";       // "native" (default) | "custom" (ViceHUD standalone 4K bar)
+    std::string dialogue_lang_mode = "translated";  // "translated" (default) | "original" | "bilingual" (auto custom)
+    std::string dialogue_pos_preset = "bottom";     // "bottom" (default, Y=2100) | "top" (Y=150) | "custom" (120..2145)
+    float dialogue_bar_y = 2100.0f;                 // Custom 4K logical Y (120..2145; <1080 top-anchor, >=1080 bottom-anchor)
+    std::string dialogue_story_policy = "yield";    // "yield" (default) | "independent"
+
+    // Legacy mirror & standalone bar appearance settings
+    bool bilingual_dialogue = false;    // Legacy mirror: true iff dialogue_lang_mode == "bilingual"
+    float bilingual_font_scale = 1.00f; // Font scale for standalone 4K dialogue bar (0.70..1.60)
+    float bilingual_bottom_y = 2100.0f; // Legacy bottom baseline Y mirror (1650..2145)
+    float bilingual_line_gap = 12.0f;   // Vertical gap between 2 stacked lines in 4K px (0..25), scaled once by font_scale
+    bool  bilingual_bg = false;         // Optional dark backdrop behind standalone 4K dialogue bar (01.003.001+)
+    float bilingual_bg_alpha = 0.55f;   // Backdrop opacity (0.00..0.85, default 0.55)
+    bool  bilingual_anim = true;        // Entrance slide+fade animation (default on; off = instant like native bar)
+
     std::string ui_lang = "auto";    // "auto" (follow .vhi + lang.ini), "zh-Hans", "zh-Hant", "en"
     bool police_tactical = true;    // false = Basic (v0.5.3 smoke strips), true = Tactical (animations + state machine)
     float police_bg_alpha = 0.42f;
@@ -39,6 +53,7 @@ struct ViceConfig {
     bool lyrics_scroll = true;
     bool lyrics_show_prev = true;   // true = prev+cur+next scrolling, false = cur+next only
     bool lyrics_banner = true;
+    bool lyrics_station_keep = false;   // true = keep banner/station visible while song plays (requires lyrics_banner)
     bool lyrics_hide_on_story = false; // false = keep lyrics during phone calls / story dialogue (default), true = auto-hide with 2.5s debounce
     uint32_t lyrics_anim_ms = 280u;
     float lyrics_x = 2480.0f;
@@ -64,9 +79,49 @@ struct ViceConfig {
         return std::clamp(v, lo, hi);
     }
 
+    vicehud_dialogue::EffectiveDialogueConfig effective_dialogue(bool card_installed = true,
+                                                                 bool supports_backdrop = true) const {
+        vicehud_dialogue::DialoguePolicyInput in{};
+        in.renderer_str = dialogue_renderer;
+        in.lang_mode_str = dialogue_lang_mode;
+        in.pos_preset_str = dialogue_pos_preset;
+        in.bar_y = dialogue_bar_y;
+        in.story_policy_str = dialogue_story_policy;
+        in.bg_enabled = bilingual_bg;
+        in.bg_alpha = bilingual_bg_alpha;
+        in.anim_enabled = bilingual_anim;
+        in.reduced_motion = reduced_motion;
+        in.card_installed = card_installed;
+        in.supports_backdrop = supports_backdrop;
+        return vicehud_dialogue::resolve_effective_dialogue(in);
+    }
+
+    void sync_legacy_mirrors() {
+        bilingual_dialogue = (dialogue_lang_mode == "bilingual");
+        if (dialogue_bar_y >= 1650.0f) {
+            bilingual_bottom_y = sanitize_float(dialogue_bar_y, 2100.0f, 1650.0f, 2145.0f);
+        } else {
+            bilingual_bottom_y = sanitize_float(bilingual_bottom_y, 2100.0f, 1650.0f, 2145.0f);
+        }
+    }
+
     void clamp_all() {
+        dialogue_renderer     = vicehud_dialogue::renderer_to_str(vicehud_dialogue::parse_renderer_lenient(dialogue_renderer));
+        dialogue_lang_mode    = vicehud_dialogue::lang_mode_to_str(vicehud_dialogue::parse_lang_mode_lenient(dialogue_lang_mode));
+        dialogue_pos_preset   = vicehud_dialogue::pos_preset_to_str(vicehud_dialogue::parse_pos_preset_lenient(dialogue_pos_preset));
+        dialogue_bar_y        = sanitize_float(dialogue_bar_y, vicehud_dialogue::kBottomDefaultY,
+                                               vicehud_dialogue::kCustomMinY, vicehud_dialogue::kCustomMaxY);
+        dialogue_story_policy = vicehud_dialogue::story_policy_to_str(vicehud_dialogue::parse_story_policy_lenient(dialogue_story_policy));
+
         bilingual_font_scale = sanitize_float(bilingual_font_scale, 1.00f, 0.70f, 1.60f);
         bilingual_bottom_y   = sanitize_float(bilingual_bottom_y, 2100.0f, 1650.0f, 2145.0f);
+        bilingual_line_gap   = sanitize_float(bilingual_line_gap, vicehud_dialogue::kLineGapDefault,
+                                              vicehud_dialogue::kLineGapMin, vicehud_dialogue::kLineGapMax);
+        bilingual_bg_alpha   = sanitize_float(bilingual_bg_alpha, vicehud_dialogue::kBgAlphaDefault,
+                                              vicehud_dialogue::kBgAlphaMin, vicehud_dialogue::kBgAlphaMax);
+        if (!lyrics_banner) {
+            lyrics_station_keep = false;
+        }
         police_bg_alpha   = sanitize_float(police_bg_alpha, 0.42f, 0.10f, 0.85f);
         police_x          = sanitize_float(police_x, 86.0f, 20.0f, 1800.0f);
         police_y          = sanitize_float(police_y, 606.0f, 120.0f, 1600.0f);
@@ -89,6 +144,7 @@ struct ViceConfig {
         if (ui_lang != "auto" && ui_lang != "zh-Hans" && ui_lang != "zh-Hant" && ui_lang != "en") {
             ui_lang = "auto";
         }
+        sync_legacy_mirrors();
     }
 
     static std::string trim(const std::string& s) {
@@ -98,11 +154,97 @@ struct ViceConfig {
         return s.substr(a, b - a);
     }
 
-    void apply_kv(const std::string& k, const std::string& v) {
+    struct MigrationState {
+        bool seen_new_renderer = false;
+        bool seen_new_lang_mode = false;
+        bool seen_new_pos_preset = false;
+        bool seen_new_bar_y = false;
+        bool seen_new_story_policy = false;
+        bool seen_old_bilingual = false;
+        bool old_bilingual_val = false;
+        bool seen_old_bottom_y = false;
+        float old_bottom_y_val = 2100.0f;
+        bool seen_lyrics_banner = false;
+        bool seen_lyrics_station_keep = false;
+    };
+
+    void finalize_migration(const MigrationState& ms) {
+        // Order-independent per-field migration: new keys strictly win over legacy keys.
+        if (ms.seen_old_bilingual) {
+            if (!ms.seen_new_renderer) {
+                dialogue_renderer = ms.old_bilingual_val ? "custom" : "native";
+            }
+            if (!ms.seen_new_lang_mode) {
+                dialogue_lang_mode = ms.old_bilingual_val ? "bilingual" : "translated";
+            }
+        }
+        if (ms.seen_old_bottom_y) {
+            const float safe_old_y = sanitize_float(ms.old_bottom_y_val, 2100.0f, 1650.0f, 2145.0f);
+            if (!ms.seen_new_bar_y) {
+                dialogue_bar_y = safe_old_y;
+            }
+            if (!ms.seen_new_pos_preset) {
+                dialogue_pos_preset = (std::fabs(safe_old_y - 2100.0f) > 0.5f) ? "custom" : "bottom";
+            }
+        }
+        // Banner 3-state consistency: turning banner off clears station_keep; turning station_keep on enables banner unless explicitly turned off.
+        if (ms.seen_lyrics_banner && !lyrics_banner) {
+            lyrics_station_keep = false;
+        } else if (ms.seen_lyrics_station_keep && lyrics_station_keep && !ms.seen_lyrics_banner) {
+            lyrics_banner = true;
+        }
+        clamp_all();
+    }
+
+    void apply_kv_tracked(const std::string& k, const std::string& v, MigrationState* ms) {
         if (k == "enabled") enabled = (v != "0" && v != "false");
-        else if (k == "bilingual_dialogue") bilingual_dialogue = (v == "1" || v == "true");
+        else if (k == "dialogue_renderer") {
+            dialogue_renderer = vicehud_dialogue::renderer_to_str(vicehud_dialogue::parse_renderer_lenient(v));
+            if (ms) ms->seen_new_renderer = true;
+        }
+        else if (k == "dialogue_lang_mode") {
+            dialogue_lang_mode = vicehud_dialogue::lang_mode_to_str(vicehud_dialogue::parse_lang_mode_lenient(v));
+            if (ms) ms->seen_new_lang_mode = true;
+        }
+        else if (k == "dialogue_pos_preset") {
+            dialogue_pos_preset = vicehud_dialogue::pos_preset_to_str(vicehud_dialogue::parse_pos_preset_lenient(v));
+            if (ms) ms->seen_new_pos_preset = true;
+        }
+        else if (k == "dialogue_bar_y") {
+            dialogue_bar_y = std::strtof(v.c_str(), nullptr);
+            if (ms) ms->seen_new_bar_y = true;
+        }
+        else if (k == "dialogue_story_policy") {
+            dialogue_story_policy = vicehud_dialogue::story_policy_to_str(vicehud_dialogue::parse_story_policy_lenient(v));
+            if (ms) ms->seen_new_story_policy = true;
+        }
+        else if (k == "bilingual_dialogue") {
+            const bool bv = (v == "1" || v == "true");
+            if (ms) {
+                ms->seen_old_bilingual = true;
+                ms->old_bilingual_val = bv;
+            } else {
+                bilingual_dialogue = bv;
+                dialogue_renderer = bv ? "custom" : "native";
+                dialogue_lang_mode = bv ? "bilingual" : "translated";
+            }
+        }
         else if (k == "bilingual_font_scale") bilingual_font_scale = std::strtof(v.c_str(), nullptr);
-        else if (k == "bilingual_bottom_y") bilingual_bottom_y = std::strtof(v.c_str(), nullptr);
+        else if (k == "bilingual_bottom_y") {
+            const float yv = std::strtof(v.c_str(), nullptr);
+            if (ms) {
+                ms->seen_old_bottom_y = true;
+                ms->old_bottom_y_val = yv;
+            } else {
+                bilingual_bottom_y = sanitize_float(yv, 2100.0f, 1650.0f, 2145.0f);
+                dialogue_bar_y = bilingual_bottom_y;
+                dialogue_pos_preset = (std::fabs(bilingual_bottom_y - 2100.0f) > 0.5f) ? "custom" : "bottom";
+            }
+        }
+        else if (k == "bilingual_line_gap") bilingual_line_gap = std::strtof(v.c_str(), nullptr);
+        else if (k == "bilingual_bg") bilingual_bg = (v == "1" || v == "true");
+        else if (k == "bilingual_bg_alpha") bilingual_bg_alpha = std::strtof(v.c_str(), nullptr);
+        else if (k == "bilingual_anim") bilingual_anim = (v != "0" && v != "false");
         else if (k == "ui_lang") ui_lang = v;
         else if (k == "police_mode") police_tactical = (v != "basic" && v != "0");
         else if (k == "police_tactical") police_tactical = (v != "0" && v != "false");
@@ -114,7 +256,16 @@ struct ViceConfig {
         else if (k == "lyrics_bilingual") lyrics_bilingual = (v != "0" && v != "false");
         else if (k == "lyrics_scroll") lyrics_scroll = (v != "0" && v != "false");
         else if (k == "lyrics_show_prev") lyrics_show_prev = (v != "0" && v != "false");
-        else if (k == "lyrics_banner") lyrics_banner = (v != "0" && v != "false");
+        else if (k == "lyrics_banner") {
+            lyrics_banner = (v != "0" && v != "false");
+            if (ms) ms->seen_lyrics_banner = true;
+            else if (!lyrics_banner) lyrics_station_keep = false;
+        }
+        else if (k == "lyrics_station_keep") {
+            lyrics_station_keep = (v == "1" || v == "true");
+            if (ms) ms->seen_lyrics_station_keep = true;
+            else if (lyrics_station_keep) lyrics_banner = true;
+        }
         else if (k == "lyrics_hide_on_story") lyrics_hide_on_story = (v == "1" || v == "true");
         else if (k == "lyrics_anim_ms") lyrics_anim_ms = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
         else if (k == "lyrics_x") lyrics_x = std::strtof(v.c_str(), nullptr);
@@ -143,18 +294,25 @@ struct ViceConfig {
         else if (k == "menu_combo") menu_combo = static_cast<int>(std::strtol(v.c_str(), nullptr, 10));
     }
 
+    void apply_kv(const std::string& k, const std::string& v) {
+        apply_kv_tracked(k, v, nullptr);
+    }
+
     bool load(const char* path) {
         std::ifstream f(path);
         if (!f) return false;
+        ViceConfig fresh{};
+        MigrationState ms{};
         std::string line;
         while (std::getline(f, line)) {
             size_t hash = line.find('#');
             if (hash != std::string::npos) line.resize(hash);
             size_t eq = line.find('=');
             if (eq == std::string::npos) continue;
-            apply_kv(trim(line.substr(0, eq)), trim(line.substr(eq + 1)));
+            fresh.apply_kv_tracked(trim(line.substr(0, eq)), trim(line.substr(eq + 1)), &ms);
         }
-        clamp_all();
+        fresh.finalize_migration(ms);
+        *this = std::move(fresh);
         return true;
     }
 
@@ -163,12 +321,26 @@ struct ViceConfig {
         std::string tmp_path = std::string(path) + ".tmp";
         FILE* f = std::fopen(tmp_path.c_str(), "wb");
         if (!f) return false;
+        const bool legacy_bil = (dialogue_lang_mode == "bilingual");
+        const float legacy_bot_y = (dialogue_bar_y >= 1650.0f)
+            ? sanitize_float(dialogue_bar_y, 2100.0f, 1650.0f, 2145.0f)
+            : sanitize_float(bilingual_bottom_y, 2100.0f, 1650.0f, 2145.0f);
+        const bool eff_station_keep = lyrics_banner && lyrics_station_keep;
         int n = std::fprintf(f,
-            "# ViceHUD Native v0.12.1 Configuration (Hot-Reloaded)\n"
+            "# ViceHUD Native v0.13.0 Configuration (Hot-Reloaded)\n"
             "enabled=%d\n"
+            "dialogue_renderer=%s\n"
+            "dialogue_lang_mode=%s\n"
+            "dialogue_pos_preset=%s\n"
+            "dialogue_bar_y=%.0f\n"
+            "dialogue_story_policy=%s\n"
             "bilingual_dialogue=%d\n"
             "bilingual_font_scale=%.2f\n"
             "bilingual_bottom_y=%.0f\n"
+            "bilingual_line_gap=%.0f\n"
+            "bilingual_bg=%d\n"
+            "bilingual_bg_alpha=%.2f\n"
+            "bilingual_anim=%d\n"
             "ui_lang=%s\n"
             "police_mode=%s\n"
             "police_bg_alpha=%.2f\n"
@@ -180,6 +352,7 @@ struct ViceConfig {
             "lyrics_scroll=%d\n"
             "lyrics_show_prev=%d\n"
             "lyrics_banner=%d\n"
+            "lyrics_station_keep=%d\n"
             "lyrics_hide_on_story=%d\n"
             "lyrics_anim_ms=%u\n"
             "lyrics_x=%.0f\n"
@@ -198,8 +371,16 @@ struct ViceConfig {
             "reduced_motion=%d\n"
             "menu_combo=%d\n",
             enabled ? 1 : 0,
-            bilingual_dialogue ? 1 : 0,
-            bilingual_font_scale, bilingual_bottom_y,
+            dialogue_renderer.c_str(),
+            dialogue_lang_mode.c_str(),
+            dialogue_pos_preset.c_str(),
+            dialogue_bar_y,
+            dialogue_story_policy.c_str(),
+            legacy_bil ? 1 : 0,
+            bilingual_font_scale, legacy_bot_y, bilingual_line_gap,
+            bilingual_bg ? 1 : 0,
+            bilingual_bg_alpha,
+            bilingual_anim ? 1 : 0,
             ui_lang.c_str(),
             police_tactical ? "tactical" : "basic",
             police_bg_alpha, police_x, police_y, police_font_scale,
@@ -208,6 +389,7 @@ struct ViceConfig {
             lyrics_scroll ? 1 : 0,
             lyrics_show_prev ? 1 : 0,
             lyrics_banner ? 1 : 0,
+            eff_station_keep ? 1 : 0,
             lyrics_hide_on_story ? 1 : 0,
             lyrics_anim_ms,
             lyrics_x, lyrics_y, lyrics_font_scale,
@@ -240,21 +422,41 @@ struct ViceConfig {
     }
 
     std::string to_json() const {
-        char buf[1536];
+        char buf[2560];
+        const bool legacy_bil = (dialogue_lang_mode == "bilingual");
+        const float legacy_bot_y = (dialogue_bar_y >= 1650.0f)
+            ? sanitize_float(dialogue_bar_y, 2100.0f, 1650.0f, 2145.0f)
+            : sanitize_float(bilingual_bottom_y, 2100.0f, 1650.0f, 2145.0f);
+        const bool eff_station_keep = lyrics_banner && lyrics_station_keep;
         std::snprintf(buf, sizeof(buf),
-            "{\"version\":\"v0.12.1\",\"enabled\":%s,\"bilingual_dialogue\":%s,"
-            "\"bilingual_font_scale\":%.2f,\"bilingual_bottom_y\":%.0f,\"ui_lang\":\"%s\",\"police_tactical\":%s,"
+            "{\"version\":\"v0.13.0\",\"enabled\":%s,"
+            "\"dialogue_renderer\":\"%s\",\"dialogue_lang_mode\":\"%s\","
+            "\"dialogue_pos_preset\":\"%s\",\"dialogue_bar_y\":%.0f,"
+            "\"dialogue_story_policy\":\"%s\","
+            "\"bilingual_dialogue\":%s,\"bilingual_font_scale\":%.2f,"
+            "\"bilingual_bottom_y\":%.0f,\"bilingual_line_gap\":%.0f,"
+            "\"bilingual_bg\":%s,\"bilingual_bg_alpha\":%.2f,\"bilingual_anim\":%s,"
+            "\"ui_lang\":\"%s\",\"police_tactical\":%s,"
             "\"police_bg_alpha\":%.2f,\"police_x\":%.0f,\"police_y\":%.0f,\"police_font_scale\":%.2f,"
             "\"lyrics_enabled\":%s,\"lyrics_bilingual\":%s,\"lyrics_scroll\":%s,"
-            "\"lyrics_show_prev\":%s,\"lyrics_banner\":%s,\"lyrics_hide_on_story\":%s,\"lyrics_anim_ms\":%u,"
+            "\"lyrics_show_prev\":%s,\"lyrics_banner\":%s,\"lyrics_station_keep\":%s,"
+            "\"lyrics_hide_on_story\":%s,\"lyrics_anim_ms\":%u,"
             "\"lyrics_x\":%.0f,\"lyrics_y\":%.0f,\"lyrics_font_scale\":%.2f,"
             "\"npc_min_gain\":%.3f,\"npc_keep_gain\":%.3f,\"npc_max_lines\":%d,"
             "\"npc_placement\":\"%s\",\"npc_head_distance_m\":%d,\"npc_head_scale_pct\":%d,"
             "\"pol_min_gain\":%.3f,\"pol_keep_gain\":%.3f,\"hysteresis_ms\":%u,"
             "\"radio_world_gain\":%.3f,\"reduced_motion\":%s,\"menu_combo\":%d}",
             enabled ? "true" : "false",
-            bilingual_dialogue ? "true" : "false",
-            bilingual_font_scale, bilingual_bottom_y,
+            dialogue_renderer.c_str(),
+            dialogue_lang_mode.c_str(),
+            dialogue_pos_preset.c_str(),
+            dialogue_bar_y,
+            dialogue_story_policy.c_str(),
+            legacy_bil ? "true" : "false",
+            bilingual_font_scale, legacy_bot_y, bilingual_line_gap,
+            bilingual_bg ? "true" : "false",
+            bilingual_bg_alpha,
+            bilingual_anim ? "true" : "false",
             ui_lang.c_str(),
             police_tactical ? "true" : "false",
             police_bg_alpha, police_x, police_y, police_font_scale,
@@ -263,6 +465,7 @@ struct ViceConfig {
             lyrics_scroll ? "true" : "false",
             lyrics_show_prev ? "true" : "false",
             lyrics_banner ? "true" : "false",
+            eff_station_keep ? "true" : "false",
             lyrics_hide_on_story ? "true" : "false",
             lyrics_anim_ms,
             lyrics_x, lyrics_y, lyrics_font_scale,
@@ -391,11 +594,62 @@ struct ViceConfig {
         return false;
     }
 
-    bool apply_json_field(const std::string& k, const std::string& v, bool is_string) {
+    bool apply_json_field(const std::string& k, const std::string& v, bool is_string, MigrationState& ms) {
         if (k == "enabled") return parse_strict_bool(v, is_string, enabled);
-        if (k == "bilingual_dialogue") return parse_strict_bool(v, is_string, bilingual_dialogue);
+        if (k == "dialogue_renderer") {
+            vicehud_dialogue::DialogueRenderer r{};
+            if (!is_string || !vicehud_dialogue::parse_renderer_strict(v, r)) return false;
+            dialogue_renderer = v;
+            ms.seen_new_renderer = true;
+            return true;
+        }
+        if (k == "dialogue_lang_mode") {
+            vicehud_dialogue::DialogueLangMode m{};
+            if (!is_string || !vicehud_dialogue::parse_lang_mode_strict(v, m)) return false;
+            dialogue_lang_mode = v;
+            ms.seen_new_lang_mode = true;
+            return true;
+        }
+        if (k == "dialogue_pos_preset") {
+            vicehud_dialogue::DialoguePosPreset p{};
+            if (!is_string || !vicehud_dialogue::parse_pos_preset_strict(v, p)) return false;
+            dialogue_pos_preset = v;
+            ms.seen_new_pos_preset = true;
+            return true;
+        }
+        if (k == "dialogue_bar_y") {
+            float yv = 0.0f;
+            if (!parse_strict_float(v, is_string, yv)) return false;
+            dialogue_bar_y = yv;
+            ms.seen_new_bar_y = true;
+            return true;
+        }
+        if (k == "dialogue_story_policy") {
+            vicehud_dialogue::DialogueStoryPolicy sp{};
+            if (!is_string || !vicehud_dialogue::parse_story_policy_strict(v, sp)) return false;
+            dialogue_story_policy = v;
+            ms.seen_new_story_policy = true;
+            return true;
+        }
+        if (k == "bilingual_dialogue") {
+            bool bv = false;
+            if (!parse_strict_bool(v, is_string, bv)) return false;
+            ms.seen_old_bilingual = true;
+            ms.old_bilingual_val = bv;
+            return true;
+        }
         if (k == "bilingual_font_scale") return parse_strict_float(v, is_string, bilingual_font_scale);
-        if (k == "bilingual_bottom_y") return parse_strict_float(v, is_string, bilingual_bottom_y);
+        if (k == "bilingual_bottom_y") {
+            float yv = 0.0f;
+            if (!parse_strict_float(v, is_string, yv)) return false;
+            ms.seen_old_bottom_y = true;
+            ms.old_bottom_y_val = yv;
+            return true;
+        }
+        if (k == "bilingual_line_gap") return parse_strict_float(v, is_string, bilingual_line_gap);
+        if (k == "bilingual_bg") return parse_strict_bool(v, is_string, bilingual_bg);
+        if (k == "bilingual_bg_alpha") return parse_strict_float(v, is_string, bilingual_bg_alpha);
+        if (k == "bilingual_anim") return parse_strict_bool(v, is_string, bilingual_anim);
         if (k == "ui_lang") {
             if (!is_string) return false;
             if (v != "auto" && v != "zh-Hans" && v != "zh-Hant" && v != "en") return false;
@@ -417,7 +671,16 @@ struct ViceConfig {
         if (k == "lyrics_bilingual") return parse_strict_bool(v, is_string, lyrics_bilingual);
         if (k == "lyrics_scroll") return parse_strict_bool(v, is_string, lyrics_scroll);
         if (k == "lyrics_show_prev") return parse_strict_bool(v, is_string, lyrics_show_prev);
-        if (k == "lyrics_banner") return parse_strict_bool(v, is_string, lyrics_banner);
+        if (k == "lyrics_banner") {
+            if (!parse_strict_bool(v, is_string, lyrics_banner)) return false;
+            ms.seen_lyrics_banner = true;
+            return true;
+        }
+        if (k == "lyrics_station_keep") {
+            if (!parse_strict_bool(v, is_string, lyrics_station_keep)) return false;
+            ms.seen_lyrics_station_keep = true;
+            return true;
+        }
         if (k == "lyrics_hide_on_story") return parse_strict_bool(v, is_string, lyrics_hide_on_story);
         if (k == "lyrics_anim_ms") return parse_strict_uint32(v, is_string, lyrics_anim_ms);
         if (k == "lyrics_x") return parse_strict_float(v, is_string, lyrics_x);
@@ -471,6 +734,7 @@ struct ViceConfig {
         }
 
         ViceConfig tmp = *this;
+        MigrationState ms{};
         int pairs = 0;
         while (i < n) {
             skip_ws();
@@ -497,7 +761,7 @@ struct ViceConfig {
                 val = body.substr(vs, i - vs);
             }
 
-            if (!tmp.apply_json_field(key, val, is_string)) return false;
+            if (!tmp.apply_json_field(key, val, is_string, ms)) return false;
             ++pairs;
 
             skip_ws();
@@ -510,7 +774,7 @@ struct ViceConfig {
                 ++i;
                 skip_ws();
                 if (i != n || pairs <= 0) return false;
-                tmp.clamp_all();
+                tmp.finalize_migration(ms);
                 *this = std::move(tmp);
                 return true;
             }

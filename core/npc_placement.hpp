@@ -172,6 +172,7 @@ struct FrameInput {
     bool paused = false;
     bool story_active = false;
     bool story_cooldown = false; // temporary inter-line suppression without permanently skipping new cues
+    bool allow_bar_during_story = false; // v0.13.0: standalone independent bar allows eligible NPCs to fall back to Bar while Head hides
     bool menu_open = false;
     bool player_busy_bar_only = false; // driving / aiming / combat when reliably known
     StageViewport viewport = StageViewport::preset_2160p();
@@ -297,6 +298,7 @@ public:
     static constexpr float kDeadzoneRatioH = 0.0015f; // ~3.24px at 2160p
 
     void reset();
+    void clear_story_skipped() noexcept { story_skipped_cues_.clear(); }
     std::vector<Decision> update(const FrameInput& in, const PlacementConfig& raw_cfg);
 
     // Expose active slot count for diagnostics / tests

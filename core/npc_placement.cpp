@@ -695,28 +695,46 @@ std::vector<Decision> PlacementEngine::update(const FrameInput& in, const Placem
         return out;
     }
 
-    if (in.story_active) {
+    if (in.story_active || in.story_cooldown) {
         clear_all_slots();
-        for (const auto& c : in.candidates) {
-            story_skipped_cues_.insert(c.key);
-            Decision d{};
-            d.key = c.key;
-            d.remaining_ms = c.remaining_ms;
-            d.route = Route::Hidden;
-            d.reason = Reason::StoryPreempt;
-            out.push_back(std::move(d));
+        if (!in.allow_bar_during_story) {
+            for (const auto& c : in.candidates) {
+                if (in.story_active) {
+                    story_skipped_cues_.insert(c.key);
+                }
+                Decision d{};
+                d.key = c.key;
+                d.remaining_ms = c.remaining_ms;
+                d.route = Route::Hidden;
+                d.reason = in.story_active ? Reason::StoryPreempt : Reason::StoryCooldown;
+                out.push_back(std::move(d));
+            }
+            return out;
         }
-        return out;
-    }
-
-    if (in.story_cooldown) {
-        clear_all_slots();
+        // Standalone independent bar mode: hide overhead bubbles during story, while falling back
+        // eligible audible NPC cues to Bar (up to max_lines) without skipping them.
+        std::unordered_set<CueKey, CueKeyHash> seen_story_keys;
+        int bar_used = 0;
         for (const auto& c : in.candidates) {
+            if (!seen_story_keys.insert(c.key).second) continue;
             Decision d{};
             d.key = c.key;
             d.remaining_ms = c.remaining_ms;
-            d.route = Route::Hidden;
-            d.reason = Reason::StoryCooldown;
+            if (story_skipped_cues_.count(c.key)) {
+                d.route = Route::Hidden;
+                d.reason = Reason::StorySkipped;
+            } else if (!c.audible || c.remaining_ms == 0u) {
+                d.route = Route::Hidden;
+                d.reason = Reason::NotAudible;
+            } else if (bar_used < cfg.max_lines) {
+                d.route = Route::Bar;
+                d.reason = (cfg.mode == PlacementMode::Bar) ? Reason::ModeBar : Reason::BarDirect;
+                sticky_bar_cues_.insert(c.key);
+                ++bar_used;
+            } else {
+                d.route = Route::Hidden;
+                d.reason = Reason::CapacityLimit;
+            }
             out.push_back(std::move(d));
         }
         return out;
