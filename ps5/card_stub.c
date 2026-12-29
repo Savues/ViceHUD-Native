@@ -410,6 +410,18 @@ static void card_tick(uintptr_t hud) {
                               px - 14.0f, py - 6.0f, 4.0f, rh, s->bar_alpha * pa, true);
                 }
             }
+#ifndef VH_STUB_LEGACY_HUG
+            else {
+                // Visible text without VH_TF_HUG_STRIP (e.g. a menu page borrows slot 12 as
+                // a plain row block): hide any backdrop/bar rect its previous strip drew,
+                // otherwise that rect stays on screen. (01.002.001's 4,832 B cave has no
+                // room for this branch; that build keeps the old behaviour.)
+                if (s->bg_rect_idx >= 0 && s->bg_rect_idx < VH_MAX_RECTS)
+                    hide_tf(movie, &st->rect_tf[s->bg_rect_idx]);
+                if (s->bar_rect_idx >= 0 && s->bar_rect_idx < VH_MAX_RECTS)
+                    hide_tf(movie, &st->rect_tf[s->bar_rect_idx]);
+            }
+#endif
             tr->is_visible = 1;
         }
     }

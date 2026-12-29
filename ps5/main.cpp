@@ -3690,9 +3690,21 @@ public:
                 lines.push_back({g_lang.tag_npc, "#86EFAC", text, en, h});
             }
             set_bilingual_bottom(lines, 60000u, mono_ms());
+            // The live renderer owns slots 12/13 on this frame; forget the menu row cache for
+            // slot 12 so a later 5-block page (which borrows it as a row block) re-copies its html.
+            menu_last_html_[VH_BILINGUAL_SLOT].clear();
         } else {
             if (!rows_use_slot12) shadow_mb_.texts[VH_BILINGUAL_SLOT].flags = 0;
             shadow_mb_.texts[VH_BILINGUAL_SLOT2].flags = 0;
+            // Preview hidden (5-block page borrows slot 12, or the preview is off here).
+            // Drop the renderer cache: on a 5-block page slot 12 holds a menu row block, and
+            // with the stale cache the next preview would believe its html was already written
+            // and keep showing the row block text + its measured backdrop width in slot 12.
+            bil_visible_[0] = bil_visible_[1] = false;
+            bil_last_html_[0].clear();
+            bil_last_html_[1].clear();
+            bil_fade_until_ms_[0] = bil_fade_until_ms_[1] = 0;
+            bil_pending_[0] = bil_pending_[1] = false;
         }
 
         // Flush immediately to in-game VhMailbox
