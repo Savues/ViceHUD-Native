@@ -28,5 +28,5 @@ jobs:
       - name: Build
         run: cmake --build build --config Release
 
-      - name: Run CTest (17 offline regression tests)
+      - name: Run CTest (20 offline regression tests)
         run: ctest --test-dir build -C Release --output-on-failure

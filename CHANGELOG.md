@@ -2,7 +2,39 @@
 
 All notable changes to **ViceHUD Native** are documented in this file.
 
-> **Database Compatibility**: Releases `v0.5.3` through `v0.12.1` share the `VHUD01LE` / `VHB1` compressed index schema. **`v0.12.1`** introduces **zero database changes** compared to `v0.11.0` / `v0.12.0` (`v1.4.0` `zh-Hans` & `zh-Hant` indexes remain unchanged). Existing `v0.11.0` / `v0.12.0` users only need to replace `ViceHUD-Native.elf`.
+> **Database Compatibility**: Releases `v0.5.3` through `v0.13.0` share the `VHUD01LE` / `VHB1` compressed index schema. **`v0.13.0`** introduces **zero database changes** compared to `v0.11.0` / `v0.12.x` (`v1.4.0` `zh-Hans` & `zh-Hant` indexes remain unchanged). Existing users only need to replace `ViceHUD-Native.elf`; legacy `config.ini` files (`bilingual_dialogue`, `bilingual_bottom_y`) migrate automatically on load.
+
+---
+
+## [v0.13.0] - 2026-12-29
+
+> Community credits: Special thanks to **`@Savues`** (PR [#3](https://github.com/vyouweiyou/ViceHUD-Native/pull/3)) for the dead-PID exit fix, measure-before-reveal standalone dialogue bar ideas, adaptive 10-row menu layout, 3-state station banner, and live preview enhancements, and to **`@abendale89`** (Issue [#5](https://github.com/vyouweiyou/ViceHUD-Native/issues/5)) for the top-positioned standalone Radio/NPC subtitle bar and independent story coexistence design!
+
+### Added
+- **Unified Standalone 4K Dialogue Subtitle Bar (resolves [#5](https://github.com/vyouweiyou/ViceHUD-Native/issues/5))**:
+  - Decoupled Radio / NPC / field-officer dialogue rendering into four clean, orthogonal settings (supported in both the native 4K gamepad menu and LAN Web UI `:10271`):
+    - **`dialogue_renderer`** (`native` / `custom`): choose between GTA VI's native bottom bar and ViceHUD's standalone 4K Scaleform bar (single-language or bilingual!).
+    - **`dialogue_lang_mode`** (`translated` / `original` / `bilingual`): display translation only, original English only (falling back to translation only when original is missing), or bilingual (automatically uses standalone 4K bar; also applies to police radio cards and experimental NPC overhead bubbles).
+    - **`dialogue_pos_preset`** (`bottom` / `top` / `custom`) + **`dialogue_bar_y`** (`120–2145`): move the standalone bar to **Top (below compass, `Y=150`, `X=840`, `W=2160`, downward stacking)**, keep **Bottom (`Y=2100`, `X=600`, `W=2640`, upward stacking)**, or pick any **Custom Y** (`<1080` top-anchored downward, `>=1080` bottom-anchored upward).
+    - **`dialogue_story_policy`** (`yield` / `independent`): **Yield (default)** hides dialogue during main-story subtitles + 2 s cooldown; **Independent** keeps Radio/NPC dialogue visible on the standalone bar while main-story subtitles play at the bottom (overhead NPC bubbles hide during story and fall back cleanly to the standalone bar without dropping lines).
+  - Added standalone bar appearance tuning: **`bilingual_line_gap`** (`0–25 px`, single-scaled by `bilingual_font_scale`), **`bilingual_bg`** / **`bilingual_bg_alpha`** (`0–0.85`, centered tight backdrop on `01.003.001+`; explicitly disabled with explanation on `01.002.001` due to its `4,832 B` cave ceiling), and **`bilingual_anim`** (direction-aware subtle slide-in + measure-before-reveal with 250 ms timeout fallback and stale `measured_seq` rejection).
+  - Added order-independent legacy `config.ini` migration (`bilingual_dialogue=1/0`, `bilingual_bottom_y`) and atomic partial-update JSON support; invalid values (including unimplemented `dialogue_story_policy="auto"`) are strictly rejected without mutating active settings.
+- **10-Row Collision-Free 4K Settings Menu, Dialogue Submenu & Live Previews (integrating ideas from PR [#3](https://github.com/vyouweiyou/ViceHUD-Native/pull/3))**:
+  - Upgraded GFx protocol to **`VHMBOX07` / `VHSTAT09`** (`17` text slots, `12` rect slots, `640 B` HTML capacity, `sizeof(VhMailbox) = 13,024 B <= 0x3800`, `VhPadMailbox` moved to `+0x3800`).
+  - Menu rows now occupy dedicated slots `{1, 2, 11, 15, 16}` (up to 10 visible rows without scrolling on Lyrics and Dialogue Submenu), eliminating any collision with dialogue preview slots `12..13`.
+  - Added a dedicated **Dialogue Subtitles (`>`)** submenu under Tab 0 (`General`) with interactive guidance toasts (inactive settings in Native mode, `[Square]` one-button switch to Standalone Bar, Bilingual→Native guard, Bottom+Independent overlap warning, and `01.002.001` backdrop gating) and live non-mutating 2-line preview on every submenu row.
+  - Added live cycling **Tactical Status Pill preview** (slot `14`, rects `10..11`) and session-captured real-line previews with glyph-safe tri-lingual fallbacks (never injecting hardcoded CJK text into English or custom non-Chinese `lang.ini` packs).
+- **3-State Song / Station Banner**:
+  - Extended Lyrics Banner (`lyrics_banner` + `lyrics_station_keep`) into **Off / Cut-in (default) / Always** (`lyrics_banner=0` automatically clears `lyrics_station_keep` to eliminate conflicting states).
+- **Safe V6→V7 Hot-Upgrade Recovery (`ps5/stub_recovery.h`)**:
+  - Enforced `PadBridge::install()` before `PoliceCardBridge::install()`, safely migrating any residual `v0.12.x` (`+0x2000`) pad hook off `+0x2000` before `VHMBOX07` writes, and refusing destructive writes with a clear status warning if hook state cannot be confirmed.
+
+### Fixed & Hardened
+- **Game Exit / Dead-PID Session Handling (cherry-picked from `@Savues` `c5f17f81` in PR [#3](https://github.com/vyouweiyou/ViceHUD-Native/pull/3) and hardened)**:
+  - Added `kill(pid, 0)` liveness checks (`ESRCH`-confirmed exit in both main loop and `HeadTrackerThread`) plus a 3-consecutive-failure memory-read guard (`evaluate_mem_liveness`) so exiting GTA VI cleanly stops the session without hanging on stale `kernel_proc_copyout` reads or falsely exiting on transient errors.
+- **Preserved v0.12.1 Issue #4 Lyric Fixes & Expanded Regression Coverage**:
+  - Kept 100% of `v0.12.1`'s `640/600/0.0f` Scaleform measurement contract, `compute_clip_height()`, adaptive degradation solver, and metric-preserving incremental mailbox flush across all 17 text slots.
+  - Added `tests/test_dialogue.cpp` (`dialogue_v013`) and expanded `test_config.cpp`, `test_npc_placement.cpp`, and `test_lyric_layout.cpp` (offline desktop CTest expanded to **20** suites, verified clean under both MSVC `/W4` Release and Clang `23.1.8` `-Wall -Wextra -Werror -fsanitize=undefined`).
 
 ---
 

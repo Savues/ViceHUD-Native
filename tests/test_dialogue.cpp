@@ -1,0 +1,637 @@
+#include "dialogue_bar.h"
+#include "dialogue_policy.h"
+#include "gfx_html.h"
+#include "gfx_protocol.h"
+#include "native_menu.h"
+#include "stub_recovery.h"
+#include "vice_config.h"
+#include "vice_lang.h"
+#include "web_proto.h"
+
+#include <cerrno>
+#include <cmath>
+#include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+namespace {
+
+void check(bool ok, const char* msg) {
+    if (!ok) throw std::runtime_error(msg);
+}
+
+void write_text_file(const std::filesystem::path& p, const std::string& content) {
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    check(f.good(), "failed to open temp file for writing");
+    f.write(content.data(), static_cast<std::streamsize>(content.size()));
+    check(f.good(), "failed to write temp file");
+}
+
+void test_01_legacy_migration_order_independence_and_json() {
+    auto dir = std::filesystem::temp_directory_path() / "vicehud_v013_cfg_test";
+    std::filesystem::create_directories(dir);
+
+    // 1A. Legacy bilingual_dialogue=1 + custom bottom_y=1960
+    {
+        auto f = dir / "legacy_custom_y.ini";
+        write_text_file(f, "bilingual_dialogue=1\nbilingual_bottom_y=1960\nbilingual_font_scale=1.20\n");
+        ViceConfig c;
+        check(c.load(f.string().c_str()), "1A: load legacy custom_y");
+        check(c.dialogue_renderer == "custom", "1A: legacy bil=1 -> renderer=custom");
+        check(c.dialogue_lang_mode == "bilingual", "1A: legacy bil=1 -> lang_mode=bilingual");
+        check(c.dialogue_pos_preset == "custom", "1A: legacy bottom_y=1960 != 2100 -> pos_preset=custom");
+        check(std::fabs(c.dialogue_bar_y - 1960.0f) < 0.1f, "1A: dialogue_bar_y=1960");
+        check(c.bilingual_dialogue == true, "1A: mirror bilingual_dialogue=true");
+        check(std::fabs(c.bilingual_bottom_y - 1960.0f) < 0.1f, "1A: mirror bilingual_bottom_y=1960");
+    }
+
+    // 1B. Legacy bilingual_dialogue=1 + default bottom_y=2100 -> bottom preset
+    {
+        auto f = dir / "legacy_default_y.ini";
+        write_text_file(f, "bilingual_dialogue=1\nbilingual_bottom_y=2100\n");
+        ViceConfig c;
+        check(c.load(f.string().c_str()), "1B: load legacy default_y");
+        check(c.dialogue_renderer == "custom" && c.dialogue_lang_mode == "bilingual", "1B: custom+bilingual");
+        check(c.dialogue_pos_preset == "bottom" && std::fabs(c.dialogue_bar_y - 2100.0f) < 0.1f, "1B: bottom@2100");
+    }
+
+    // 1C. Legacy bilingual_dialogue=0 -> native + translated + bottom
+    {
+        auto f = dir / "legacy_off.ini";
+        write_text_file(f, "bilingual_dialogue=0\nbilingual_bottom_y=2100\n");
+        ViceConfig c;
+        check(c.load(f.string().c_str()), "1C: load legacy off");
+        check(c.dialogue_renderer == "native" && c.dialogue_lang_mode == "translated" && c.dialogue_pos_preset == "bottom",
+              "1C: legacy off -> native/translated/bottom");
+    }
+
+    // 1D. Out-of-order mixed INI: new-before-old vs old-before-new MUST produce identical state!
+    {
+        auto f_new_first = dir / "mixed_new_first.ini";
+        auto f_old_first = dir / "mixed_old_first.ini";
+        write_text_file(f_new_first,
+            "dialogue_renderer=native\n"
+            "dialogue_lang_mode=original\n"
+            "dialogue_pos_preset=top\n"
+            "dialogue_bar_y=180\n"
+            "bilingual_dialogue=1\n"
+            "bilingual_bottom_y=2020\n"
+            "lyrics_banner=0\n"
+            "lyrics_station_keep=1\n");
+        write_text_file(f_old_first,
+            "bilingual_dialogue=1\n"
+            "bilingual_bottom_y=2020\n"
+            "lyrics_station_keep=1\n"
+            "lyrics_banner=0\n"
+            "dialogue_bar_y=180\n"
+            "dialogue_pos_preset=top\n"
+            "dialogue_lang_mode=original\n"
+            "dialogue_renderer=native\n");
+
+        ViceConfig a, b;
+        check(a.load(f_new_first.string().c_str()) && b.load(f_old_first.string().c_str()), "1D: load both mixed INIs");
+        check(a.dialogue_renderer == "native" && b.dialogue_renderer == "native", "1D: new renderer wins regardless of order");
+        check(a.dialogue_lang_mode == "original" && b.dialogue_lang_mode == "original", "1D: new lang_mode wins regardless of order");
+        check(a.dialogue_pos_preset == "top" && b.dialogue_pos_preset == "top", "1D: new pos_preset wins regardless of order");
+        check(std::fabs(a.dialogue_bar_y - 180.0f) < 0.1f && std::fabs(b.dialogue_bar_y - 180.0f) < 0.1f, "1D: new bar_y wins regardless of order");
+        check(!a.bilingual_dialogue && !b.bilingual_dialogue, "1D: mirror bilingual_dialogue follows new lang_mode");
+        check(!a.lyrics_banner && !a.lyrics_station_keep && !b.lyrics_banner && !b.lyrics_station_keep,
+              "1D: lyrics_banner=0 eliminates lyrics_station_keep conflict in both orders");
+    }
+
+    // 1E. save() -> load() -> save() idempotence across rich v0.13.0 config
+    {
+        auto f1 = dir / "idem1.ini";
+        auto f2 = dir / "idem2.ini";
+        ViceConfig c;
+        c.dialogue_renderer = "custom";
+        c.dialogue_lang_mode = "translated";
+        c.dialogue_pos_preset = "top";
+        c.dialogue_bar_y = 150.0f;
+        c.dialogue_story_policy = "independent";
+        c.bilingual_font_scale = 1.15f;
+        c.bilingual_line_gap = 16.0f;
+        c.bilingual_bg = true;
+        c.bilingual_bg_alpha = 0.65f;
+        c.bilingual_anim = false;
+        c.lyrics_banner = true;
+        c.lyrics_station_keep = true;
+        check(c.save(f1.string().c_str()), "1E: save f1");
+
+        ViceConfig loaded;
+        check(loaded.load(f1.string().c_str()), "1E: load f1");
+        check(loaded.dialogue_renderer == "custom" && loaded.dialogue_lang_mode == "translated" &&
+              loaded.dialogue_pos_preset == "top" && loaded.dialogue_story_policy == "independent" &&
+              std::fabs(loaded.dialogue_bar_y - 150.0f) < 0.1f &&
+              std::fabs(loaded.bilingual_line_gap - 16.0f) < 0.1f &&
+              loaded.bilingual_bg && std::fabs(loaded.bilingual_bg_alpha - 0.65f) < 1e-3f &&
+              !loaded.bilingual_anim && loaded.lyrics_banner && loaded.lyrics_station_keep,
+              "1E: all v0.13.0 fields survived save/load");
+        check(loaded.save(f2.string().c_str()), "1E: save f2");
+        check(loaded.to_json() == c.to_json(), "1E: JSON representation is strictly idempotent");
+    }
+
+    // 1F. Partial Web JSON updates must NOT reset unrelated fields; invalid values (incl. story_policy=auto) rejected
+    {
+        ViceConfig c;
+        c.dialogue_renderer = "custom";
+        c.dialogue_lang_mode = "original";
+        c.dialogue_pos_preset = "top";
+        c.dialogue_bar_y = 165.0f;
+        c.dialogue_story_policy = "independent";
+        c.bilingual_line_gap = 18.0f;
+        c.lyrics_banner = true;
+        c.lyrics_station_keep = true;
+
+        check(c.apply_json("{\"bilingual_bg\":true,\"bilingual_bg_alpha\":0.70}"), "1F: partial JSON accepted");
+        check(c.bilingual_bg && std::fabs(c.bilingual_bg_alpha - 0.70f) < 1e-3f, "1F: target fields updated");
+        check(c.dialogue_renderer == "custom" && c.dialogue_lang_mode == "original" &&
+              c.dialogue_pos_preset == "top" && c.dialogue_story_policy == "independent" &&
+              std::fabs(c.dialogue_bar_y - 165.0f) < 0.1f &&
+              std::fabs(c.bilingual_line_gap - 18.0f) < 0.1f && c.lyrics_station_keep,
+              "1F: unrelated fields preserved on partial JSON update");
+
+        // Reject unsupported story policy "auto" and invalid enums without mutating state
+        check(!c.apply_json("{\"dialogue_story_policy\":\"auto\"}"), "1F: dialogue_story_policy=auto strictly rejected");
+        check(!c.apply_json("{\"dialogue_renderer\":\"magic\"}"), "1F: invalid renderer rejected");
+        check(!c.apply_json("{\"dialogue_lang_mode\":\"jp\"}"), "1F: invalid lang_mode rejected");
+        check(!c.apply_json("{\"dialogue_pos_preset\":\"middle\"}"), "1F: invalid pos_preset rejected");
+        check(!c.apply_json("{\"dialogue_bar_y\":nan}"), "1F: NaN bar_y rejected");
+        check(c.dialogue_story_policy == "independent" && c.dialogue_renderer == "custom",
+              "1F: rejected JSON leaves config untouched");
+
+        // 3-state banner conflict elimination via partial JSON
+        check(c.apply_json("{\"lyrics_banner\":false}"), "1F: disable lyrics_banner");
+        check(!c.lyrics_banner && !c.lyrics_station_keep, "1F: disabling lyrics_banner clears lyrics_station_keep");
+    }
+
+    std::filesystem::remove_all(dir);
+}
+
+void test_02_text_resolution() {
+    using namespace vicehud_dialogue;
+
+    // Translated mode
+    auto t1 = resolve_dialogue_text(DialogueLangMode::Translated, "中文译文", "English line");
+    check(!t1.skip && t1.primary == "中文译文" && t1.secondary.empty() && !t1.want_bilingual, "2A: translated normal");
+    auto t2 = resolve_dialogue_text(DialogueLangMode::Translated, "", "English only");
+    check(!t2.skip && t2.primary == "English only" && !t2.want_bilingual, "2A: translated missing -> original fallback");
+
+    // Original mode: falls back to translation ONLY when original missing; skips only when both empty
+    auto o1 = resolve_dialogue_text(DialogueLangMode::Original, "中文译文", "English line");
+    check(!o1.skip && o1.primary == "English line" && o1.secondary.empty() && !o1.want_bilingual, "2B: original prefers original");
+    auto o2 = resolve_dialogue_text(DialogueLangMode::Original, "中文译文", "");
+    check(!o2.skip && o2.primary == "中文译文" && o2.secondary.empty(), "2B: original missing falls back to translation");
+    auto o3 = resolve_dialogue_text(DialogueLangMode::Original, "", "");
+    check(o3.skip, "2B: both empty skipped");
+
+    // Bilingual mode
+    auto b1 = resolve_dialogue_text(DialogueLangMode::Bilingual, "中文译文", "English line");
+    check(!b1.skip && b1.primary == "中文译文" && b1.secondary == "English line" && b1.want_bilingual, "2C: bilingual pair");
+    auto b2 = resolve_dialogue_text(DialogueLangMode::Bilingual, "Same text", "Same text");
+    check(!b2.skip && b2.primary == "Same text" && !b2.want_bilingual && b2.secondary.empty(), "2C: identical text deduplicated");
+    auto b3 = resolve_dialogue_text(DialogueLangMode::Bilingual, "", "English only");
+    check(!b3.skip && b3.primary == "English only" && !b3.want_bilingual, "2C: bilingual with only original");
+}
+
+void test_03_effective_policy_and_story_matrix() {
+    using namespace vicehud_dialogue;
+
+    // Native + top + independent -> effective stays native/bottom/yield, inactive hints flagged
+    {
+        DialoguePolicyInput in{};
+        in.renderer_str = "native";
+        in.lang_mode_str = "translated";
+        in.pos_preset_str = "top";
+        in.story_policy_str = "independent";
+        auto eff = resolve_effective_dialogue(in);
+        check(!eff.use_standalone_bar() && eff.effective_anchor == DialogueAnchor::Bottom &&
+              std::fabs(eff.effective_y - kBottomDefaultY) < 0.1f && eff.effective_story_yield &&
+              eff.pos_inactive_in_native && eff.story_policy_inactive_in_native && !eff.bottom_overlap_risk,
+              "3A: native overrides pos/story cleanly and surfaces inactive flags");
+    }
+
+    // Native + bilingual -> forced custom standalone bar
+    {
+        DialoguePolicyInput in{};
+        in.renderer_str = "native";
+        in.lang_mode_str = "bilingual";
+        in.pos_preset_str = "top";
+        auto eff = resolve_effective_dialogue(in);
+        check(eff.use_standalone_bar() && eff.renderer_forced_custom_by_bilingual &&
+              eff.effective_anchor == DialogueAnchor::Top && std::fabs(eff.effective_y - kTopDefaultY) < 0.1f,
+              "3B: bilingual forces standalone custom renderer");
+    }
+
+    // Custom + card not installed -> fallback native + yield
+    {
+        DialoguePolicyInput in{};
+        in.renderer_str = "custom";
+        in.lang_mode_str = "bilingual";
+        in.pos_preset_str = "top";
+        in.story_policy_str = "independent";
+        in.card_installed = false;
+        auto eff = resolve_effective_dialogue(in);
+        check(!eff.use_standalone_bar() && eff.renderer_fallback_native_no_card && eff.effective_story_yield,
+              "3C: no card_installed falls back safely to native+yield");
+    }
+
+    // Bottom overlap risk warning + 01.002.001 backdrop gating + Custom anchor split
+    {
+        DialoguePolicyInput in{};
+        in.renderer_str = "custom";
+        in.pos_preset_str = "bottom";
+        in.story_policy_str = "independent";
+        in.bg_enabled = true;
+        in.bg_alpha = 0.6f;
+        in.supports_backdrop = false; // 01.002.001
+        auto eff = resolve_effective_dialogue(in);
+        check(eff.bottom_overlap_risk && !eff.backdrop_effective && eff.backdrop_unavailable_on_build,
+              "3D: bottom+independent flags overlap risk, 002 disables backdrop");
+
+        in.pos_preset_str = "custom";
+        in.bar_y = 1079.0f;
+        in.supports_backdrop = true;
+        auto eff_top = resolve_effective_dialogue(in);
+        check(eff_top.effective_anchor == DialogueAnchor::Top && !eff_top.bottom_overlap_risk && eff_top.backdrop_effective,
+              "3D: custom Y=1079 -> Top anchor, no overlap risk, backdrop active on 003");
+
+        in.bar_y = 1080.0f;
+        auto eff_bot = resolve_effective_dialogue(in);
+        check(eff_bot.effective_anchor == DialogueAnchor::Bottom && !eff_bot.bottom_overlap_risk,
+              "3D: custom Y=1080 -> Bottom anchor, clear of danger zone (<1650)");
+
+        in.bar_y = 1800.0f;
+        auto eff_danger = resolve_effective_dialogue(in);
+        check(eff_danger.effective_anchor == DialogueAnchor::Bottom && eff_danger.bottom_overlap_risk,
+              "3D: custom Y=1800 + independent -> bottom overlap risk");
+    }
+
+    // Complete 3 x 3 Story State Matrix:
+    // Modes: [0] Native, [1] Custom+Yield, [2] Custom+Independent
+    // States: [0] normal (story_hold=false), [1] story_active (story_hold=true), [2] story_cooldown (story_hold=true)
+    struct ModeCase { const char* r; const char* sp; bool expect_block_on_hold; };
+    const ModeCase modes[3] = {
+        {"native", "independent", true},  // Native always yields even if raw policy was independent
+        {"custom", "yield",       true},
+        {"custom", "independent", false}, // Issue #5: independent standalone bar keeps displaying during story & cooldown
+    };
+    for (int m = 0; m < 3; ++m) {
+        DialoguePolicyInput in{};
+        in.renderer_str = modes[m].r;
+        in.story_policy_str = modes[m].sp;
+        in.pos_preset_str = "top";
+        auto eff = resolve_effective_dialogue(in);
+        // Normal gameplay -> never blocked
+        check(!should_block_dialogue_for_story(eff, false), "3x3 matrix: normal never blocked");
+        // Story active (story_hold=true)
+        check(should_block_dialogue_for_story(eff, true) == modes[m].expect_block_on_hold,
+              "3x3 matrix: story_active matches policy");
+        // Story cooldown (story_hold=true)
+        check(should_block_dialogue_for_story(eff, true) == modes[m].expect_block_on_hold,
+              "3x3 matrix: story_cooldown matches policy");
+    }
+}
+
+void test_04_dialogue_bar_layout_and_state_machine() {
+    using namespace vicehud_dialogue;
+    using namespace vicehud_bar;
+
+    // 4A. Single gap scaling (NEVER double-scaled!)
+    check(std::fabs(scaled_line_gap(12.0f, 1.50f) - 18.0f) < 1e-4f, "4A: gap scaled once (12 * 1.5 = 18)");
+    check(std::fabs(scaled_line_gap(0.0f, 1.60f) - 0.0f) < 1e-4f, "4A: gap 0 stays 0");
+    check(std::fabs(scaled_line_gap(99.0f, 1.00f) - 25.0f) < 1e-4f, "4A: gap clamped to 25");
+
+    // 4B. Top anchor (Y=150, X=840, W=2160, downward stack, entrance_dy = -10)
+    {
+        auto map_top = map_items_to_slots(DialogueAnchor::Top, 2);
+        check(map_top[0] == 0 && map_top[1] == 1, "4B: Top anchor maps older->slot0(top), newer->slot1(below)");
+        bool vis[2] = {true, true};
+        float hs[2] = {90.0f, 80.0f};
+        auto lay = solve_dialogue_bar_layout(DialogueAnchor::Top, 150.0f, 1.50f, 12.0f, vis, hs);
+        check(std::fabs(lay.x - kTopBarX) < 1e-3f && std::fabs(lay.w - kTopBarW) < 1e-3f, "4B: Top X=840 W=2160");
+        check(std::fabs(lay.entrance_dy - (-kEntranceSlidePx)) < 1e-3f, "4B: Top entrance slides down (-10 -> 0)");
+        check(std::fabs(lay.y[0] - 150.0f) < 1e-3f, "4B: Top slot 0 at Y=150");
+        check(std::fabs(lay.y[1] - (150.0f + 90.0f + 18.0f)) < 1e-3f, "4B: Top slot 1 stacked down with single-scaled 18px gap");
+    }
+
+    // 4C. Bottom anchor (Y=2100, X=600, W=2640, upward stack, entrance_dy = +10)
+    {
+        auto map_bot = map_items_to_slots(DialogueAnchor::Bottom, 2);
+        check(map_bot[0] == 1 && map_bot[1] == 0, "4C: Bottom anchor maps newer->slot0(bottom), older->slot1(above)");
+        bool vis[2] = {true, true};
+        float hs[2] = {90.0f, 80.0f};
+        auto lay = solve_dialogue_bar_layout(DialogueAnchor::Bottom, 2100.0f, 1.50f, 12.0f, vis, hs);
+        check(std::fabs(lay.x - kBottomBarX) < 1e-3f && std::fabs(lay.w - kBottomBarW) < 1e-3f, "4C: Bottom X=600 W=2640");
+        check(std::fabs(lay.entrance_dy - kEntranceSlidePx) < 1e-3f, "4C: Bottom entrance slides up (+10 -> 0)");
+        check(std::fabs(lay.y[0] - (2100.0f - 90.0f)) < 1e-3f, "4C: Bottom slot 0 bottom at Y=2100");
+        check(std::fabs(lay.y[1] - (2010.0f - 18.0f - 80.0f)) < 1e-3f, "4C: Bottom slot 1 stacked up with single-scaled 18px gap");
+    }
+
+    // 4D. Measure-before-reveal, stale seq rejection, 0.0f failure sentinel, and 250ms timeout fallback
+    {
+        DialogueBarTracker tr;
+        tr.begin_line(0, 10u, 80.0f, 0.0f, false, 1000ULL, "<p>L1</p>", "L1");
+        tr.begin_line(1, 20u, 70.0f, 0.0f, false, 1000ULL, "<p>L2</p>", "L2");
+        check(tr.any_visible() && tr.any_pending(), "4D: both slots start pending");
+
+        bool reveal[2] = {false, false};
+        check(!tr.compute_reveal_mask(reveal), "4D: must NOT reveal while pending");
+
+        // Stale mseq (9 != 10) rejected
+        bool valid_h = false;
+        check(!tr.on_measurement(0, 9u, 95.0f, valid_h), "4D: stale mseq rejected");
+        check(!valid_h && tr.slots[0].pending, "4D: stale mseq keeps slot pending");
+
+        // Valid mseq on slot 0 -> adopts exact measured height, still waits for slot 1
+        check(tr.on_measurement(0, 10u, 96.0f, valid_h), "4D: valid mseq adopted on slot 0");
+        check(valid_h && !tr.slots[0].pending && std::fabs(tr.slots[0].active_h - 96.0f) < 1e-3f, "4D: slot 0 height=96");
+        check(!tr.compute_reveal_mask(reveal), "4D: waits for slot 1 before atomic reveal");
+
+        // Duplicate mseq rejected
+        check(!tr.on_measurement(0, 10u, 110.0f, valid_h), "4D: duplicate mseq rejected");
+
+        // Explicit 0.0f failure sentinel on slot 1 -> ends pending without corrupting safe estimate!
+        const float safe_est1 = tr.slots[1].active_h;
+        check(tr.on_measurement(1, 20u, 0.0f, valid_h), "4D: 0.0f sentinel ends pending cleanly");
+        check(!valid_h && !tr.slots[1].pending && std::fabs(tr.slots[1].active_h - safe_est1) < 1e-3f,
+              "4D: 0.0f sentinel preserves safe calibrated estimate");
+
+        // Now both settled -> atomic reveal fires once!
+        check(tr.compute_reveal_mask(reveal) && reveal[0] && reveal[1], "4D: both slots reveal atomically");
+        check(!tr.compute_reveal_mask(reveal), "4D: reveal mask fires only once");
+
+        // 250ms timeout fallback when measurement never arrives
+        DialogueBarTracker tr2;
+        tr2.begin_line(0, 30u, 85.0f, 0.0f, false, 5000ULL, "<p>Slow</p>", "Slow");
+        bool tout[2] = {false, false};
+        check(!tr2.check_timeouts(5249ULL, tout), "4D: not timed out at 249ms");
+        check(tr2.check_timeouts(5250ULL, tout) && tout[0] && !tr2.slots[0].pending, "4D: timed out cleanly at 250ms");
+        check(tr2.compute_reveal_mask(reveal) && reveal[0], "4D: reveals via calibrated estimate after 250ms timeout");
+
+        // Preview mode uses cached h_hint immediately without pending wait
+        DialogueBarTracker tr3;
+        tr3.begin_line(0, 40u, 85.0f, 104.5f, true, 6000ULL, "<p>Prev</p>", "Prev");
+        check(!tr3.slots[0].pending && tr3.slots[0].revealed && std::fabs(tr3.slots[0].active_h - 104.5f) < 1e-3f,
+              "4D: preview mode adopts h_hint immediately");
+    }
+}
+
+void test_05_menu_slots_submenu_prompts_and_i18n() {
+    using namespace vicehud_menu;
+    using namespace vicehud_lang;
+
+    // 5A. Zero slot collision between 5 menu row slots and dialogue slots 12..13 / pill slot 14
+    for (int sl : vicehud_bar::kMenuRowSlots) {
+        check(sl != VH_BILINGUAL_SLOT && sl != VH_BILINGUAL_SLOT2 && sl != VH_PILL_SLOT,
+              "5A: menu row slots NEVER collide with dialogue slots 12..13 or pill slot 14");
+    }
+
+    ViceConfig cfg;
+    cfg.menu_combo = 4; // L1+R1+Down
+    auto L = ViceLang::make_preset(LangPreset::En);
+    NativeMenuController ctrl;
+    uint64_t t = 1000;
+    auto press = [&](uint32_t btns, bool supports_bg = true) {
+        PadSample ps{};
+        ps.connected = true;
+        ps.buttons = btns;
+        t += 400;
+        auto o = ctrl.update(ps, true, cfg, L, t, supports_bg);
+        ps.buttons = 0;
+        t += 400;
+        ctrl.update(ps, true, cfg, L, t, supports_bg);
+        return o;
+    };
+
+    // Open menu (hold L1+R1+Down >= 350ms, then release)
+    {
+        PadSample ps{};
+        ps.connected = true;
+        ps.buttons = VH_BTN_L1 | VH_BTN_R1 | VH_BTN_DOWN;
+        t += 400; ctrl.update(ps, true, cfg, L, t, true);
+        t += 400; ctrl.update(ps, true, cfg, L, t, true);
+        ps.buttons = 0;
+        t += 400; ctrl.update(ps, true, cfg, L, t, true);
+    }
+    check(ctrl.is_open(), "5B: menu opened");
+
+    // Tab 0 has 4 rows; row 1 enters Dialogue Submenu (10 rows)
+    auto v0 = ctrl.build_view(cfg, L, true);
+    check(v0.total_rows == 4 && v0.submenu == 0, "5B: Tab 0 has 4 rows");
+
+    press(VH_BTN_DOWN);  // row 1: Dialogue Subtitles >
+    press(VH_BTN_CROSS); // enter submenu
+    auto vs = ctrl.build_view(cfg, L, true);
+    check(vs.submenu == kSubmenuDialogue && vs.total_rows == 10 && vs.visible_count == 10 && !vs.has_peek_next,
+          "5B: Dialogue Submenu shows all 10 rows with zero scroll clipping");
+
+    // 5C. While in Native mode, adjusting Position (row 2) prompts user cleanly; [Square] switches to Standalone!
+    press(VH_BTN_DOWN); // row 1 (lang_mode)
+    press(VH_BTN_DOWN); // row 2 (pos_preset)
+    press(VH_BTN_RIGHT); // changes pos_preset to top while renderer is native -> guidance toast!
+    auto vs_prompt = ctrl.build_view(cfg, L, true);
+    check(cfg.dialogue_renderer == "native" && cfg.dialogue_pos_preset == "top", "5C: raw preference saved even while native");
+    check(vs_prompt.toast == L.toast_need_standalone, "5C: displays toast_need_standalone when adjusting inactive pos in native");
+
+    press(VH_BTN_SQUARE); // quick-switch to standalone bar!
+    auto vs_sw = ctrl.build_view(cfg, L, true);
+    check(cfg.dialogue_renderer == "custom" && vs_sw.toast == L.toast_switched_standalone,
+          "5C: [Square] switches directly to custom standalone bar");
+
+    // 5D. Switching to bilingual then trying to select Native renderer shows guidance toast (never silently fails)
+    press(VH_BTN_UP);    // row 1 (lang_mode)
+    press(VH_BTN_RIGHT); // original
+    press(VH_BTN_RIGHT); // bilingual
+    check(cfg.dialogue_lang_mode == "bilingual", "5D: switched to bilingual");
+    press(VH_BTN_UP);    // row 0 (renderer)
+    press(VH_BTN_LEFT);  // attempt native while bilingual
+    auto vs_bil = ctrl.build_view(cfg, L, true);
+    check(cfg.dialogue_renderer == "custom" && vs_bil.toast == L.toast_need_single_lang,
+          "5D: bilingual blocks switch to native with clear toast");
+
+    // 5E. Bottom + Independent overlap warning
+    press(VH_BTN_DOWN);  // row 1 (lang_mode)
+    press(VH_BTN_RIGHT); // back to translated
+    press(VH_BTN_DOWN);  // row 2 (pos_preset = top)
+    press(VH_BTN_LEFT);  // bottom
+    press(VH_BTN_DOWN);  // row 3 (story_policy = yield)
+    press(VH_BTN_RIGHT); // independent -> bottom overlap warning!
+    auto vs_ov = ctrl.build_view(cfg, L, true);
+    check(cfg.dialogue_pos_preset == "bottom" && cfg.dialogue_story_policy == "independent" &&
+          vs_ov.toast == L.toast_bottom_overlap,
+          "5E: bottom+independent emits clear overlap risk toast");
+
+    // 5F. 01.002.001 backdrop gating (rows 7 & 8 disabled with explicit reason)
+    for (int i = 0; i < 4; ++i) press(VH_BTN_DOWN, false); // row 7 (bilingual_bg)
+    auto vs_002 = ctrl.build_view(cfg, L, false);
+    check(vs_002.row == 7 && vs_002.rows[7].value == L.val_unsupported_002 &&
+          vs_002.rows[8].value == L.val_unsupported_002,
+          "5F: 01.002.001 displays unsupported tag on backdrop rows");
+    press(VH_BTN_RIGHT, false);
+    auto vs_002_after = ctrl.build_view(cfg, L, false);
+    check(!cfg.bilingual_bg && vs_002_after.toast == L.toast_bg_unsupported_002,
+          "5F: 01.002.001 blocks backdrop toggle with clear explanation toast");
+
+    // 5G. Selecting row 9 (10th row) on Dialogue Submenu + Lyrics tab: menu card geometry uses 5 blocks cleanly
+    press(VH_BTN_DOWN, true); // row 8
+    press(VH_BTN_DOWN, true); // row 9 (last row)
+    auto vs_last = ctrl.build_view(cfg, L, true);
+    check(vs_last.row == 9 && vs_last.visible_count == 10, "5G: Dialogue Submenu reaches 10th row");
+    auto mg_top = vicehud_bar::compute_menu_card_geometry(true, 110.0f, 728.0f, 2480.0f, 10, false, true, vicehud_dialogue::DialogueAnchor::Top);
+    auto mg_bot = vicehud_bar::compute_menu_card_geometry(true, 110.0f, 728.0f, 2480.0f, 10, false, true, vicehud_dialogue::DialogueAnchor::Bottom);
+    check(mg_top.blocks_used == 5 && mg_top.y >= 420.0f && mg_top.y + mg_top.h < 2000.0f, "5G: 5-block top-preview card fits cleanly");
+    check(mg_bot.blocks_used == 5 && mg_bot.y + mg_bot.h < 1850.0f, "5G: 5-block bottom-preview card clears bottom bar");
+
+    // Circle exits submenu back to Tab 0 (menu stays open!)
+    press(VH_BTN_CIRCLE);
+    check(ctrl.is_open() && ctrl.current_submenu() == 0, "5G: Circle exits submenu to Tab 0 without closing menu");
+
+    // Switch to Lyrics tab (Tab 1, 10 rows), verify 3-state banner on row 4 and selecting 10th row
+    press(VH_BTN_R1);
+    auto vl = ctrl.build_view(cfg, L, true);
+    check(vl.tab == 1 && vl.total_rows == 10 && vl.visible_count == 10, "5G: Lyrics tab displays all 10 rows");
+    for (int i = 0; i < 4; ++i) press(VH_BTN_DOWN); // row 4: lyrics banner (default Cut-in)
+    check(cfg.lyrics_banner && !cfg.lyrics_station_keep, "5G: banner starts Cut-in");
+    press(VH_BTN_RIGHT); // Always
+    check(cfg.lyrics_banner && cfg.lyrics_station_keep, "5G: banner -> Always");
+    press(VH_BTN_RIGHT); // Off
+    check(!cfg.lyrics_banner && !cfg.lyrics_station_keep, "5G: banner -> Off (conflict-free)");
+    press(VH_BTN_RIGHT); // Cut-in
+    check(cfg.lyrics_banner && !cfg.lyrics_station_keep, "5G: banner wraps back to Cut-in");
+
+    // 5H. Non-Chinese custom lang.ini (Korean) carries zero hardcoded CJK in menu/preview strings
+    auto ko = ViceLang::make_preset(LangPreset::En);
+    check(ko.apply_kv("code", "ko"), "5H: ko code");
+    check(ko.apply_kv("sub_0_label", "렌더러"), "5H: ko sub_0_label");
+    check(ko.apply_kv("val_station_keep", "항상 표시"), "5H: ko val_station_keep");
+    check(ko.apply_kv("prev_bil_line", "차 진짜 멋지네, 다들 쳐다본다!"), "5H: ko prev_bil_line");
+    check(ko.apply_kv("prev_bil_line2", "해변 쪽에 경찰차가 몰려오고 있어."), "5H: ko prev_bil_line2");
+    check(ko.m_sub_label[0] == "렌더러" && ko.val_station_keep == "항상 표시", "5H: ko keys applied");
+    // Ensure English base fallback never injects Chinese UTF-8 bytes (0xE4..0xE9 CJK range) into non-Chinese preset
+    auto has_cjk = [](const std::string& s) {
+        for (size_t i = 0; i + 2 < s.size(); ++i) {
+            unsigned char c = static_cast<unsigned char>(s[i]);
+            if (c >= 0xE4u && c <= 0xE9u) return true;
+        }
+        return false;
+    };
+    check(!has_cjk(ko.prev_police_line) && !has_cjk(ko.prev_bil_line) && !has_cjk(ko.prev_bil_line2) &&
+          !has_cjk(ko.m_sub_label[1]) && !has_cjk(ko.toast_need_standalone),
+          "5H: non-Chinese lang pack contains zero hardcoded CJK fallback bytes");
+}
+
+void test_06_liveness_recovery_and_abi() {
+    using namespace vicehud_dialogue;
+    using namespace vicehud_recovery;
+
+    // 6A. Process liveness helpers (refining PR #3 c5f17f81)
+    check(is_kill_confirmed_gone(-1, ESRCH), "6A: ESRCH confirms process gone");
+    check(!is_kill_confirmed_gone(-1, EPERM), "6A: EPERM does not falsely exit");
+    check(!is_kill_confirmed_gone(-1, EINTR), "6A: EINTR does not falsely exit");
+    check(!is_kill_confirmed_gone(0, 0), "6A: rc=0 alive");
+
+    int streak = 0;
+    check(evaluate_mem_liveness(false, streak, 3) == LivenessDecision::TransientSkip && streak == 1, "6A: 1st mem fail -> skip");
+    check(evaluate_mem_liveness(false, streak, 3) == LivenessDecision::TransientSkip && streak == 2, "6A: 2nd mem fail -> skip");
+    check(evaluate_mem_liveness(true, streak, 3) == LivenessDecision::Alive && streak == 0, "6A: read ok resets streak");
+    check(evaluate_mem_liveness(false, streak, 3) == LivenessDecision::TransientSkip, "6A: fail 1");
+    check(evaluate_mem_liveness(false, streak, 3) == LivenessDecision::TransientSkip, "6A: fail 2");
+    check(evaluate_mem_liveness(false, streak, 3) == LivenessDecision::ProcessGone, "6A: 3rd consecutive fail -> ProcessGone");
+
+    // 6B. PadBridge V6 (+0x2000) -> V7 (+0x3800) recovery planner
+    {
+        PadRecoveryInput in{};
+        in.matches_orig_call = true;
+        auto d = plan_pad_recovery(in, 0x500000ULL);
+        check(d.action == PadInstallAction::FreshInstall && !d.blocks_card_install && d.recovered_orig_fn == 0x500000ULL,
+              "6B: FreshInstall");
+    }
+    {
+        PadRecoveryInput in{};
+        in.matches_our_call = true;
+        in.legacy_mbox_magic = VH_PAD_MAGIC;
+        in.legacy_mbox_orig_fn = 0x500123ULL;
+        auto d = plan_pad_recovery(in, 0x500000ULL);
+        check(d.action == PadInstallAction::MigrateFromLegacyV6 && !d.blocks_card_install &&
+              d.recovered_orig_fn == 0x500123ULL, "6B: MigrateFromLegacyV6 off +0x2000");
+    }
+    {
+        PadRecoveryInput in{};
+        in.matches_our_call = true; // Hooked, yet neither +0x3800 nor +0x2000 confirmed -> MUST block card install!
+        auto d = plan_pad_recovery(in, 0x500000ULL);
+        check(d.action == PadInstallAction::RefuseUnconfirmedHook && d.blocks_card_install,
+              "6B: Unconfirmed pad hook refuses install and blocks VHMBOX07 write");
+    }
+
+    // 6C. PoliceCardBridge V6 -> V7 recovery planner
+    {
+        CardRecoveryInput in{};
+        in.pad_blocks_card_install = true;
+        auto d = plan_card_recovery(in);
+        check(!d.allow_install && d.action == CardInstallAction::RefusePadOverlapRisk && d.need_restart_warning,
+              "6C: blocks card install when legacy pad hook unconfirmed");
+    }
+    {
+        CardRecoveryInput in{};
+        in.cave_is_orig = false;
+        in.cave_matches_stub = false;
+        in.acq_points_to_cave = true;
+        in.cave_card_addr = 0x700000ULL;
+        in.cur_acq = 0x700000ULL;
+        in.mbox_magic = VH_MBOX_MAGIC_V6;
+        in.mbox_orig_acq = 0x600000ULL;
+        auto d = plan_card_recovery(in);
+        check(d.allow_install && d.action == CardInstallAction::HotUpgradeLegacyV6 && d.orig_acq == 0x600000ULL,
+              "6C: recovers legacy VHMBOX06 hook cleanly");
+    }
+    {
+        CardRecoveryInput in{};
+        in.cave_matches_stub = true;
+        in.acq_points_to_cave = true;
+        in.cave_card_addr = 0x700000ULL;
+        in.cur_acq = 0x700000ULL;
+        in.mbox_magic = 0x1234ULL; // corrupted magic
+        in.mbox_orig_acq = 0x700000ULL; // self-loop!
+        auto d = plan_card_recovery(in);
+        check(!d.allow_install && d.action == CardInstallAction::RefuseUnconfirmedHook && d.need_restart_warning,
+              "6C: refuses corrupted/self-loop hook cleanly");
+    }
+
+    // 6D. Protocol VHMBOX07 ABI invariants (compile-time & runtime)
+    check(VH_MAX_TEXTS == 17 && VH_MAX_RECTS == 12 && VH_HTML_CAP == 640, "6D: VHMBOX07 dimensions");
+    check(sizeof(VhMailbox) <= VH_PAD_MBOX_OFFSET, "6D: VhMailbox fits strictly below pad mailbox +0x3800");
+    check(offsetof(VhMailbox, revision) == 0x18u && offsetof(VhMailbox, master_visible) == 0x28u,
+          "6D: VHMBOX07 preserves VHMBOX06 header offsets for hot-upgrade");
+
+    // 6E. RuntimeStatus v0.13.0 JSON serialization
+    vicehud_web::RuntimeStatus rs;
+    rs.build = "01.002.001";
+    rs.supports_dialogue_backdrop = false;
+    rs.card_installed = true;
+    rs.card_warning = "test warning";
+    std::string js = rs.to_json();
+    check(js.find("\"version\":\"v0.13.0\"") != std::string::npos, "6E: RuntimeStatus version v0.13.0");
+    check(js.find("\"supports_dialogue_backdrop\":false") != std::string::npos, "6E: supports_dialogue_backdrop serialized");
+    check(js.find("\"card_installed\":true") != std::string::npos, "6E: card_installed serialized");
+    check(js.find("\"card_warning\":\"test warning\"") != std::string::npos, "6E: card_warning serialized");
+}
+
+} // namespace
+
+int main() try {
+    test_01_legacy_migration_order_independence_and_json();
+    test_02_text_resolution();
+    test_03_effective_policy_and_story_matrix();
+    test_04_dialogue_bar_layout_and_state_machine();
+    test_05_menu_slots_submenu_prompts_and_i18n();
+    test_06_liveness_recovery_and_abi();
+    std::cout << "PASS all v0.13.0 dialogue, story matrix, standalone bar, 10-row menu, recovery & liveness tests\n";
+    return 0;
+} catch (const std::exception& e) {
+    std::cerr << "FAIL: " << e.what() << "\n";
+    return 1;
+}

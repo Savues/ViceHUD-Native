@@ -344,7 +344,7 @@ int main() try {
     // 11. R3-P0-01: End-to-end NativeMenuController -> MenuRenderState -> HTML builders across ALL tabs & presets
     {
         auto verify_menu_html = [&](const std::string& html, const char* what) {
-            check(!html.empty() && html.size() <= 447u, what);
+            check(!html.empty() && html.size() <= VH_HTML_CAP - 1u, what);
             check(html.size() >= 11 && html.substr(html.size() - 11) == "</font></p>", what);
             size_t opens = 0, closes = 0, p = 0;
             while ((p = html.find("<font", p)) != std::string::npos) { ++opens; p += 5; }
@@ -386,13 +386,13 @@ int main() try {
                 check(ms.peek_next.label != nullptr && ms.selected_desc != nullptr,
                       "R3-P0-01: MenuRenderState pointers non-null");
                 auto hdr = vicehud_html::build_menu_header_html(
-                    "v0.12.1", lang.menu_title_sub, ms.row + 1, ms.total_rows,
-                    ms.items_above, ms.items_below, ms.tab, ms.tab_names, 447);
+                    "v0.13.0", lang.menu_title_sub, ms.row + 1, ms.total_rows,
+                    ms.items_above, ms.items_below, ms.tab, ms.tab_names, VH_HTML_CAP - 1);
                 verify_menu_html(hdr, "R3-P0-01: live menu header HTML valid");
-                for (int blk = 0; blk < 3; ++blk) {
+                for (int blk = 0; blk < 5; ++blk) {
                     int r0 = blk * 2;
                     if (r0 >= ms.visible_count) continue;
-                    const bool has_peek = (blk == 2 && ms.has_peek_next);
+                    const bool has_peek = (blk == 4 && ms.has_peek_next);
                     vicehud_html::MenuRowInput r_in[2]{};
                     int rcnt = 0;
                     for (int k = 0; k < 2 && (r0 + k) < ms.visible_count; ++k) {
@@ -407,17 +407,29 @@ int main() try {
                         r_in, rcnt, lang.wide_menu ? 30 : 33, lang.wide_menu ? 27 : 30, has_peek,
                         has_peek ? std::string(ms.peek_next.label) : std::string{},
                         has_peek ? ms.peek_next.value : std::string{},
-                        more, 447);
+                        more, VH_HTML_CAP - 1);
                     verify_menu_html(blk_html, "R3-P0-01: live menu row block HTML valid");
                 }
+                const std::string& fhint = (ms.submenu == vicehud_menu::kSubmenuDialogue)
+                    ? lang.menu_sub_footer : lang.menu_footer;
                 auto ftr = vicehud_html::build_menu_footer_html(
-                    ms.toast, ms.selected_desc, lang.menu_footer, 447);
+                    ms.toast, ms.selected_desc, fhint, VH_HTML_CAP - 1);
                 verify_menu_html(ftr, "R3-P0-01: live menu footer HTML valid");
             };
 
-            // Audit Tab 0 (General, 4 rows, has_peek_next==false), then cycle Tabs 1..3 and scroll to bottom!
+            // Audit Tab 0 (General, 4 rows), enter Dialogue Submenu (10 rows), exit, then cycle Tabs 1..3!
             for (int tab = 0; tab < 4; ++tab) {
                 audit_current_view(); // Top of tab
+                if (tab == 0) {
+                    step_btn(VH_BTN_DOWN); step_btn(0);  // row 1: Dialogue Subtitles >
+                    step_btn(VH_BTN_CROSS); step_btn(0); // enter submenu
+                    audit_current_view();
+                    for (int step = 0; step < 10; ++step) {
+                        step_btn(VH_BTN_DOWN); step_btn(0);
+                    }
+                    audit_current_view();
+                    step_btn(VH_BTN_CIRCLE); step_btn(0); // exit submenu back to Tab 0
+                }
                 for (int step = 0; step < 10; ++step) {
                     step_btn(VH_BTN_DOWN);
                     step_btn(0);

@@ -581,13 +581,73 @@ static void test_15_story_cooldown_vs_active() {
     check(d2.size() == 1 && d2[0].route == Route::Head,
           "R2-P1-03: cue started during story_cooldown resumes cleanly after cooldown ends");
 
-    // In contrast, real story_active STILL permanently skips the interrupted cue
+    // In contrast, real story_active STILL permanently skips the interrupted cue when allow_bar_during_story==false
     auto d3 = eng.update(make_frame(2200, true, false), cfg);
     check(d3.size() == 1 && d3[0].route == Route::Hidden && d3[0].reason == Reason::StoryPreempt,
           "R2-P1-03: real story_active preempts active cue");
     auto d4 = eng.update(make_frame(2500, false, false), cfg);
     check(d4.size() == 1 && d4[0].route == Route::Hidden && d4[0].reason == Reason::StorySkipped,
           "R2-P1-03: real story_active keeps interrupted cue StorySkipped");
+}
+
+static void test_16_independent_bar_during_story() {
+    PlacementEngine eng;
+    PlacementConfig cfg{};
+    cfg.mode = PlacementMode::Hybrid;
+    cfg.max_lines = 1;
+    cfg.max_head_slots = 1;
+
+    auto mk = [](uint64_t now, uint64_t inst, bool story_act, bool story_cd, bool allow_bar) {
+        FrameInput in{};
+        in.now_ms = now;
+        in.viewport = StageViewport::preset_2160p();
+        in.story_active = story_act;
+        in.story_cooldown = story_cd;
+        in.allow_bar_during_story = allow_bar;
+        NpcCandidate nc{};
+        nc.key = {1, inst, 1};
+        nc.text = "独立对话栏在剧情期间继续显示路人台词";
+        nc.remaining_ms = 4000;
+        nc.has_head_sample = true;
+        nc.sample.key = nc.key;
+        nc.sample.actor = {88, 1};
+        nc.sample.observed_ms = now;
+        nc.sample.x = 1400.0f;
+        nc.sample.y = 900.0f;
+        nc.sample.distance_m = 4.0f;
+        nc.sample.verified = true;
+        nc.sample.projected = true;
+        nc.sample.visibility = Visibility::Clear;
+        in.candidates.push_back(nc);
+        return in;
+    };
+
+    // Normal gameplay: enters Head cleanly (not duplicated to Bar)
+    auto d0 = eng.update(mk(1000, 100, false, false, true), cfg);
+    check(d0.size() == 1 && d0[0].route == Route::Head && eng.active_head_slots() == 1,
+          "case16: normal gameplay routes to Head");
+
+    // Story starts with allow_bar_during_story=true: clears Head, falls back cleanly to Bar!
+    auto d1 = eng.update(mk(1200, 100, true, false, true), cfg);
+    check(d1.size() == 1 && d1[0].route == Route::Bar && eng.active_head_slots() == 0,
+          "case16: story_active + independent hides Head and falls back to Bar");
+
+    // Story cooldown with allow_bar_during_story=true: remains cleanly on Bar
+    auto d2 = eng.update(mk(1800, 100, false, true, true), cfg);
+    check(d2.size() == 1 && d2[0].route == Route::Bar && eng.active_head_slots() == 0,
+          "case16: story_cooldown + independent stays on Bar");
+
+    // Brand new NPC cue after story ends returns cleanly to Head
+    auto d3 = eng.update(mk(4200, 101, false, false, true), cfg);
+    check(d3.size() == 1 && d3[0].route == Route::Head && eng.active_head_slots() == 1,
+          "case16: new NPC cue after story resumes Head placement");
+
+    // Yield mode skips cue during story; clear_story_skipped() unblocks it on live config change
+    auto d4 = eng.update(mk(4500, 102, true, false, false), cfg);
+    check(d4[0].route == Route::Hidden && d4[0].reason == Reason::StoryPreempt, "case16: yield preempts");
+    eng.clear_story_skipped();
+    auto d5 = eng.update(mk(4600, 102, false, false, true), cfg);
+    check(d5[0].route == Route::Head, "case16: clear_story_skipped resets skipped set cleanly");
 }
 
 } // namespace
@@ -609,7 +669,8 @@ int main() try {
     test_13_head_gimbal_3d();
     test_14_bilingual_overhead_bbox();
     test_15_story_cooldown_vs_active();
-    std::cout << "PASS all 15 npc_placement offline tests + cafe A/B + 3D gimbal + bilingual + cooldown\n";
+    test_16_independent_bar_during_story();
+    std::cout << "PASS all 16 npc_placement offline tests + cafe A/B + 3D gimbal + bilingual + cooldown + independent story bar\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

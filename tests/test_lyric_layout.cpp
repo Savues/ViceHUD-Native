@@ -353,10 +353,11 @@ int main() try {
     // 9. Round 2 P1-04 & P2-03: metric-preserving flush, write failure handling, cache invalidation & retry recovery
     {
         VhMailbox ps5_mem{};
-        // Simulate card_stub having written real measurements on slots 0, 4, 12
+        // Simulate card_stub having written real measurements on slots 0, 4, 12, 16 (VHMBOX07 17 slots)
         ps5_mem.texts[0].measured_seq = 3u;  ps5_mem.texts[0].measured_w = 500.0f;  ps5_mem.texts[0].measured_h = 84.0f;
         ps5_mem.texts[4].measured_seq = 7u;  ps5_mem.texts[4].measured_w = 1120.5f; ps5_mem.texts[4].measured_h = 338.25f;
         ps5_mem.texts[12].measured_seq = 2u; ps5_mem.texts[12].measured_w = 900.0f; ps5_mem.texts[12].measured_h = 104.0f;
+        ps5_mem.texts[16].measured_seq = 5u; ps5_mem.texts[16].measured_w = 740.0f; ps5_mem.texts[16].measured_h = 148.0f;
 
         VhMailbox shadow{};
         VhMailbox last_flushed{};
@@ -399,6 +400,8 @@ int main() try {
               "P1-04: slot 4 stub metrics untouched");
         check(ps5_mem.texts[12].measured_seq == 2u && std::fabs(ps5_mem.texts[12].measured_h - 104.0f) < 1e-3f,
               "P1-04: slot 12 stub metrics untouched");
+        check(ps5_mem.texts[16].measured_seq == 5u && std::fabs(ps5_mem.texts[16].measured_h - 148.0f) < 1e-3f,
+              "VHMBOX07: slot 16 stub metrics untouched");
         check(std::strcmp(ps5_mem.texts[4].html, "<p>Shot B lyric</p>") == 0 &&
               std::fabs(ps5_mem.texts[4].y - 224.0f) < 1e-3f,
               "P1-04: slot 4 payload fields synced intact");

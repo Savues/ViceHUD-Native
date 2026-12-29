@@ -27,8 +27,8 @@
 - **100% Offline On-Device**: No PC, no capture card, no internet, works on any standard TV/monitor with zero impact on HDR or VRR.
 - **Full ASLR/PIE & FW 14.42 Support**: All in-process stubs are compiled 100% position-independent (`-fPIE`) with runtime `eboot.bin` base relocation and safe self-escalation, verified across **PS5 FW 14.22–14.42**, **`PPSA38500` & `PPSA01547`**, and ASLR-relocated fPKGs.
 - **~69 MB Total Footprint**: Event-driven lookup against a compact compressed index (`vicehud.vhi` + `vicehud_banks.vhb`), eliminating multi-gigabyte audio fingerprint databases.
-- **Multi-Language Engine (`ViceLang`) + Optional Bilingual Dialogue**: Built-in **Simplified Chinese / Traditional Chinese / English** UI & tags (any non-Chinese `.vhi` safely defaults to pure-ASCII English to avoid missing-glyph boxes), plus zero-recompile `/data/vicehud/lang.ini` overrides (see [docs/MULTILANG.md](docs/MULTILANG.md)). Optional **full-channel bilingual dialogue** renders original English under Police, NPC (including overhead), and Radio dialogue via a customizable 2-line bottom-anchored 4K bar that grows upward.
-- **Native 4K Offline Gamepad Menu**: Swipe **left on the DualSense touchpad** in-game to adjust layouts, font scales, modes, and thresholds with live left/right/bottom previews (includes input leak suppression and a 0.5 s anti-lockout watchdog). An optional multi-language LAN Web UI (`:10271`) is also built in.
+- **Multi-Language Engine (`ViceLang`) + Unified Standalone 4K Dialogue Bar**: Built-in **Simplified Chinese / Traditional Chinese / English** UI & tags (any non-Chinese `.vhi` safely defaults to pure-ASCII English to avoid missing-glyph boxes), plus zero-recompile `/data/vicehud/lang.ini` overrides (see [docs/MULTILANG.md](docs/MULTILANG.md)). Radio, NPC, and field-officer dialogue can run in **Native Bar** or **Standalone 4K Bar** (`Translated`, `Original`, or `Bilingual`), placed at **Bottom (stacks up)**, **Top below compass (`Y=150`, stacks down)**, or **Custom Y (`120–2145`)**, with configurable **Yield** or **Independent** story coexistence, line spacing, optional tight backdrop (`01.003.001+`), and slide animation.
+- **Native 4K Offline 10-Row Gamepad Menu**: Swipe **left on the DualSense touchpad** in-game for a collision-free 10-row menu card with a dedicated **Dialogue Subtitles** submenu, interactive prompts (`[Square]` quick-switch to standalone bar), 3-state song/station banner (`Off / Cut-in / Always`), live left/right/standalone previews (including cycling tactical pill preview), input leak suppression, and a 0.5 s anti-lockout watchdog. An optional multi-language LAN Web UI (`:10271`) is also built in.
 - **Experimental NPC Overhead Subtitles (Opt-In)**: Optional hybrid mode (`npc_placement=hybrid`, off by default) projects up to 2 nearby visible speakers above their heads via a read-only 60 Hz tracking thread with 3D world-space gimbal + 2D adaptive EIS stabilization.
 
 > 💡 **Using an unmodified (non-jailbroken) PS5?** Check out the sibling project [**ViceHUD-TV**](https://github.com/vyouweiyou/ViceHUD-TV) for Android smart monitors using HDMI PCM audio capture.
@@ -43,9 +43,9 @@ Plugin ELF versions and subtitle database versions are managed independently:
 
 | Scenario | Recommended File | Size | Notes |
 | :--- | :--- | :--- | :--- |
-| **First-time install (Simplified Chinese)** | `ViceHUD-Native-v0.12.1-PS5.zip` | ~69 MB | Full bundle: ELF + `v1.4.0` `zh-Hans` index + `lang/` templates + guide |
-| **First-time install (Traditional Chinese)** | `ViceHUD-Native-v0.12.1-PS5-zh-Hant.zip` | ~69 MB | Full bundle: ELF + `v1.4.0` `zh-Hant` index + `lang/` templates + guide |
-| **Upgrade ELF only** | `ViceHUD-Native.elf` | ~2.0 MB | **Drop-in ELF upgrade** — `v0.12.0` / `v0.11.0` users do not need to re-transfer the database |
+| **First-time install (Simplified Chinese)** | `ViceHUD-Native-v0.13.0-PS5.zip` | ~69 MB | Full bundle: ELF + `v1.4.0` `zh-Hans` index + `lang/` templates + guide |
+| **First-time install (Traditional Chinese)** | `ViceHUD-Native-v0.13.0-PS5-zh-Hant.zip` | ~69 MB | Full bundle: ELF + `v1.4.0` `zh-Hant` index + `lang/` templates + guide |
+| **Upgrade ELF only** | `ViceHUD-Native.elf` | ~2.1 MB | **Drop-in ELF upgrade** — `v0.12.x` / `v0.11.0` users do not need to re-transfer the database (legacy `config.ini` migrates automatically) |
 | **Upgrade `v1.4.0` database only** | `ViceHUD-DB-v1.4.0-zh-Hans.zip` / `ViceHUD-DB-v1.4.0-zh-Hant.zip` | ~67 MB | Standalone `v1.4.0` 4-library index (unchanged from `v0.11.0`) |
 
 > ⚠️ **Game Language Matching Note**: GTA VI loads locale-specific CJK glyph subsets based on the active game language. When using the **Traditional Chinese (`zh-Hant`)** subtitle pack, please also set your PS5 / GTA VI game language to **Traditional Chinese** (and Simplified Chinese for `zh-Hans`) to avoid missing glyphs.
@@ -58,9 +58,9 @@ Plugin ELF versions and subtitle database versions are managed independently:
    /data/vicehud/vicehud.vhi
    /data/vicehud/vicehud_banks.vhb
    ```
-2. **Load `ViceHUD-Native.elf`** via your preferred PS5 payload loader after entering GTA VI. A bottom toast **`ViceHUD Native v0.12.1 Active · Touchpad Left Swipe to open settings`** (localized automatically for Simplified/Traditional Chinese or custom `/data/vicehud/lang.ini`) confirms it is active.
+2. **Load `ViceHUD-Native.elf`** via your preferred PS5 payload loader after entering GTA VI. A bottom toast **`ViceHUD Native v0.13.0 Active · Touchpad Left Swipe to open settings`** (localized automatically for Simplified/Traditional Chinese or custom `/data/vicehud/lang.ini`) confirms it is active.
 3. **Configure in-game**:
-   - **Offline Gamepad Menu**: Single-finger **left swipe on the DualSense touchpad** (`L1/R1` switch tabs, `D-Pad` navigate/adjust, `Triangle` reset defaults, `Circle` or left swipe to save & close). Includes **Bilingual Dialogue** (replaces the native bottom bar with a custom 2-line upward-stacking 4K bilingual bar), **Bilingual Bar Scale** (`0.70x–1.60x`), and **Bilingual Bottom Y** (`1650–2145`, default `2100` near the screen edge).
+   - **Offline Gamepad Menu**: Single-finger **left swipe on the DualSense touchpad** (`L1/R1` switch tabs, `D-Pad` navigate/adjust, `Triangle` reset defaults, `Circle` or left swipe to save & close). Open **General → Dialogue Subtitles >** to configure **Renderer** (`Native` / `Standalone 4K Bar`), **Language Mode** (`Translated` / `Original` / `Bilingual`), **Position** (`Bottom` / `Top below compass` / `Custom Y 120–2145`), **Story Behavior** (`Yield` / `Independent`), scale, line gap, tight backdrop (`01.003.001+`), and animation — with live 2-line preview! Under **Scrolling Lyrics**, choose **Song / Station Banner** (`Off / Cut-in / Always`).
    - **Optional LAN Web UI**: Open `http://<PS5-LAN-IP>:10271/` from any phone or PC on the same network (live `简体 / 繁體 / EN` toggle + runtime ASLR/DB/language status banner); changes hot-reload immediately and persist atomically to `/data/vicehud/config.ini`.
    - **NPC Pickup Sensitivity Tip**: Default `npc_min_gain = 0.045` favors nearby clear conversations to keep busy streets readable. Lower `npc_min_gain` (e.g., `0.015–0.025`) in the menu or Web UI to pick up more distant ambient pedestrians.
    - **Clean Unload**: Click **Safe Exit** in the Web UI or create an empty file `/data/vicehud/stop` to remove hooks and exit within 1 second.
@@ -88,13 +88,13 @@ Plugin ELF versions and subtitle database versions are managed independently:
 
 ### 1. Desktop Core & Regression Tests (Windows / Linux)
 
-- **Default offline test suite (18 CTest cases — matches GitHub Actions CI, no external database required)**:
+- **Default offline test suite (20 CTest cases — matches GitHub Actions CI, no external database required)**:
   ```bash
   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVICEHUD_LOCAL_CATALOG=OFF
   cmake --build build --config Release
   ctest --test-dir build -C Release --output-on-failure
   ```
-- **Full suite (21 CTest cases — adds local `local/vicehud.vhi` and adjacent Veyra `2026.12.7` dataset verification)**:
+- **Full suite (23 CTest cases — adds local `local/vicehud.vhi` and adjacent Veyra `2026.12.7` dataset verification)**:
   ```bash
   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVICEHUD_LOCAL_CATALOG=ON
   cmake --build build --config Release
