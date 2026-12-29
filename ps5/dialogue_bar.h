@@ -333,6 +333,23 @@ inline constexpr float kMenuChromeH          = kMenuRowsYOff + 16.0f + kMenuFoot
 inline constexpr float kMenuPitchRoomy       = 176.0f;
 inline constexpr float kMenuPitchCompact     = 144.0f;
 
+// Active module editing focus for menu layout collision handling (R5 R4-P1-01 & R4-P1-02).
+// Distinguishes the currently edited module (whose preview stays visible via temporary minimal avoidance)
+// from auxiliary previews (which hide cleanly on collision so Level-1 pages stay stably centered at (1920, 1080)).
+enum class MenuEditFocus : uint8_t {
+    None = 0,     // Level-1 General / NPC: all previews auxiliary -> menu stays centered (1920, 1080)
+    Lyrics = 1,   // Tab 1 (Lyrics): lyrics preview is active editing target (temporary horizontal avoidance)
+    Police = 2,   // Tab 2 (Police): police preview is active editing target (temporary horizontal avoidance)
+    Dialogue = 3, // Dialogue Submenu: dialogue preview is active editing target (temporary vertical avoidance)
+};
+
+inline MenuEditFocus resolve_menu_edit_focus(int active_tab, int submenu) noexcept {
+    if (submenu == 1) return MenuEditFocus::Dialogue;
+    if (active_tab == 1) return MenuEditFocus::Lyrics;
+    if (active_tab == 2) return MenuEditFocus::Police;
+    return MenuEditFocus::None;
+}
+
 // Module-focused live preview policy per menu page (R4 Section 7).
 // Guarantees the active editing module takes preview priority while non-relevant overlays stay out of the way.
 struct MenuPreviewPolicy {
@@ -517,10 +534,43 @@ struct MenuCardGeometry {
     int max_visible_rows = 10;
     bool allow_peek = true;
     bool placed_below_preview = false;
+    bool horizontal_avoidance_active = false;
     bool vertical_avoidance_active = false;
     bool show_police_preview = true;
     bool show_lyrics_preview = true;
+    bool show_dialogue_preview = false;
 };
+
+// Finds the horizontal X closest to target_x inside [kMenuSafeLeft, kMenuSafeRight] that holds
+// a card of width card_w without overlapping obstacle [obs_l, obs_r]. Returns false if no lane fits.
+inline bool find_closest_x_avoiding_obstacle(float obs_l, float obs_r,
+                                             float card_w, float target_x,
+                                             float& out_x) noexcept {
+    struct Span { float l; float r; };
+    Span cands[2] = {
+        {kMenuSafeLeft, std::floor(std::min(kMenuSafeRight, obs_l))},
+        {std::ceil(std::max(kMenuSafeLeft, obs_r)), kMenuSafeRight},
+    };
+    bool found = false;
+    float best_x = target_x;
+    float best_dist = 1e9f;
+    float best_span_w = -1.0f;
+    for (int i = 0; i < 2; ++i) {
+        const float sw = cands[i].r - cands[i].l;
+        if (sw + 0.5f < card_w) continue;
+        const float max_x = std::max(cands[i].l, cands[i].r - card_w);
+        const float cx = std::floor(std::clamp(target_x, cands[i].l, max_x));
+        const float dist = std::fabs(cx - target_x);
+        if (!found || dist < best_dist - 0.5f || (std::fabs(dist - best_dist) <= 0.5f && sw > best_span_w)) {
+            found = true;
+            best_x = cx;
+            best_dist = dist;
+            best_span_w = sw;
+        }
+    }
+    if (found) out_x = best_x;
+    return found;
+}
 
 inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
                                                    float police_x,
@@ -533,12 +583,15 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
                                                    DialoguePreviewBounds preview_bounds = {},
                                                    bool want_police_preview = true,
                                                    bool want_lyrics_preview = true,
-                                                   int active_tab = 0) noexcept {
+                                                   int active_tab = 0,
+                                                   MenuEditFocus edit_focus = MenuEditFocus::Dialogue) noexcept {
     MenuCardGeometry g{};
-    // Priority #1 (R4 P1): Main menu stays rock-solid centered at (1920, 1080) with stable width.
-    // Toggling lyrics, changing police font scale, or switching pages NEVER shifts the card horizontally.
+    // Default layout (R4 P1): stable width centered at X=1920, Y=1080.
+    // Temporary minimal avoidance activates ONLY for the currently edited module (R5 R4-P1-01 / R4-P1-02);
+    // leaving that module immediately restores exact (1920, 1080) centering!
     g.w = wide_menu ? kMenuCardWidthWide : kMenuCardWidthNormal;
-    g.x = std::floor((kStageWidth - g.w) * 0.5f);
+    const float center_x = std::floor((kStageWidth - g.w) * 0.5f);
+    g.x = center_x;
 
     // Exact horizontal obstacle spans (including hug-strip margins + side clearance)
     const float px = std::isfinite(police_x) ? std::clamp(police_x, 0.0f, kStageWidth) : 86.0f;
@@ -549,23 +602,47 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
     const float lyr_obs_l = std::max(0.0f, std::floor(lx - kMenuSideClearance));
     const float lyr_obs_r = std::min(kStageWidth, std::ceil(lx + kMenuLyricsPreviewW + kMenuSideClearance));
 
-    // Degrade any side preview that would collide with the fixed centered menu (never mutating user config).
+    auto spans_overlap = [](float a_l, float a_r, float b_l, float b_r) noexcept {
+        return (a_r > b_l) && (a_l < b_r);
+    };
+
     bool keep_pol = want_police_preview;
     bool keep_lyr = want_lyrics_preview;
-    const float menu_l = g.x;
-    const float menu_r = g.x + g.w;
-    if (keep_pol && (pol_obs_r > menu_l) && (pol_obs_l < menu_r)) {
+    const bool pol_hits_center = keep_pol && spans_overlap(pol_obs_l, pol_obs_r, center_x, center_x + g.w);
+    const bool lyr_hits_center = keep_lyr && spans_overlap(lyr_obs_l, lyr_obs_r, center_x, center_x + g.w);
+
+    if (edit_focus == MenuEditFocus::Lyrics && lyr_hits_center) {
+        // Actively editing Lyrics & lyrics collides with centered menu:
+        // 1. Hide auxiliary Police preview first; 2. Shift menu minimally so Lyrics preview stays visible!
         keep_pol = false;
-    }
-    if (keep_lyr && (lyr_obs_r > menu_l) && (lyr_obs_l < menu_r)) {
-        keep_lyr = false;
-    }
-    // If both surviving previews collide with each other, prioritize the currently edited module.
-    if (keep_pol && keep_lyr && (pol_obs_r > lyr_obs_l) && (pol_obs_l < lyr_obs_r)) {
-        if (active_tab == 1) {
-            keep_pol = false;
+        float shifted_x = center_x;
+        if (find_closest_x_avoiding_obstacle(lyr_obs_l, lyr_obs_r, g.w, center_x, shifted_x)) {
+            g.x = shifted_x;
+            g.horizontal_avoidance_active = true;
+            keep_lyr = true;
         } else {
             keep_lyr = false;
+        }
+    } else if (edit_focus == MenuEditFocus::Police && pol_hits_center) {
+        // Actively editing Police & police strip collides with centered menu:
+        // 1. Hide auxiliary Lyrics preview first; 2. Shift menu minimally so Police preview stays visible!
+        keep_lyr = false;
+        float shifted_x = center_x;
+        if (find_closest_x_avoiding_obstacle(pol_obs_l, pol_obs_r, g.w, center_x, shifted_x)) {
+            g.x = shifted_x;
+            g.horizontal_avoidance_active = true;
+            keep_pol = true;
+        } else {
+            keep_pol = false;
+        }
+    } else {
+        // Non-colliding active module OR auxiliary previews (Tab 0 General / Tab 3 NPC / Dialogue Submenu):
+        // Keep menu rock-solid centered at X=1920 and degrade only colliding auxiliary previews.
+        if (pol_hits_center) keep_pol = false;
+        if (lyr_hits_center) keep_lyr = false;
+        if (keep_pol && keep_lyr && spans_overlap(pol_obs_l, pol_obs_r, lyr_obs_l, lyr_obs_r)) {
+            if (active_tab == 1) keep_pol = false;
+            else keep_lyr = false;
         }
     }
     g.show_police_preview = keep_pol;
@@ -591,6 +668,7 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
         g.h = full_roomy_h;
         g.y = center_y;
         g.vertical_avoidance_active = false;
+        g.show_dialogue_preview = false;
         return g;
     }
 
@@ -618,11 +696,27 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
         g.y = center_y;
         g.placed_below_preview = centered_clear_below;
         g.vertical_avoidance_active = false;
+        g.show_dialogue_preview = true;
         return g;
     }
 
-    // Temporary vertical collision avoidance when preview (e.g. Custom Y=900) intrudes into centered card.
-    // Leaving the colliding Y or switching presets automatically restores exact (1920, 1080) centering above!
+    // On Level-1 pages (edit_focus != Dialogue), dialogue preview is auxiliary (R5 R4-P1-02):
+    // Hide the colliding auxiliary dialogue preview so saved Custom Y NEVER keeps Level-1 menu off-center!
+    if (edit_focus != MenuEditFocus::Dialogue) {
+        g.blocks_used = desired_blocks;
+        g.row_pitch = kMenuPitchRoomy;
+        g.max_visible_rows = std::min(10, g.blocks_used * 2);
+        g.allow_peek = has_peek_next;
+        g.h = full_roomy_h;
+        g.y = center_y;
+        g.vertical_avoidance_active = false;
+        g.show_dialogue_preview = false;
+        return g;
+    }
+
+    // Inside Dialogue Submenu (edit_focus == Dialogue): temporary vertical collision avoidance keeps
+    // the edited dialogue preview visible at its real Custom Y without overlapping the submenu!
+    g.show_dialogue_preview = true;
     g.vertical_avoidance_active = true;
     const float zone_a_top = kMenuSafeTop;
     const float zone_a_bot = std::max(zone_a_top, std::floor(preview_bounds.top - kMenuPreviewClearance));

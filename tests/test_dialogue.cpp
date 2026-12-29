@@ -1070,9 +1070,11 @@ void test_12_r3_p201_horizontal_menu_degradation() {
                (mg.x + mg.w <= lyr_l - kMenuSideClearance + 0.5f);
     };
 
-    // 12A. Exact R2 review reproduction under R4 centered invariant:
+    // 12A. Exact R2 review reproduction under R5 edit-focus model:
     //      police_x=86, police_font_scale=2.0 (strip_w=1456 -> right 1596), lyrics_x=2000 (left 1964)
-    //      Main menu MUST stay centered at X=1920 with full width; colliding side previews degrade cleanly with ZERO overlap!
+    //      - Tab 0 (General, focus=None): menu stays centered at X=1920, colliding auxiliary previews hide.
+    //      - Tab 1 (Lyrics, focus=Lyrics): hides auxiliary Police, shifts minimally left, KEEPS Lyrics preview visible!
+    //      - Tab 2 (Police, focus=Police): hides auxiliary Lyrics, shifts minimally right, KEEPS Police preview visible!
     {
         ViceConfig cfg;
         cfg.police_x = 86.0f;
@@ -1085,33 +1087,45 @@ void test_12_r3_p201_horizontal_menu_degradation() {
 
         for (bool wide : {false, true}) {
             const float expected_w = wide ? kMenuCardWidthWide : kMenuCardWidthNormal;
-            for (int tab : {0, 1, 2}) {
-                auto mg = compute_menu_card_geometry(wide, cfg.police_x, pw, cfg.lyrics_x, 10, false, false,
-                                                     DialogueAnchor::Bottom, {}, true, true, tab);
-                const float cx = mg.x + mg.w * 0.5f;
-                check(std::fabs(cx - 1920.0f) < 0.5f && std::fabs(mg.w - expected_w) < 0.5f,
-                      "R2-P2-01/R4 repro: main menu stays rock-solid centered at X=1920 with stable width");
-                check(!mg.show_police_preview && !mg.show_lyrics_preview,
-                      "R2-P2-01/R4 repro: both colliding previews degrade cleanly rather than pushing menu off-center");
-                check(police_clear(mg, cfg.police_x, pw) && lyrics_clear(mg, cfg.lyrics_x),
-                      "R2-P2-01/R4 repro: zero horizontal overlap with any visible preview");
-            }
+            // Tab 0 (General): centered, auxiliary previews hide cleanly
+            auto mg_gen = compute_menu_card_geometry(wide, cfg.police_x, pw, cfg.lyrics_x, 10, false, false,
+                                                     DialogueAnchor::Bottom, {}, true, true, 0, MenuEditFocus::None);
+            check(std::fabs(mg_gen.x + mg_gen.w * 0.5f - 1920.0f) < 0.5f &&
+                      std::fabs(mg_gen.w - expected_w) < 0.5f &&
+                      !mg_gen.show_police_preview && !mg_gen.show_lyrics_preview &&
+                      !mg_gen.horizontal_avoidance_active,
+                  "R2-P2-01/R5 repro (General): stays centered at X=1920, hides colliding auxiliary previews");
 
-            // Asymmetric collisions: ONLY police collides (scale=2.0, default lyrics_x=2480) -> lyrics stays visible!
+            // Tab 1 (Lyrics): hides auxiliary Police, keeps Lyrics visible with minimal left shift & zero overlap
+            auto mg_lyr = compute_menu_card_geometry(wide, cfg.police_x, pw, cfg.lyrics_x, 10, false, false,
+                                                     DialogueAnchor::Bottom, {}, true, true, 1, MenuEditFocus::Lyrics);
+            check(!mg_lyr.show_police_preview && mg_lyr.show_lyrics_preview &&
+                      mg_lyr.horizontal_avoidance_active && std::fabs(mg_lyr.w - expected_w) < 0.5f &&
+                      lyrics_clear(mg_lyr, cfg.lyrics_x),
+                  "R2-P2-01/R5 repro (Lyrics tab): keeps edited Lyrics preview visible via minimal avoidance");
+
+            // Tab 2 (Police): hides auxiliary Lyrics, keeps Police visible with minimal right shift & zero overlap
+            auto mg_pol = compute_menu_card_geometry(wide, cfg.police_x, pw, cfg.lyrics_x, 10, false, false,
+                                                     DialogueAnchor::Bottom, {}, true, true, 2, MenuEditFocus::Police);
+            check(mg_pol.show_police_preview && !mg_pol.show_lyrics_preview &&
+                      mg_pol.horizontal_avoidance_active && std::fabs(mg_pol.w - expected_w) < 0.5f &&
+                      police_clear(mg_pol, cfg.police_x, pw),
+                  "R2-P2-01/R5 repro (Police tab): keeps edited Police preview visible via minimal avoidance");
+
+            // Asymmetric collisions on Tab 0 (General, focus=None): only colliding auxiliary preview hides
             auto mg_pol_hit = compute_menu_card_geometry(wide, 86.0f, pw, 2480.0f, 10, false, false,
-                                                         DialogueAnchor::Bottom, {}, true, true, 1);
+                                                         DialogueAnchor::Bottom, {}, true, true, 0, MenuEditFocus::None);
             check(!mg_pol_hit.show_police_preview && mg_pol_hit.show_lyrics_preview &&
                       std::fabs(mg_pol_hit.x + mg_pol_hit.w * 0.5f - 1920.0f) < 0.5f &&
                       lyrics_clear(mg_pol_hit, 2480.0f),
-                  "R2-P2-01/R4 asymmetric: colliding police degrades while clear lyrics stays visible & menu centered");
+                  "R2-P2-01/R5 asymmetric (General): colliding auxiliary police hides, clear lyrics stays & menu centered");
 
-            // Asymmetric collisions: ONLY lyrics collides (default police scale=1.0, lyrics_x=2000) -> police stays visible!
             auto mg_lyr_hit = compute_menu_card_geometry(wide, 86.0f, 728.0f, 2000.0f, 10, false, false,
-                                                         DialogueAnchor::Bottom, {}, true, true, 2);
+                                                         DialogueAnchor::Bottom, {}, true, true, 0, MenuEditFocus::None);
             check(mg_lyr_hit.show_police_preview && !mg_lyr_hit.show_lyrics_preview &&
                       std::fabs(mg_lyr_hit.x + mg_lyr_hit.w * 0.5f - 1920.0f) < 0.5f &&
                       police_clear(mg_lyr_hit, 86.0f, 728.0f),
-                  "R2-P2-01/R4 asymmetric: colliding lyrics degrades while clear police stays visible & menu centered");
+                  "R2-P2-01/R5 asymmetric (General): colliding auxiliary lyrics hides, clear police stays & menu centered");
         }
         // Real user config MUST remain untouched
         check(std::fabs(cfg.police_x - 86.0f) < 1e-3f && std::fabs(cfg.police_font_scale - 2.0f) < 1e-3f &&
@@ -1123,12 +1137,12 @@ void test_12_r3_p201_horizontal_menu_degradation() {
     {
         for (bool wide : {false, true}) {
             auto mg = compute_menu_card_geometry(wide, 86.0f, 728.0f, 2480.0f, 10, false, true,
-                                                 DialogueAnchor::Bottom, {}, true, true, 0);
+                                                 DialogueAnchor::Bottom, {}, true, true, 0, MenuEditFocus::None);
             check(std::fabs(mg.x + mg.w * 0.5f - 1920.0f) < 0.5f &&
                       std::fabs(mg.y + mg.h * 0.5f - 1080.0f) < 0.5f,
                   "R2-P2-01/R4 default: exact screen center (1920, 1080)");
-            check(mg.show_police_preview && mg.show_lyrics_preview,
-                  "R2-P2-01 default: both left & right previews kept when clear of centered menu");
+            check(mg.show_police_preview && mg.show_lyrics_preview && mg.show_dialogue_preview,
+                  "R2-P2-01 default: left, right & non-colliding bottom previews kept when clear of centered menu");
             check(police_clear(mg, 86.0f, 728.0f) && lyrics_clear(mg, 2480.0f),
                   "R2-P2-01 default: full side clearances respected");
         }
@@ -1137,6 +1151,7 @@ void test_12_r3_p201_horizontal_menu_degradation() {
     // 12C. Full combinatorial sweep: 6 police_x x 5 scales x 5 lyrics_x x 2 menu widths x 4 preview toggle states x 3 tabs = 3,600 cases!
     size_t hcases = 0;
     size_t degraded_cases = 0;
+    size_t shifted_cases = 0;
     const float pxs[]     = {20.f, 86.f, 400.f, 900.f, 1400.f, 1800.f};
     const float pscales[] = {0.8f, 1.0f, 1.5f, 2.0f, 2.5f};
     const float lxs[]     = {1400.f, 1800.f, 2000.f, 2480.f, 3000.f};
@@ -1152,13 +1167,31 @@ void test_12_r3_p201_horizontal_menu_degradation() {
                         const bool want_pol = (mask & 1) != 0;
                         const bool want_lyr = (mask & 2) != 0;
                         for (int tab : {0, 1, 2}) {
+                            const auto focus = resolve_menu_edit_focus(tab, 0);
                             auto mg = compute_menu_card_geometry(wide, px, pw, lx, 10, false, false,
-                                                                 DialogueAnchor::Bottom, {}, want_pol, want_lyr, tab);
+                                                                 DialogueAnchor::Bottom, {}, want_pol, want_lyr, tab, focus);
                             check(mg.x >= kMenuSafeLeft - 0.5f && mg.x + mg.w <= kMenuSafeRight + 0.5f,
                                   "R2-P2-01 sweep: card strictly inside safe horizontal bounds");
-                            check(std::fabs(mg.x + mg.w * 0.5f - 1920.0f) < 0.5f &&
-                                      std::fabs(mg.w - expected_w) < 0.5f && mg.w >= min_w - 0.5f,
-                                  "R2-P2-01/R4 sweep: menu stays stably centered with readable width");
+                            check(std::fabs(mg.w - expected_w) < 0.5f && mg.w >= min_w - 0.5f,
+                                  "R2-P2-01/R5 sweep: menu always keeps stable readable width");
+                            if (!mg.horizontal_avoidance_active) {
+                                check(std::fabs(mg.x + mg.w * 0.5f - 1920.0f) < 0.5f,
+                                      "R2-P2-01/R5 sweep: centered at X=1920 whenever horizontal avoidance inactive");
+                            } else {
+                                ++shifted_cases;
+                            }
+                            if (focus == MenuEditFocus::None) {
+                                check(!mg.horizontal_avoidance_active && std::fabs(mg.x + mg.w * 0.5f - 1920.0f) < 0.5f,
+                                      "R2-P2-01/R5 sweep: Tab 0 General NEVER shifts off center");
+                            }
+                            if (focus == MenuEditFocus::Lyrics && want_lyr) {
+                                check(mg.show_lyrics_preview,
+                                      "R2-P2-01/R5 sweep: edited Lyrics preview stays visible across ALL legal coordinates");
+                            }
+                            if (focus == MenuEditFocus::Police && want_pol) {
+                                check(mg.show_police_preview,
+                                      "R2-P2-01/R5 sweep: edited Police preview stays visible across ALL legal coordinates");
+                            }
                             if (!want_pol) check(!mg.show_police_preview, "R2-P2-01 sweep: respects disabled police preview");
                             if (!want_lyr) check(!mg.show_lyrics_preview, "R2-P2-01 sweep: respects disabled lyrics preview");
                             check(police_clear(mg, px, pw), "R2-P2-01 sweep: zero overlap with kept police preview");
@@ -1173,15 +1206,21 @@ void test_12_r3_p201_horizontal_menu_degradation() {
             }
         }
     }
-    check(hcases == 3600u && degraded_cases > 0u, "R2-P2-01 sweep: verified 3,600 combinations including active degradation");
+    check(hcases == 3600u && degraded_cases > 0u && shifted_cases > 0u,
+          "R2-P2-01/R5 sweep: verified 3,600 combinations with active-module preservation & auxiliary degradation");
 
-    // 12D. Single centered-collision check + lane helper sanity check
+    // 12D. Single centered-collision check (None vs Police focus) + lane helper sanity check
     {
-        auto mg = compute_menu_card_geometry(true, 1100.0f, 1600.0f, 2480.0f, 10, false, false,
-                                             DialogueAnchor::Bottom, {}, true, false, 2);
-        check(!mg.show_police_preview && std::fabs(mg.x + mg.w * 0.5f - 1920.0f) < 0.5f &&
-                  mg.w >= kMenuMinWidthWide - 0.5f,
-              "R2-P2-01/R4: obstacle overlapping center degrades cleanly while menu stays centered");
+        auto mg_gen = compute_menu_card_geometry(true, 1100.0f, 1600.0f, 2480.0f, 10, false, false,
+                                                 DialogueAnchor::Bottom, {}, true, false, 0, MenuEditFocus::None);
+        check(!mg_gen.show_police_preview && std::fabs(mg_gen.x + mg_gen.w * 0.5f - 1920.0f) < 0.5f &&
+                  mg_gen.w >= kMenuMinWidthWide - 0.5f,
+              "R2-P2-01/R5: auxiliary obstacle overlapping center hides while Tab 0 stays centered");
+        auto mg_pol = compute_menu_card_geometry(true, 1100.0f, 1500.0f, 2480.0f, 10, false, false,
+                                                 DialogueAnchor::Bottom, {}, true, false, 2, MenuEditFocus::Police);
+        check(mg_pol.show_police_preview && mg_pol.horizontal_avoidance_active &&
+                  police_clear(mg_pol, 1100.0f, 1500.0f) && mg_pol.w >= kMenuMinWidthWide - 0.5f,
+              "R2-P2-01/R5: active Police tab avoids center-overlapping police strip and keeps it visible");
         auto lane = find_widest_horizontal_lane(true, 900.0f, 3000.0f, false, 0.0f, 0.0f);
         check(std::fabs(lane.width() - (900.0f - kMenuSafeLeft)) < 1.0f && lane.width() < kMenuMinWidthWide,
               "R2-P2-01: find_widest_horizontal_lane identifies sub-minimum lanes accurately");
@@ -1355,14 +1394,24 @@ void test_14_r4_centered_menu_and_preview_policy() {
               "R4 14B: toggling lyrics produces 0px menu shift");
     }
 
-    // 14C. Changing police font scale across [0.80x..2.50x] causes ZERO menu movement!
+    // 14C. Changing police font scale on Tab 0 (General) causes ZERO menu movement;
+    //      on Tab 2 (Police), non-colliding scales stay centered while large colliding scales keep Police preview visible!
     for (float sc : {0.8f, 1.0f, 1.3f, 1.6f, 2.0f, 2.5f}) {
         const float pw = std::min(1500.0f, 728.0f * std::max(1.0f, sc));
-        auto mg = compute_menu_card_geometry(false, 86.0f, pw, 2480.0f, 5, false, false,
-                                             DialogueAnchor::Bottom, {}, true, true, 2);
-        check(std::fabs(mg.x + mg.w * 0.5f - 1920.0f) < 0.5f &&
-                  std::fabs(mg.y + mg.h * 0.5f - 1080.0f) < 0.5f,
-              "R4 14C: police font scale never moves centered menu");
+        auto mg0 = compute_menu_card_geometry(false, 86.0f, pw, 2480.0f, 4, false, false,
+                                              DialogueAnchor::Bottom, {}, true, true, 0, MenuEditFocus::None);
+        check(std::fabs(mg0.x + mg0.w * 0.5f - 1920.0f) < 0.5f &&
+                  std::fabs(mg0.y + mg0.h * 0.5f - 1080.0f) < 0.5f,
+              "R4/R5 14C: police font scale never moves Tab 0 General centered menu");
+
+        auto mg2 = compute_menu_card_geometry(false, 86.0f, pw, 2480.0f, 5, false, false,
+                                              DialogueAnchor::Bottom, {}, true, true, 2, MenuEditFocus::Police);
+        check(mg2.show_police_preview && std::fabs(mg2.y + mg2.h * 0.5f - 1080.0f) < 0.5f,
+              "R4/R5 14C: Tab 2 Police always keeps edited Police preview visible");
+        if (sc <= 1.6f) {
+            check(std::fabs(mg2.x + mg2.w * 0.5f - 1920.0f) < 0.5f && !mg2.horizontal_avoidance_active,
+                  "R4/R5 14C: non-colliding police scale keeps Tab 2 centered at 1920");
+        }
     }
 
     // 14D. Temporary avoidance on Custom Y=900, then immediate return to exact center (1920, 1080) once cleared
@@ -1699,6 +1748,348 @@ void test_16_r4_banner_reload_dynamic_desc_and_lang_ini() {
     }
 }
 
+// R5 R4-P1-01: Active editing module preview preservation (controller + layout combined integration test)
+void test_17_r5_p101_active_module_preview_preservation() {
+    using namespace vicehud_dialogue;
+    using namespace vicehud_bar;
+    using namespace vicehud_menu;
+    using namespace vicehud_lang;
+
+    auto police_clear = [](const MenuCardGeometry& mg, float px, float pw) {
+        if (!mg.show_police_preview) return true;
+        return (mg.x >= px + pw + 18.0f + kMenuSideClearance - 0.5f) ||
+               (mg.x + mg.w <= px - 14.0f - kMenuSideClearance + 0.5f);
+    };
+    auto lyrics_clear = [](const MenuCardGeometry& mg, float lx) {
+        if (!mg.show_lyrics_preview) return true;
+        return (mg.x >= lx + kMenuLyricsPreviewW + kMenuSideClearance - 0.5f) ||
+               (mg.x + mg.w <= lx - kMenuSideClearance + 0.5f);
+    };
+
+    auto eval_layout = [&](const NativeMenuController& ctrl, const ViceConfig& cfg, const ViceLang& L) {
+        const auto ms = ctrl.build_view(cfg, L, true);
+        const auto eff = cfg.effective_dialogue(true, true);
+        const auto pol = resolve_menu_preview_policy(ms.tab, ms.submenu, cfg.enabled, cfg.lyrics_enabled, eff.use_standalone_bar());
+        const auto focus = resolve_menu_edit_focus(ms.tab, ms.submenu);
+        const float pw = std::min(1500.0f, 728.0f * std::max(1.0f, cfg.police_font_scale));
+        return compute_menu_card_geometry(L.wide_menu, cfg.police_x, pw, cfg.lyrics_x,
+                                          ms.visible_count, ms.has_peek_next, pol.want_dialogue,
+                                          eff.effective_anchor, {}, pol.want_police, pol.want_lyrics, ms.tab, focus);
+    };
+
+    // 17A. Lyrics tab across X = 2480 / 2460 / 2440 / 2000 for BOTH normal (zh-Hans) & wide (en) menus
+    for (auto preset : {LangPreset::ZhHans, LangPreset::En}) {
+        const auto L = ViceLang::make_preset(preset);
+        ViceConfig cfg;
+        cfg.menu_combo = 4;
+        NativeMenuController ctrl;
+        uint64_t t = 1000;
+        auto tap = [&](uint32_t btns) {
+            PadSample ps{}; ps.connected = true; ps.buttons = btns;
+            t += 400; ctrl.update(ps, true, cfg, L, t, true);
+            ps.buttons = 0; t += 400; ctrl.update(ps, true, cfg, L, t, true);
+        };
+        {
+            PadSample ps{}; ps.connected = true; ps.buttons = VH_BTN_L1 | VH_BTN_R1 | VH_BTN_DOWN;
+            t += 400; ctrl.update(ps, true, cfg, L, t, true);
+            t += 400; ctrl.update(ps, true, cfg, L, t, true);
+            ps.buttons = 0; t += 400; ctrl.update(ps, true, cfg, L, t, true);
+        }
+        tap(VH_BTN_R1); // Tab 1 (Lyrics)
+        check(ctrl.build_view(cfg, L, true).tab == 1, "R5 17A: on Tab 1 Lyrics");
+
+        for (float lx : {2480.0f, 2460.0f, 2440.0f, 2000.0f}) {
+            cfg.lyrics_x = lx;
+            auto mg = eval_layout(ctrl, cfg, L);
+            check(mg.show_lyrics_preview && lyrics_clear(mg, lx),
+                  "R5 17A: Lyrics preview stays visible with zero overlap across 2480/2460/2440/2000");
+            check(mg.x >= kMenuSafeLeft - 0.5f && mg.x + mg.w <= kMenuSafeRight + 0.5f,
+                  "R5 17A: shifted menu stays inside safe bounds");
+            check(std::fabs(cfg.lyrics_x - lx) < 1e-3f, "R5 17A: real user lyrics_x never mutated");
+            if (lx == 2480.0f || (!L.wide_menu && lx == 2460.0f)) {
+                check(!mg.horizontal_avoidance_active && std::fabs(mg.x + mg.w * 0.5f - 1920.0f) < 0.5f,
+                      "R5 17A: non-colliding lyrics_x keeps menu centered at 1920");
+            } else {
+                check(mg.horizontal_avoidance_active && !mg.show_police_preview,
+                      "R5 17A: colliding lyrics_x hides auxiliary police and applies temporary minimal avoidance");
+            }
+        }
+
+        // Leave Lyrics tab -> back to Tab 0 (General) with lyrics_x still at 2000 -> MUST restore exact center (1920, 1080)!
+        tap(VH_BTN_L1);
+        auto mg_back = eval_layout(ctrl, cfg, L);
+        check(!mg_back.horizontal_avoidance_active &&
+                  std::fabs(mg_back.x + mg_back.w * 0.5f - 1920.0f) < 0.5f &&
+                  std::fabs(mg_back.y + mg_back.h * 0.5f - 1080.0f) < 0.5f &&
+                  !mg_back.show_lyrics_preview,
+              "R5 17A: exiting Lyrics tab restores exact (1920, 1080) center and hides colliding auxiliary lyrics");
+    }
+
+    // 17B. Police tab across font_scale = 1.0 / 1.5 / 1.8 / 2.0 / 2.5 (police_x=86) for normal & wide menus
+    for (auto preset : {LangPreset::ZhHans, LangPreset::En}) {
+        const auto L = ViceLang::make_preset(preset);
+        ViceConfig cfg;
+        cfg.menu_combo = 4;
+        cfg.police_x = 86.0f;
+        cfg.lyrics_x = 2480.0f;
+        NativeMenuController ctrl;
+        uint64_t t = 1000;
+        auto tap = [&](uint32_t btns) {
+            PadSample ps{}; ps.connected = true; ps.buttons = btns;
+            t += 400; ctrl.update(ps, true, cfg, L, t, true);
+            ps.buttons = 0; t += 400; ctrl.update(ps, true, cfg, L, t, true);
+        };
+        {
+            PadSample ps{}; ps.connected = true; ps.buttons = VH_BTN_L1 | VH_BTN_R1 | VH_BTN_DOWN;
+            t += 400; ctrl.update(ps, true, cfg, L, t, true);
+            t += 400; ctrl.update(ps, true, cfg, L, t, true);
+            ps.buttons = 0; t += 400; ctrl.update(ps, true, cfg, L, t, true);
+        }
+        tap(VH_BTN_R1); // Tab 1
+        tap(VH_BTN_R1); // Tab 2 (Police)
+        check(ctrl.build_view(cfg, L, true).tab == 2, "R5 17B: on Tab 2 Police");
+
+        for (float sc : {1.0f, 1.5f, 1.8f, 2.0f, 2.5f}) {
+            cfg.police_font_scale = sc;
+            const float pw = std::min(1500.0f, 728.0f * std::max(1.0f, sc));
+            auto mg = eval_layout(ctrl, cfg, L);
+            check(mg.show_police_preview && police_clear(mg, cfg.police_x, pw),
+                  "R5 17B: Police preview stays visible with zero overlap across 1.0/1.5/1.8/2.0/2.5");
+            check(std::fabs(cfg.police_font_scale - sc) < 1e-3f, "R5 17B: real police_font_scale never mutated");
+            if (sc <= 1.5f) {
+                check(!mg.horizontal_avoidance_active && std::fabs(mg.x + mg.w * 0.5f - 1920.0f) < 0.5f,
+                      "R5 17B: non-colliding police scale keeps menu centered at 1920");
+            } else {
+                check(mg.horizontal_avoidance_active && !mg.show_lyrics_preview,
+                      "R5 17B: colliding police scale (1.8/2.0/2.5) hides auxiliary lyrics and shifts minimally right");
+            }
+        }
+
+        // Leave Police tab -> back to Tab 0 (General) with scale=2.5 -> MUST restore exact (1920, 1080) center!
+        tap(VH_BTN_L1); tap(VH_BTN_L1);
+        auto mg_gen = eval_layout(ctrl, cfg, L);
+        check(!mg_gen.horizontal_avoidance_active &&
+                  std::fabs(mg_gen.x + mg_gen.w * 0.5f - 1920.0f) < 0.5f &&
+                  std::fabs(mg_gen.y + mg_gen.h * 0.5f - 1080.0f) < 0.5f &&
+                  !mg_gen.show_police_preview && mg_gen.show_lyrics_preview,
+              "R5 17B: returning to Tab 0 General restores exact (1920, 1080) center & hides colliding auxiliary police");
+    }
+}
+
+// R5 R4-P1-02: Real controller cross-page transitions with Custom Y=900
+// Ensures saved Custom Y NEVER keeps Level-1 General/NPC menus off-center!
+void test_18_r5_p102_custom_y_cross_page_centering() {
+    using namespace vicehud_dialogue;
+    using namespace vicehud_bar;
+    using namespace vicehud_menu;
+    using namespace vicehud_lang;
+
+    const auto L = ViceLang::make_preset(LangPreset::ZhHans);
+    ViceConfig cfg;
+    cfg.menu_combo = 4;
+    cfg.dialogue_renderer = "custom";
+    cfg.dialogue_pos_preset = "custom";
+    cfg.dialogue_bar_y = 900.0f;
+    cfg.clamp_all();
+
+    NativeMenuController ctrl;
+    uint64_t t = 1000;
+    auto tap = [&](uint32_t btns) {
+        PadSample ps{}; ps.connected = true; ps.buttons = btns;
+        t += 400; ctrl.update(ps, true, cfg, L, t, true);
+        ps.buttons = 0; t += 400; ctrl.update(ps, true, cfg, L, t, true);
+    };
+    auto eval_page = [&]() {
+        const auto ms = ctrl.build_view(cfg, L, true);
+        const auto eff = cfg.effective_dialogue(true, true);
+        const auto pol = resolve_menu_preview_policy(ms.tab, ms.submenu, cfg.enabled, cfg.lyrics_enabled, eff.use_standalone_bar());
+        const auto focus = resolve_menu_edit_focus(ms.tab, ms.submenu);
+        DialoguePreviewBounds pb{};
+        if (pol.want_dialogue) {
+            bool vis[2] = {true, true};
+            float hs[2] = {91.0f, 91.0f};
+            auto lay = solve_dialogue_bar_layout(eff.effective_anchor, eff.effective_y,
+                                                 cfg.bilingual_font_scale, cfg.bilingual_line_gap, vis, hs);
+            pb = compute_dialogue_preview_bounds(lay, vis, hs, eff.backdrop_effective);
+        }
+        const float pw = std::min(1500.0f, 728.0f * std::max(1.0f, cfg.police_font_scale));
+        return compute_menu_card_geometry(L.wide_menu, cfg.police_x, pw, cfg.lyrics_x,
+                                          ms.visible_count, ms.has_peek_next, pol.want_dialogue,
+                                          eff.effective_anchor, pb, pol.want_police, pol.want_lyrics, ms.tab, focus);
+    };
+
+    // 1. Open menu directly with saved dialogue_bar_y=900 -> Tab 0 General MUST start at exact (1920, 1080)!
+    {
+        PadSample ps{}; ps.connected = true; ps.buttons = VH_BTN_L1 | VH_BTN_R1 | VH_BTN_DOWN;
+        t += 400; ctrl.update(ps, true, cfg, L, t, true);
+        t += 400; ctrl.update(ps, true, cfg, L, t, true);
+        ps.buttons = 0; t += 400; ctrl.update(ps, true, cfg, L, t, true);
+    }
+    auto mg_open = eval_page();
+    check(std::fabs(mg_open.x + mg_open.w * 0.5f - 1920.0f) < 0.5f &&
+              std::fabs(mg_open.y + mg_open.h * 0.5f - 1080.0f) < 0.5f &&
+              !mg_open.vertical_avoidance_active && !mg_open.show_dialogue_preview,
+          "R5 18: opening menu on Tab 0 General with saved Custom Y=900 stays exact (1920, 1080) & hides colliding auxiliary preview");
+
+    // 2. Enter Dialogue Submenu -> move to row 5 (Custom Pos Y) -> temporary vertical avoidance keeps Y=900 preview visible!
+    tap(VH_BTN_DOWN);  // row 1: Dialogue Subtitles
+    tap(VH_BTN_CROSS); // enter submenu
+    for (int k = 0; k < 5; ++k) tap(VH_BTN_DOWN); // row 5: Custom Pos Y
+    check(ctrl.current_submenu() == kSubmenuDialogue && ctrl.build_view(cfg, L, true).row == 5, "R5 18: on sub row 5");
+    auto mg_sub_y = eval_page();
+    check(mg_sub_y.vertical_avoidance_active && mg_sub_y.show_dialogue_preview &&
+              std::fabs(mg_sub_y.x + mg_sub_y.w * 0.5f - 1920.0f) < 0.5f,
+          "R5 18: Dialogue Submenu row 5 engages temporary vertical avoidance with Y=900 preview visible");
+
+    // 3. Move to row 6 (Line Gap) inside Dialogue Submenu -> dialogue preview stays visible with 0 overlap!
+    tap(VH_BTN_DOWN);
+    auto mg_sub_gap = eval_page();
+    check(mg_sub_gap.vertical_avoidance_active && mg_sub_gap.show_dialogue_preview,
+          "R5 18: Dialogue Submenu row 6 keeps dialogue preview visible while editing dialogue bar");
+
+    // 4. Press CIRCLE to return to Tab 0 General -> MUST restore exact center (1920, 1080) immediately!
+    tap(VH_BTN_CIRCLE);
+    auto v_back = ctrl.build_view(cfg, L, true);
+    check(ctrl.is_open() && !v_back.in_submenu && v_back.tab == 0 && v_back.row == 1,
+          "R5 18: Circle returned to Tab 0 General row 1");
+    auto mg_back = eval_page();
+    check(std::fabs(mg_back.x + mg_back.w * 0.5f - 1920.0f) < 0.5f &&
+              std::fabs(mg_back.y + mg_back.h * 0.5f - 1080.0f) < 0.5f &&
+              !mg_back.vertical_avoidance_active && !mg_back.show_dialogue_preview &&
+              std::fabs(cfg.dialogue_bar_y - 900.0f) < 1e-3f,
+          "R5 18: returning to Tab 0 General restores exact (1920, 1080) without mutating real dialogue_bar_y=900");
+
+    // 5. Cycle through Tab 1 (Lyrics), Tab 2 (Police), Tab 3 (NPC) -> ALL stay at exact (1920, 1080)!
+    for (int expect_tab : {1, 2, 3}) {
+        tap(VH_BTN_R1);
+        check(ctrl.build_view(cfg, L, true).tab == expect_tab, "R5 18: cycled tab");
+        auto mg_t = eval_page();
+        check(std::fabs(mg_t.x + mg_t.w * 0.5f - 1920.0f) < 0.5f &&
+                  std::fabs(mg_t.y + mg_t.h * 0.5f - 1080.0f) < 0.5f &&
+                  !mg_t.vertical_avoidance_active && !mg_t.show_dialogue_preview,
+              "R5 18: all Level-1 tabs stay centered at (1920, 1080) with saved Custom Y=900");
+    }
+
+    // 6. When saved position does NOT collide (e.g. Top Y=150), Tab 0 General & Tab 3 NPC stay centered AND show auxiliary dialogue!
+    cfg.dialogue_pos_preset = "top";
+    cfg.clamp_all();
+    auto mg_npc_top = eval_page();
+    check(std::fabs(mg_npc_top.y + mg_npc_top.h * 0.5f - 1080.0f) < 0.5f &&
+              !mg_npc_top.vertical_avoidance_active && mg_npc_top.show_dialogue_preview,
+          "R5 18: non-colliding Top preset keeps auxiliary dialogue visible on centered Tab 3");
+}
+
+// R5 R4-P2-01: Exclusive Triangle reset — eliminates conflict with held direction key-repeat & simultaneous CROSS
+void test_19_r5_p201_triangle_repeat_conflict() {
+    using namespace vicehud_menu;
+    using namespace vicehud_lang;
+    using namespace vicehud_html;
+
+    const auto L = ViceLang::make_preset(LangPreset::ZhHans);
+    ViceConfig cfg;
+    cfg.menu_combo = 4;
+    cfg.lyrics_y = 600.0f;         // sentinel other option (must remain untouched)
+    cfg.police_font_scale = 1.4f;  // sentinel other tab option (must remain untouched)
+    cfg.bilingual_line_gap = 18.0f;// sentinel submenu option (must remain untouched)
+    cfg.clamp_all();
+
+    NativeMenuController ctrl;
+    uint64_t t = 1000;
+    auto send = [&](uint32_t btns, uint64_t dt = 100ULL, bool supports_bg = true) {
+        PadSample ps{};
+        ps.connected = true;
+        ps.buttons = btns;
+        t += dt;
+        return ctrl.update(ps, true, cfg, L, t, supports_bg);
+    };
+    auto tap = [&](uint32_t btns, bool supports_bg = true) {
+        auto o = send(btns, 400ULL, supports_bg);
+        send(0u, 100ULL, supports_bg);
+        return o;
+    };
+
+    // Open menu -> Tab 1 (Lyrics) -> row 8 (Lyrics Pos X, default 2480)
+    send(VH_BTN_L1 | VH_BTN_R1 | VH_BTN_DOWN, 400ULL);
+    send(VH_BTN_L1 | VH_BTN_R1 | VH_BTN_DOWN, 400ULL);
+    send(0u, 100ULL);
+    tap(VH_BTN_R1);
+    for (int k = 0; k < 8; ++k) tap(VH_BTN_DOWN);
+    check(ctrl.build_view(cfg, L, true).tab == 1 && ctrl.build_view(cfg, L, true).row == 8, "R5 19: on Lyrics Pos X");
+
+    // 1. Exact repro: Hold LEFT into active key-repeat, then press TRIANGLE on a repeat-due frame!
+    send(VH_BTN_LEFT, 100ULL); // 2480 -> 2460 (repeat armed at t+320)
+    send(VH_BTN_LEFT, 350ULL); // repeat #1 -> 2440
+    send(VH_BTN_LEFT, 100ULL); // repeat #2 -> 2420
+    check(std::fabs(cfg.lyrics_x - 2420.0f) < 1e-3f, "R5 19 (1): LEFT entered repeat at 2420");
+
+    // Repeat is due again (dt=100 >= 80) AND user presses TRIANGLE while still holding LEFT!
+    auto o_tri_l = send(VH_BTN_LEFT | VH_BTN_TRIANGLE, 100ULL);
+    auto v_tri_l = ctrl.build_view(cfg, L, true);
+    check(o_tri_l.config_changed && std::fabs(cfg.lyrics_x - 2480.0f) < 1e-3f &&
+              v_tri_l.toast == L.menu_reset_item_toast && v_tri_l.toast_tone == MenuTone::Success,
+          "R5 19 (1): LEFT hold + TRIANGLE restores exact default 2480 (NOT 2460) and matches toast");
+
+    // 2. Continue holding LEFT for 600ms after reset -> MUST stay at 2480 without repeating!
+    for (int f = 0; f < 6; ++f) {
+        auto o_hold = send(VH_BTN_LEFT, 100ULL);
+        check(!o_hold.config_changed && std::fabs(cfg.lyrics_x - 2480.0f) < 1e-3f,
+              "R5 19 (2): continuing to hold LEFT after reset never mutates restored 2480");
+    }
+
+    // 3. Release LEFT, then press & hold LEFT again -> normal adjustment & key-repeat resume cleanly!
+    send(0u, 100ULL);
+    auto o_after_rel = send(VH_BTN_LEFT, 100ULL);
+    check(o_after_rel.config_changed && std::fabs(cfg.lyrics_x - 2460.0f) < 1e-3f,
+          "R5 19 (3): pressing LEFT after release adjusts normally to 2460");
+    send(VH_BTN_LEFT, 350ULL);
+    check(std::fabs(cfg.lyrics_x - 2440.0f) < 1e-3f, "R5 19 (3): key-repeat resumes cleanly after release");
+    send(0u, 100ULL);
+
+    // 4. RIGHT long-hold repeating + TRIANGLE -> restores exact 2480 and gates held RIGHT
+    send(VH_BTN_RIGHT, 100ULL); // 2460
+    send(VH_BTN_RIGHT, 350ULL); // 2480
+    send(VH_BTN_RIGHT, 100ULL); // 2500
+    send(VH_BTN_RIGHT, 100ULL); // 2520
+    check(std::fabs(cfg.lyrics_x - 2520.0f) < 1e-3f, "R5 19 (4): RIGHT repeating at 2520");
+    auto o_tri_r = send(VH_BTN_RIGHT | VH_BTN_TRIANGLE, 100ULL);
+    check(o_tri_r.config_changed && std::fabs(cfg.lyrics_x - 2480.0f) < 1e-3f,
+          "R5 19 (4): RIGHT hold + TRIANGLE restores exact 2480");
+    auto o_hold_r = send(VH_BTN_RIGHT, 400ULL);
+    check(!o_hold_r.config_changed && std::fabs(cfg.lyrics_x - 2480.0f) < 1e-3f,
+          "R5 19 (4): held RIGHT after reset stays gated at 2480");
+    send(0u, 100ULL);
+
+    // 5. TRIANGLE + CROSS on exact same frame -> restores 2480 (CROSS does NOT add +20!)
+    cfg.lyrics_x = 2200.0f;
+    auto o_tc = send(VH_BTN_TRIANGLE | VH_BTN_CROSS, 100ULL);
+    check(o_tc.config_changed && std::fabs(cfg.lyrics_x - 2480.0f) < 1e-3f,
+          "R5 19 (5): simultaneous TRIANGLE + CROSS restores exact 2480 without +20 corruption");
+    send(0u, 100ULL);
+
+    // 6. Sentinel unrelated options untouched + unsupported/non-resettable items keep exact prompts
+    check(std::fabs(cfg.lyrics_y - 600.0f) < 1e-3f &&
+              std::fabs(cfg.police_font_scale - 1.4f) < 1e-3f &&
+              std::fabs(cfg.bilingual_line_gap - 18.0f) < 1e-3f,
+          "R5 19 (6): resetting lyrics_x never touches unrelated options");
+
+    // Back to Tab 0 row 1 (submenu entry): RIGHT + TRIANGLE same frame -> does NOT enter submenu, zero misleading toast
+    tap(VH_BTN_L1);
+    tap(VH_BTN_DOWN);
+    auto o_sub_nop = send(VH_BTN_RIGHT | VH_BTN_TRIANGLE, 100ULL);
+    check(!o_sub_nop.config_changed && ctrl.current_submenu() == 0 && ctrl.build_view(cfg, L, true).toast.empty(),
+          "R5 19 (6): TRIANGLE + RIGHT on submenu entry neither enters submenu nor emits misleading toast");
+    send(0u, 100ULL);
+
+    // Enter submenu -> row 7 (backdrop) on 01.002.001: RIGHT + TRIANGLE -> Error toast, never success toast
+    tap(VH_BTN_CROSS, false);
+    for (int k = 0; k < 7; ++k) tap(VH_BTN_DOWN, false);
+    auto o_002 = send(VH_BTN_RIGHT | VH_BTN_TRIANGLE, 100ULL, false);
+    auto v_002 = ctrl.build_view(cfg, L, false);
+    check(!o_002.config_changed && !cfg.bilingual_bg &&
+              v_002.toast == L.toast_bg_unsupported_002 && v_002.toast_tone == MenuTone::Error,
+          "R5 19 (6): TRIANGLE + RIGHT on 002-unsupported backdrop keeps Error toast");
+}
+
 } // namespace
 
 int main() try {
@@ -1718,7 +2109,10 @@ int main() try {
     test_14_r4_centered_menu_and_preview_policy();
     test_15_r4_submenu_nav_input_safety_and_single_reset();
     test_16_r4_banner_reload_dynamic_desc_and_lang_ini();
-    std::cout << "PASS all v0.13.0 R4 dialogue, story matrix, standalone bar, centered menu, Level-2 nav, input safety, single-item reset, banner reload, strict weak ordering & liveness tests\n";
+    test_17_r5_p101_active_module_preview_preservation();
+    test_18_r5_p102_custom_y_cross_page_centering();
+    test_19_r5_p201_triangle_repeat_conflict();
+    std::cout << "PASS all v0.13.0 R5 dialogue, story matrix, standalone bar, centered+edit-focus menu, Level-2 nav, input safety, exclusive reset, banner reload, strict weak ordering & liveness tests\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

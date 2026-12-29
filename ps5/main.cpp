@@ -3461,13 +3461,20 @@ public:
             dlg_bar_.reset_all();
         }
 
-        // 2. Center Native 4K Adaptive Menu Card (R4 centered at (1920, 1080) + collision-free side degradation)
+        // 2. Center Native 4K Adaptive Menu Card (R4 centered at (1920, 1080) + R5 edit-focus temporary avoidance)
         const bool want_pol_prev = prev_pol.want_police;
         const bool want_lyr_prev = prev_pol.want_lyrics;
+        const auto edit_focus = vicehud_bar::resolve_menu_edit_focus(ms.tab, ms.submenu);
         const auto mg = vicehud_bar::compute_menu_card_geometry(
             g_lang.wide_menu, cfg_.police_x, police_strip_w(), cfg_.lyrics_x,
             ms.visible_count, ms.has_peek_next, show_dlg_prev, prev_eff.effective_anchor,
-            dlg_prev_bounds, want_pol_prev, want_lyr_prev, ms.tab);
+            dlg_prev_bounds, want_pol_prev, want_lyr_prev, ms.tab, edit_focus);
+        // Hide colliding auxiliary dialogue preview on Level-1 pages cleanly before mailbox flush (R5 R4-P1-02)
+        if (show_dlg_prev && !mg.show_dialogue_preview) {
+            shadow_mb_.texts[VH_BILINGUAL_SLOT].flags = 0;
+            shadow_mb_.texts[VH_BILINGUAL_SLOT2].flags = 0;
+            dlg_bar_.reset_all();
+        }
         last_menu_show_pol_prev_ = (want_pol_prev && mg.show_police_preview);
         const auto win = vicehud_bar::slice_menu_window(
             ms.row, ms.total_rows, ms.scroll, ms.visible_count, mg.max_visible_rows);

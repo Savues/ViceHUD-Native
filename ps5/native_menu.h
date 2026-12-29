@@ -906,13 +906,24 @@ public:
             }
         }
 
-        // Single-item default restore on TRIANGLE (R4 Section 5.2)
+        // Single-item default restore on TRIANGLE (exclusive action; R4 Section 5.2 + R5 R4-P2-01)
         const int page = active_page_id(tab_, submenu_);
         if (eff_pressed & VH_BTN_TRIANGLE) {
+            // Clear key-repeat & gate currently-held direction/confirm/reset keys until released
+            // so same-frame repeat or simultaneous CROSS never corrupts the restored default.
+            repeat_btn_ = 0;
+            repeat_next_ms_ = 0;
+            wait_release_mask_ |= (btns & (VH_BTN_UP | VH_BTN_DOWN | VH_BTN_LEFT | VH_BTN_RIGHT |
+                                           VH_BTN_CROSS | VH_BTN_TRIANGLE));
             if (reset_current_item(cfg, lang, page, row_, supports_backdrop, now)) {
                 out.config_changed = true;
                 dirty_ = true;
             }
+            if (dirty_) {
+                out.need_render = true;
+                dirty_ = false;
+            }
+            return out;
         }
 
         // Switch tabs on L1 / R1 (strictly blocked inside submenu!)
