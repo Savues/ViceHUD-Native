@@ -1001,9 +1001,11 @@ public:
                      float min_world_gain = kMinGainWorldRadio) const {
         RadioCheck r{};
         if (!mgr_ || ctrl == 0xffff) return r;
+        // NOTE: deliberately no "(vehicle_ && tuned_)" fallback here - while the car radio is OFF
+        // radio_on_ == 0 but tuned_ still points at the last station; with the fallback, muted
+        // (gain 0) radio lanes passed as "is_tuned" and showed radio lyrics with the radio off.
         if ((tuned_ >= 0x10000000ULL && radio_on_ != 0 && ctrl == tuned_ctrl_) ||
-            (vehicle_ >= 0x10000000ULL && veh_station_ >= 0x10000000ULL && ctrl == veh_ctrl_) ||
-            (vehicle_ >= 0x10000000ULL && tuned_ >= 0x10000000ULL && ctrl == tuned_ctrl_)) {
+            (vehicle_ >= 0x10000000ULL && veh_station_ >= 0x10000000ULL && ctrl == veh_ctrl_)) {
             r.active = true;
             r.is_tuned = true;
             r.recv_level = 1.0f;
@@ -1041,9 +1043,9 @@ public:
             active_sp = tuned_;
         } else if (vehicle_ >= 0x10000000ULL && veh_station_ >= 0x10000000ULL) {
             active_sp = veh_station_;
-        } else if (vehicle_ >= 0x10000000ULL && tuned_ >= 0x10000000ULL) {
-            active_sp = tuned_;
         }
+        // No "vehicle_ && tuned_" fallback: with the car radio off (radio_on_ == 0) tuned_ still
+        // holds the last station; treating it as active showed lyrics for a muted stream.
         if (active_sp >= 0x10000000ULL) {
             ActiveSong cand{};
             std::shared_ptr<const Track> tr;
@@ -5270,8 +5272,9 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                     std::string artist = tm ? tm->artist : std::string{};
                     std::string stname = station_names.resolve(mem, song.station_hash);
                     card.on_song_start(song.track_id, title, artist, stname, now);
-                    logf("MUSIC START st=0x%08x(%s) ctrl=%u tuned=%d tid=%08x '%s - %s' pos=%ums/%ums cues=%zu",
+                    logf("MUSIC START st=0x%08x(%s) ctrl=%u tuned=%d on=%d tid=%08x '%s - %s' pos=%ums/%ums cues=%zu",
                          song.station_hash, stname.c_str(), static_cast<unsigned>(song.ctrl), song.is_tuned ? 1 : 0,
+                         static_cast<int>(radio_mon.radio_on()),
                          song.track_id, title.c_str(), artist.c_str(), song.pos_ms, song.dur_ms, song_tr->cues.size());
                 }
                 const auto& cues = song_tr->cues;
