@@ -190,6 +190,11 @@ std::atomic<int> g_head_urgent{0};
 std::string g_vhi_tag;
 vicehud_lang::ViceLang g_lang = vicehud_lang::ViceLang::make_preset(vicehud_lang::LangPreset::ZhHans);
 
+// UI language helpers for the built-in menu preview samples (glyph-safe fallback):
+// zh-Hans / zh-Hant show Chinese samples, every other UI language falls back to English.
+static bool ui_lang_is_zh() { return g_lang.active_code.rfind("zh", 0) == 0; }
+static bool ui_lang_is_zh_hant() { return g_lang.active_code == "zh-Hant"; }
+
 void refresh_active_lang(const ViceConfig& cfg) {
     g_lang = vicehud_lang::ViceLang::load_resolved(cfg.ui_lang, g_vhi_tag, kLangPath);
     pthread_mutex_lock(&g_cfg_mtx);
@@ -1677,7 +1682,7 @@ public:
         if (!installed || !menu_mode_) return false;
         bool changed = false;
         if (cfg_.enabled && (bil_pending_[0] || bil_pending_[1])) {
-            poll_measured_heights();                 // poll only: repainting here would bump the
+            poll_measured_heights(now);              // poll only: repainting here would bump the
                                                      // revision every 20 ms and the stub would
                                                      // never catch up to it
             if (!(bil_pending_[0] || bil_pending_[1])) changed = true;   // measured -> repaint once
@@ -3399,6 +3404,8 @@ public:
 
     void render_menu_frame(const vicehud_menu::MenuRenderState& ms) {
         if (!installed || !menu_mode_) return;
+        const bool zh_ui = ui_lang_is_zh();
+        const bool hant_ui = ui_lang_is_zh_hant();
 
         // 0. Card geometry: the two previews must stay pixel-identical to the live HUD,
         //    so the card is narrowed into the free lane between the police strip and the
@@ -3526,12 +3533,13 @@ public:
             const bool real_pol = (menu_line_police_ >= 0 && static_cast<size_t>(menu_line_police_) < recent_police_.size());
             const RealLine& rpl = real_pol ? recent_police_[static_cast<size_t>(menu_line_police_)] : RealLine{};
             const std::string pol_line = real_pol
-                ? (g_lang.active_code == "en" ? rpl.en : rpl.zh)
+                ? (zh_ui ? rpl.zh : rpl.en)
                 : (cfg_.police_tactical
-                       ? std::string(g_lang.active_code == "en" ? pill_sample.card_en : pill_sample.card_zh)
-                       : std::string(g_lang.active_code == "en" ? kFbPoliceEn[fb_police_]
-                                                                : kFbPoliceZh[fb_police_]));
-            std::string prev_en = (g_lang.active_code != "en")
+                       ? std::string(zh_ui ? (hant_ui ? g_lang.prev_police_line : std::string(pill_sample.card_zh))
+                                           : std::string(pill_sample.card_en))
+                       : (hant_ui ? g_lang.prev_police_line
+                                  : std::string(zh_ui ? kFbPoliceZh[fb_police_] : kFbPoliceEn[fb_police_])));
+            std::string prev_en = zh_ui
                                       ? (real_pol ? rpl.en
                                                   : (cfg_.police_tactical ? std::string(pill_sample.card_en)
                                                                           : std::string(kFbPoliceEn[fb_police_])))
@@ -3631,10 +3639,11 @@ public:
         // 7. Bottom bilingual bar preview: drive the LIVE renderer (set_bilingual_bottom) so the
         //    preview is literally the same code path - same fonts, same measurement, same gap.
         const bool rows_use_slot12 = (blocks_used > 4);
-        const bool show_bil_prev = !rows_use_slot12 && cfg_.enabled && (cfg_.bilingual_dialogue ||
-                                   (ms.tab == 0 && (ms.row == 2 || ms.row == 3 || ms.row == 6 || ms.row == 7 || ms.row == 8)));
+        const bool show_bil_prev = !rows_use_slot12 && cfg_.enabled &&
+                                   (cfg_.bilingual_dialogue || ms.in_submenu ||
+                                    (ms.tab == 0 && (ms.row == 2 || ms.row == 3)));
         if (show_bil_prev) {
-            const bool en_ui = (g_lang.active_code == "en");
+            const bool en_ui = !zh_ui;
             const size_t nn = recent_npc_.size();
             std::vector<BilBottomLine> lines;
             for (int k = 0; k < 2; ++k) {
@@ -3651,14 +3660,22 @@ public:
                     const int fb = (idx >= static_cast<int>(nn))
                                        ? (idx - static_cast<int>(nn)) % static_cast<int>(kFallbackCount)
                                        : (k == 0 ? fb_npc_ : fb_npc2_);
-                    text = en_ui ? kFbNpcEn[fb] : kFbNpcZh[fb];
-                    en   = en_ui ? std::string{} : std::string(kFbNpcEn[fb]);
+                    if (en_ui) {
+                        text = kFbNpcEn[fb];
+                        en   = std::string{};
+                    } else if (hant_ui) {
+                        text = (k == 0) ? g_lang.prev_bil_line : g_lang.prev_bil_line2;
+                        en   = std::string{};
+                    } else {
+                        text = kFbNpcZh[fb];
+                        en   = std::string(kFbNpcEn[fb]);
+                    }
                 }
                 lines.push_back({g_lang.tag_npc, "#86EFAC", text, en, h});
             }
             set_bilingual_bottom(lines, 60000u, mono_ms());
         } else {
-            shadow_mb_.texts[VH_BILINGUAL_SLOT].flags = 0;
+            if (!rows_use_slot12) shadow_mb_.texts[VH_BILINGUAL_SLOT].flags = 0;
             shadow_mb_.texts[VH_BILINGUAL_SLOT2].flags = 0;
         }
 

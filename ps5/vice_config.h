@@ -29,7 +29,7 @@ struct ViceConfig {
     float bilingual_line_gap = 12.0f;   // Gap between stacked bilingual lines in 4K px (0..25), scaled by bilingual_font_scale
     float bilingual_bottom_y = 2100.0f; // Bottom-edge baseline Y in 4K stage coords (1650..2145); extra lines stack upward
     bool  bilingual_bg = false;        // Draw a backdrop behind the 4K bilingual bar
-    bool  bilingual_anim = false;      // 10 px slide-up + fade entrance for the bilingual bar
+    bool  bilingual_anim = true;      // 10 px slide-up + fade entrance for the bilingual bar
     float bilingual_bg_alpha = 0.55f;   // Backdrop opacity behind the 4K bilingual bar (0..0.85)
     std::string ui_lang = "auto";    // "auto" (follow .vhi + lang.ini), "zh-Hans", "zh-Hant", "en"
     bool police_tactical = true;    // false = Basic (v0.5.3 smoke strips), true = Tactical (animations + state machine)

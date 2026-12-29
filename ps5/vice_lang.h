@@ -613,6 +613,7 @@ struct ViceLang {
         if (k == "val_tactical") { val_tactical = v; return true; }
         if (k == "val_basic") { val_basic = v; return true; }
         if (k == "val_3row") { val_3row = v; return true; }
+        if (k == "val_station_keep") { val_station_keep = v; return true; }
         if (k == "val_2row") { val_2row = v; return true; }
         if (k == "val_story_keep") { val_story_keep = v; return true; }
         if (k == "val_story_hide") { val_story_hide = v; return true; }
@@ -644,7 +645,7 @@ struct ViceLang {
             if (suf == "desc") { descs[idx] = v; return true; }
             return false;
         };
-        if (parse_item("t0_", m_t0_label, m_t0_desc, 10)) return true;
+        if (parse_item("t0_", m_t0_label, m_t0_desc, 11)) return true;
         if (parse_item("t1_", m_t1_label, m_t1_desc, 10)) return true;
         if (parse_item("t2_", m_t2_label, m_t2_desc, 5)) return true;
         if (parse_item("t3_", m_t3_label, m_t3_desc, 7)) return true;

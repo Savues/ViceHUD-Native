@@ -113,6 +113,7 @@ button.btn{border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-
     <div class="row"><div><div class="lbl" data-i="l_lyrics_scroll">连续滚动动画</div><div class="sub" data-i="d_lyrics_scroll">开启为 280ms 缓动滚动，关闭为柔和切句</div></div><div class="ctl"><input type="checkbox" id="lyrics_scroll"/></div></div>
     <div class="row"><div><div class="lbl" data-i="l_lyrics_show_prev">歌词排数模式</div><div class="sub" data-i="d_lyrics_show_prev">三排为“上一句+当前+下一句”；双排为清爽“当前+下一句”</div></div><div class="ctl"><select id="lyrics_show_prev"><option value="true" data-i="o_3row">三排（含上一句）</option><option value="false" data-i="o_2row">双排（当前+下一句）</option></select></div></div>
     <div class="row"><div><div class="lbl" data-i="l_lyrics_banner">切歌信息横幅</div><div class="sub" data-i="d_lyrics_banner">切歌时渐入显示歌名、歌手与原生电台名</div></div><div class="ctl"><input type="checkbox" id="lyrics_banner"/></div></div>
+    <div class="row"><div><div class="lbl" data-i="l_lyrics_station_keep">常驻电台名横幅</div><div class="sub" data-i="d_lyrics_station_keep">歌词播放期间保持显示电台名横幅（默认关闭）</div></div><div class="ctl"><input type="checkbox" id="lyrics_station_keep"/></div></div>
     <div class="row"><div><div class="lbl" data-i="l_lyrics_story">剧情对白时歌词</div><div class="sub" data-i="d_lyrics_story">保持显示可避免接电话/车内剧情聊天时歌词闪烁；自动避让带 2.5s 防抖</div></div><div class="ctl"><select id="lyrics_hide_on_story"><option value="false" data-i="o_keep">保持显示（默认）</option><option value="true" data-i="o_hide">自动避让</option></select></div></div>
     <div class="row"><div><div class="lbl" data-i="l_lyrics_scale">歌词与横幅字号缩放</div><div class="sub" data-i="d_lyrics_scale">歌词与歌曲横幅同比联动缩放</div></div><div class="ctl"><input type="range" id="lyrics_font_scale" min="0.80" max="2.50" step="0.05"/><span class="val" id="v_lyrics_font_scale"></span></div></div>
     <div class="row"><div><div class="lbl" data-i="l_lyrics_anim">滚动动画时长 (ms)</div></div><div class="ctl"><input type="range" id="lyrics_anim_ms" min="0" max="600" step="20"/><span class="val" id="v_lyrics_anim_ms"></span></div></div>
@@ -167,6 +168,7 @@ const I18N={
   l_lyrics_show_prev:'歌词排数模式',d_lyrics_show_prev:'三排为“上一句+当前+下一句”；双排为清爽“当前+下一句”',
   o_3row:'三排（含上一句）',o_2row:'双排（当前+下一句）',
   l_lyrics_banner:'切歌信息横幅',d_lyrics_banner:'切歌时渐入显示歌名、歌手与原生电台名',
+  l_lyrics_station_keep:'常驻电台名横幅',d_lyrics_station_keep:'歌词播放期间保持显示电台名横幅（默认关闭）',
   l_lyrics_story:'剧情对白时歌词',d_lyrics_story:'保持显示可避免接电话/车内剧情聊天时歌词闪烁；自动避让带 2.5s 防抖',
   o_keep:'保持显示（默认）',o_hide:'自动避让',
   l_lyrics_scale:'歌词与横幅字号缩放',d_lyrics_scale:'歌词与歌曲横幅同比联动缩放',
@@ -206,6 +208,7 @@ const I18N={
   l_lyrics_show_prev:'歌詞排數模式',d_lyrics_show_prev:'三排為「上一句+目前+下一句」；雙排為清爽「目前+下一句」',
   o_3row:'三排（含上一句）',o_2row:'雙排（目前+下一句）',
   l_lyrics_banner:'切歌資訊橫幅',d_lyrics_banner:'切歌時漸入顯示歌名、歌手與原生電台名',
+  l_lyrics_station_keep:'常駐電台名橫幅',d_lyrics_station_keep:'歌詞播放期間保持顯示電台名橫幅（預設關閉）',
   l_lyrics_story:'劇情對白時歌詞',d_lyrics_story:'保持顯示可避免接電話/車內聊天時歌詞閃爍；自動避讓帶 2.5s 防抖',
   o_keep:'保持顯示（預設）',o_hide:'自動避讓',
   l_lyrics_scale:'歌詞與橫幅字號縮放',d_lyrics_scale:'歌詞與歌曲橫幅同比聯動縮放',
@@ -245,6 +248,7 @@ const I18N={
   l_lyrics_show_prev:'Lyric Row Layout',d_lyrics_show_prev:'3 rows (Prev+Cur+Next) or 2 rows (Cur+Next)',
   o_3row:'3 Rows (with Previous)',o_2row:'2 Rows (Cur + Next)',
   l_lyrics_banner:'Song Info Banner',d_lyrics_banner:'Fade-in song title, artist & native radio station name',
+  l_lyrics_station_keep:'Always Show Station Banner',d_lyrics_station_keep:'Keep the station name banner visible while lyrics play (off by default)',
   l_lyrics_story:'Lyrics During Story Dialogue',d_lyrics_story:'Keep visible during calls/story or auto-hide with 2.5s debounce',
   o_keep:'Keep Visible (Default)',o_hide:'Auto-Hide',
   l_lyrics_scale:'Lyrics & Banner Font Scale',d_lyrics_scale:'Proportional scale for lyrics and song banner',
@@ -275,7 +279,7 @@ function setWebLang(l){
   ['zh-Hans','zh-Hant','en'].forEach(k=>document.getElementById('lb-'+k).classList.toggle('active',k===l));
 }
 function t(k){return (I18N[curLang]&&I18N[curLang][k])||k;}
-const checks=['enabled','bilingual_dialogue','bilingual_bg','bilingual_anim','reduced_motion','lyrics_enabled','lyrics_bilingual','lyrics_scroll','lyrics_banner'];
+const checks=['enabled','bilingual_dialogue','bilingual_bg','bilingual_anim','reduced_motion','lyrics_enabled','lyrics_bilingual','lyrics_scroll','lyrics_banner','lyrics_station_keep'];
 const ranges=['bilingual_font_scale','bilingual_bottom_y','bilingual_line_gap','bilingual_bg_alpha','lyrics_font_scale','lyrics_anim_ms','lyrics_x','lyrics_y','police_font_scale','police_bg_alpha','police_x','police_y','npc_head_distance_m','npc_head_scale_pct','npc_min_gain','pol_min_gain','hysteresis_ms'];
 function showTab(id,el){document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));document.getElementById('tab-'+id).classList.add('active');el.classList.add('active');}
 function fmt(id,v){if(id.endsWith('_scale'))return Number(v).toFixed(2)+'x';if(id.endsWith('_gain'))return Number(v).toFixed(3);if(id==='police_bg_alpha'||id==='bilingual_bg_alpha')return Math.round(Number(v)*100)+'%';if(id==='npc_head_distance_m')return v+'m';if(id==='npc_head_scale_pct')return v+'%';return v;}

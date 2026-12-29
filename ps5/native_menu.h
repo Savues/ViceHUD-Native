@@ -39,6 +39,7 @@ struct MenuRenderState {
     MenuItemView rows[kVisibleRows]{};
     int visible_count = 0;
     int items_above = 0;
+    bool in_submenu = false;          // 1 while the "Bilingual Subtitles" submenu is open
     int items_below = 0;
     bool has_peek_next = false;
     MenuItemView peek_next{};
@@ -124,8 +125,6 @@ class NativeMenuController {
                 case 4: return {L.m_t0_label[4].c_str(), L.m_t0_desc[4].c_str(), cfg.reduced_motion ? L.val_on : L.val_off};
                 case 5: return {L.m_t0_label[5].c_str(), L.m_t0_desc[5].c_str(), L.combo_label(cfg.menu_combo)};
                 case 6: return {L.m_t0_label[9].c_str(), L.m_t0_desc[9].c_str(), "\u203a"};
-                case 7: return {L.m_t0_label[7].c_str(), L.m_t0_desc[7].c_str(), fmt_f("%.0f%%", cfg.bilingual_bg_alpha * 100.0f)};
-                case 8: return {L.m_t0_label[8].c_str(), L.m_t0_desc[8].c_str(), cfg.bilingual_anim ? L.val_on : L.val_off};
                 default: break;
             }
         }
@@ -505,6 +504,7 @@ public:
         MenuRenderState st{};
         st.tab = tab_;
         st.row = row_;
+        st.in_submenu = (sub_ != 0);
         st.scroll = scroll_;
         const int eff = sub_ ? 100 : tab_;
         st.total_rows = tab_row_count(eff);
