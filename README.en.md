@@ -12,8 +12,8 @@
   <a href="https://github.com/vyouweiyou/ViceHUD-TV">Unmodified PS5 Android TV Edition (ViceHUD-TV)</a>
 </p>
 
-![ViceHUD Native v0.12.0 In-Game 4K Settings Menu & Full HUD Preview](docs/images/vicehud-native-v0120-settings.jpg)
-*Real PS5 4K capture: centered offline 4K gamepad settings menu (DualSense touchpad left-swipe) with live previews of the left bilingual police scanner card, right bilingual scrolling lyrics, and bottom custom 4K bilingual dialogue bar.*
+![ViceHUD Native v0.14.0 In-Game 4K Settings Menu & Full HUD Preview](docs/images/vicehud-native-v0140-settings.jpg)
+*Real PS5 4K capture: centered offline 4K gamepad settings menu (full-row focus highlight plate, 3 display size presets, DualSense touchpad left-swipe) with live previews of the left tactical police scanner card, right bilingual scrolling lyrics, and bottom standalone 4K dialogue bar.*
 
 ![ViceHUD Native v0.12.0 Experimental Overhead Bilingual NPC Subtitles](docs/images/vicehud-native-v0120-overhead-npc.jpg)
 *Real PS5 4K capture: experimental overhead bilingual NPC subtitles (tracking two nearby speakers simultaneously with overlap avoidance) alongside the bottom custom 4K bilingual radio subtitle bar.*
