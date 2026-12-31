@@ -622,15 +622,19 @@ inline std::string build_menu_header_html(const char* version_str,
                                           int active_tab,
                                           const std::string tab_names[4],
                                           size_t max_bytes = 447,
-                                          bool ascii_safe = false) {
+                                          bool ascii_safe = false,
+                                          int title_sz = 34,
+                                          int sub_sz = 24,
+                                          int tab_sz = 26) {
     const std::string sep_dot = ascii_safe ? " - " : "  ·  ";
-    const std::string p_open = std::string("<p align=\"left\"><font face=\"$font1\" size=\"34\" color=\"#56E1D4\"><b>ViceHUD Native ") +
-                               version_str + "</b></font><font face=\"$font0\" size=\"24\" color=\"#BDCADA\">" + sep_dot;
+    const std::string p_open = std::string("<p align=\"left\"><font face=\"$font1\" size=\"") + std::to_string(title_sz) +
+                               "\" color=\"#56E1D4\"><b>ViceHUD Native " + version_str +
+                               "</b></font><font face=\"$font0\" size=\"" + std::to_string(sub_sz) + "\" color=\"#BDCADA\">" + sep_dot;
     std::string counter = " (" + std::to_string(row_1based) + "/" + std::to_string(total_rows) + ")";
     if (items_above > 0) counter += (ascii_safe ? " ^" : " ↑") + std::to_string(items_above);
     if (items_below > 0) counter += (ascii_safe ? " v" : " ↓") + std::to_string(items_below);
-    const std::string mid = "</font><br/><font face=\"$font0\" size=\"26\" color=\"#8FA3B8\">";
-    const std::string sel_open = "<font face=\"$font1\" size=\"26\" color=\"#56E1D4\"><b>[";
+    const std::string mid = "</font><br/><font face=\"$font0\" size=\"" + std::to_string(tab_sz) + "\" color=\"#8FA3B8\">";
+    const std::string sel_open = "<font face=\"$font1\" size=\"" + std::to_string(tab_sz) + "\" color=\"#56E1D4\"><b>[";
     const std::string sel_close = "]</b></font>";
     const std::string sep = "   ";
     const std::string p_close = "</font></p>";
@@ -695,7 +699,10 @@ inline std::string build_menu_header_html(const char* version_str,
                                           int active_tab,
                                           const char* const tab_names[4],
                                           size_t max_bytes = 447,
-                                          bool ascii_safe = false) {
+                                          bool ascii_safe = false,
+                                          int title_sz = 34,
+                                          int sub_sz = 24,
+                                          int tab_sz = 26) {
     std::string arr[4] = {
         tab_names[0] ? tab_names[0] : "",
         tab_names[1] ? tab_names[1] : "",
@@ -703,7 +710,8 @@ inline std::string build_menu_header_html(const char* version_str,
         tab_names[3] ? tab_names[3] : "",
     };
     return build_menu_header_html(version_str, title_sub, row_1based, total_rows,
-                                  items_above, items_below, active_tab, arr, max_bytes, ascii_safe);
+                                  items_above, items_below, active_tab, arr, max_bytes, ascii_safe,
+                                  title_sz, sub_sz, tab_sz);
 }
 
 // Budget-guaranteed Native 4K Level-2 Submenu Header HTML (reuses slot 10; R4 Section 4).
@@ -714,16 +722,20 @@ inline std::string build_menu_submenu_header_html(const std::string& parent_tab,
                                                   int row_1based, int total_rows,
                                                   int items_above, int items_below,
                                                   size_t max_bytes = 447,
-                                                  bool ascii_safe = false) {
+                                                  bool ascii_safe = false,
+                                                  int title_sz = 34,
+                                                  int sub_sz = 24) {
     const std::string back_sym = ascii_safe ? "&lt; " : "‹ ";
-    const std::string p_open = "<p align=\"left\"><font face=\"$font1\" size=\"34\" color=\"#56E1D4\"><b>" + back_sym +
-                               "</b></font><font face=\"$font0\" size=\"28\" color=\"#BDCADA\">";
-    const std::string slash = " / </font><font face=\"$font1\" size=\"34\" color=\"#F3F7FA\"><b>";
+    const int parent_sz = std::max(20, title_sz - 6);
+    const int summary_sz = std::max(18, sub_sz - 1);
+    const std::string p_open = "<p align=\"left\"><font face=\"$font1\" size=\"" + std::to_string(title_sz) + "\" color=\"#56E1D4\"><b>" + back_sym +
+                               "</b></font><font face=\"$font0\" size=\"" + std::to_string(parent_sz) + "\" color=\"#BDCADA\">";
+    const std::string slash = " / </font><font face=\"$font1\" size=\"" + std::to_string(title_sz) + "\" color=\"#F3F7FA\"><b>";
     std::string counter = "   " + std::to_string(row_1based) + "/" + std::to_string(total_rows);
     if (items_above > 0) counter += (ascii_safe ? " ^" : " ↑") + std::to_string(items_above);
     if (items_below > 0) counter += (ascii_safe ? " v" : " ↓") + std::to_string(items_below);
-    const std::string cnt_open = "</b></font><font face=\"$font0\" size=\"24\" color=\"#56E1D4\">" + counter;
-    const std::string sub_open = "</font><br/><font face=\"$font0\" size=\"23\" color=\"#BDCADA\">";
+    const std::string cnt_open = "</b></font><font face=\"$font0\" size=\"" + std::to_string(sub_sz) + "\" color=\"#56E1D4\">" + counter;
+    const std::string sub_open = "</font><br/><font face=\"$font0\" size=\"" + std::to_string(summary_sz) + "\" color=\"#BDCADA\">";
     const std::string p_close  = "</font></p>";
 
     const size_t fixed = p_open.size() + slash.size() + cnt_open.size() + sub_open.size() + p_close.size();
@@ -749,6 +761,10 @@ struct MenuRowInput {
     bool is_submenu = false;
     bool disabled = false;
     bool ascii_safe = false;
+    bool is_bool_on = false;
+    bool is_bool_off = false;
+    bool is_action = false;
+    bool action_armed = false;
 };
 
 // Budget-guaranteed Native 4K Menu Row Block HTML (1-2 rows + optional dimmed peek row) — strictly <= max_bytes.
@@ -775,6 +791,8 @@ inline std::string build_menu_row_block_html(const MenuRowInput* rows, int count
     for (int k = 0; k < count; ++k) {
         if (k > 0) rows_fixed += row_sep.size();
         const std::string marker = rows[k].ascii_safe ? "&gt; " : "› ";
+        const std::string on_dot  = rows[k].ascii_safe ? "* " : "● ";
+        const std::string off_dot = rows[k].ascii_safe ? "o " : "○ ";
         if (rows[k].selected) {
             rt[k].l_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#56E1D4\"><b>" +
                             marker + "</b></font><font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#F3F7FA\"><b>";
@@ -782,8 +800,19 @@ inline std::string build_menu_row_block_html(const MenuRowInput* rows, int count
             if (rows[k].disabled) {
                 rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#FF7D89\">";
                 rt[k].v_close = "</font>";
-            } else if (rows[k].is_submenu) {
+            } else if (rows[k].action_armed) {
+                rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#FFD28A\"><b>";
+                rt[k].v_close = "</b></font>";
+            } else if (rows[k].is_submenu || rows[k].is_action) {
                 rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#78FFF0\"><b>";
+                rt[k].v_close = "</b></font>";
+            } else if (rows[k].is_bool_on) {
+                rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#65DBA2\"><b>" + on_dot + "</b></font>"
+                                "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#78FFF0\"><b>";
+                rt[k].v_close = "</b></font>";
+            } else if (rows[k].is_bool_off) {
+                rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#8FA3B8\">" + off_dot + "</font>"
+                                "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#BDCADA\"><b>";
                 rt[k].v_close = "</b></font>";
             } else {
                 rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#78FFF0\"><b>&lt; ";
@@ -793,9 +822,19 @@ inline std::string build_menu_row_block_html(const MenuRowInput* rows, int count
             rt[k].l_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"" +
                             (rows[k].disabled ? "#8FA3B8" : "#F3F7FA") + "\">   ";
             rt[k].l_close = "</font>    ";
-            rt[k].v_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"" +
-                            (rows[k].disabled ? "#8FA3B8" : "#BDCADA") + "\">";
-            rt[k].v_close = "</font>";
+            if (rows[k].disabled) {
+                rt[k].v_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"#8FA3B8\">";
+                rt[k].v_close = "</font>";
+            } else if (rows[k].is_bool_on) {
+                rt[k].v_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"#65DBA2\">" + on_dot;
+                rt[k].v_close = "</font>";
+            } else if (rows[k].is_bool_off) {
+                rt[k].v_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"#8FA3B8\">" + off_dot;
+                rt[k].v_close = "</font>";
+            } else {
+                rt[k].v_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"#BDCADA\">";
+                rt[k].v_close = "</font>";
+            }
         }
         rows_fixed += rt[k].l_open.size() + rt[k].l_close.size() + rt[k].v_open.size() + rt[k].v_close.size();
     }
@@ -909,7 +948,9 @@ inline std::string build_menu_footer_html(const std::string& toast,
                                           const std::string& selected_desc,
                                           const std::string& menu_footer,
                                           size_t max_bytes = 447,
-                                          MenuTone tone = MenuTone::Info) {
+                                          MenuTone tone = MenuTone::Info,
+                                          int top_sz = 23,
+                                          int bot_sz = 21) {
     const std::string open_wrap = "<p align=\"left\"><font face=\"$font0\">";
     const char* top_color = "#F3F7FA";
     const bool has_toast = !toast.empty();
@@ -920,10 +961,10 @@ inline std::string build_menu_footer_html(const std::string& toast,
         case MenuTone::Error:   top_color = "#FF7D89"; break;
         default:                top_color = "#F3F7FA"; break;
     }
-    const std::string top_open = std::string(eff_tone != MenuTone::Info ? "<font face=\"$font1\" size=\"23\" color=\""
-                                                                        : "<font size=\"23\" color=\"") +
-                                 top_color + "\">";
-    const std::string mid = "</font><br/><font size=\"21\" color=\"#BDCADA\">";
+    const std::string top_open = std::string(eff_tone != MenuTone::Info ? "<font face=\"$font1\" size=\""
+                                                                        : "<font size=\"") +
+                                 std::to_string(top_sz) + "\" color=\"" + top_color + "\">";
+    const std::string mid = "</font><br/><font size=\"" + std::to_string(bot_sz) + "\" color=\"#BDCADA\">";
     const std::string close_wrap = "</font></font></p>";
     const size_t fixed = open_wrap.size() + top_open.size() + mid.size() + close_wrap.size();
     if (fixed >= max_bytes) return {};

@@ -1578,10 +1578,16 @@ class PoliceCardBridge {
     bool banner_interlude_mode_ = false;
     uint64_t banner_hide_at_ms_ = 0;
 
-    // In-game native GFx settings menu state (17 text slots + 12 rect slots, zero slot collision)
+    // In-game native GFx settings menu state (17 text slots + 16 rect slots, zero slot collision)
     bool menu_mode_ = false;
     std::array<std::string, VH_MAX_TEXTS> menu_last_html_{};
     std::string install_warning_;
+    float menu_cal_line_h_ = 0.0f;
+    vicehud_bar::MenuSizePreset menu_cal_preset_ = vicehud_bar::MenuSizePreset::Standard;
+    bool menu_cal_wide_ = false;
+    bool menu_cal_valid_ = false;
+    int menu_cal_probe_slot_ = -1;
+    uint32_t menu_cal_probe_seq_ = 0;
 
     // Menu-only police tactical pill preview: cycles through the 6 real tactical events
     bool last_menu_show_pol_prev_ = false;
@@ -2106,17 +2112,21 @@ public:
             return false;
         }
 
-        // Seamless hot-upgrade / unclean recovery (supports VHMBOX07, legacy VHMBOX06, and v0.5.3)
+        // Seamless hot-upgrade / unclean recovery (supports VHMBOX08, legacy VHMBOX07, legacy VHMBOX06, and v0.5.3)
         if (rec_in.acq_points_to_cave) {
             if (plan.action == vicehud_recovery::CardInstallAction::HotUpgradeV7 ||
+                plan.action == vicehud_recovery::CardInstallAction::HotUpgradeLegacyV7 ||
                 plan.action == vicehud_recovery::CardInstallAction::HotUpgradeLegacyV6) {
-                // Header offsets +0x18 (revision) and +0x28 (master_visible) are identical across V6 & V7
+                // Header offsets +0x18 (revision) and +0x28 (master_visible) are identical across V6, V7 & V8
                 uint32_t z = 0, r = 0;
                 mem_.get(kCardMboxAddr + offsetof(VhMailbox, revision), r);
                 ++r;
                 mem_.put(kCardMboxAddr + offsetof(VhMailbox, master_visible), z);
                 mem_.put(kCardMboxAddr + offsetof(VhMailbox, revision), r);
-                if (plan.action == vicehud_recovery::CardInstallAction::HotUpgradeLegacyV6) {
+                if (plan.action == vicehud_recovery::CardInstallAction::HotUpgradeLegacyV7) {
+                    logf("PoliceCard: Recovering from legacy VHMBOX07 hook cleanly (orig_acq=0x%llx)",
+                         static_cast<unsigned long long>(orig_acq_));
+                } else if (plan.action == vicehud_recovery::CardInstallAction::HotUpgradeLegacyV6) {
                     logf("PoliceCard: Recovering from legacy VHMBOX06 hook cleanly (orig_acq=0x%llx)",
                          static_cast<unsigned long long>(orig_acq_));
                 }
@@ -2154,9 +2164,9 @@ public:
             shadow_mb_.texts[i].shadow_dy = 2.5f;
             shadow_mb_.texts[i].shadow_alpha_mul = 0.88f;
         }
-        // Mark all 12 rects as owned by text slots (0..5 police, 6..7 tactical pill, 8..9 dialogue bar, 10..11 menu pill preview)
+        // Mark rects 0..11 as owned by text slots; rects 12..15 are menu-only chrome slots (start hidden!)
         for (int i = 0; i < VH_MAX_RECTS; ++i) {
-            shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
+            shadow_mb_.rects[i].flags = (i < 12) ? VH_RF_OWNED_BY_TEXT : 0u;
         }
         for (int i = 0; i < 3; ++i) {
             shadow_mb_.texts[i].bg_rect_idx = static_cast<int16_t>(i);
@@ -3339,12 +3349,17 @@ public:
         shadow_mb_.texts[kTacticalSlot].bg_rect_idx = -1; shadow_mb_.texts[kTacticalSlot].bar_rect_idx = -1;
         shadow_mb_.texts[VH_PILL_SLOT].bg_rect_idx = 10;
         shadow_mb_.texts[VH_PILL_SLOT].bar_rect_idx = 11;
-        for (int r : {1, 2, 4, 5, 6, 7}) {
+        for (int r : {1, 2, 4, 5, 6, 7,
+                      VH_MENU_RECT_FOCUS_BG, VH_MENU_RECT_FOCUS_BAR,
+                      VH_MENU_RECT_HDR_DIV, VH_MENU_RECT_SCROLL_THB}) {
             shadow_mb_.rects[r].flags = 0;
         }
         for (int r : {0, 3, 8, 9, 10, 11}) {
             shadow_mb_.rects[r].flags = VH_RF_OWNED_BY_TEXT;
         }
+        menu_cal_valid_ = false;
+        menu_cal_probe_slot_ = -1;
+        menu_cal_probe_seq_ = 0;
         // Clear non-menu slots initially and reset dialogue bar tracker so menu preview re-validates layout keys cleanly
         for (int sl : {6, 7, VH_BILINGUAL_SLOT, VH_BILINGUAL_SLOT2, VH_PILL_SLOT, VH_MENU_ROW_SLOT3, VH_MENU_ROW_SLOT4}) {
             shadow_mb_.texts[sl].flags = 0;
@@ -3362,6 +3377,36 @@ public:
     void advance_preview_pill(uint64_t now) {
         pill_sample_idx_ = (pill_sample_idx_ + 1) % 6;
         pill_sample_next_ms_ = now + 2800ULL;
+    }
+
+    // One-shot live Scaleform menu row height self-calibration (v0.14.0 Phase 4):
+    // reads real measured_h from the first 2-row non-peek block so rect 12/13 stays dead-center across all fonts & presets.
+    bool poll_menu_calibration() {
+        if (!installed || !menu_mode_ || menu_cal_valid_ ||
+            menu_cal_probe_slot_ < 0 || menu_cal_probe_slot_ >= VH_MAX_TEXTS) {
+            return false;
+        }
+        auto& s = shadow_mb_.texts[menu_cal_probe_slot_];
+        if (!(s.flags & VH_TF_VISIBLE) || s.html_seq != menu_cal_probe_seq_) return false;
+        uint64_t base = kCardMboxAddr + offsetof(VhMailbox, texts) +
+                        static_cast<uint64_t>(menu_cal_probe_slot_) * sizeof(VhTextSlot);
+        uint32_t mseq = 0;
+        float mh = 0.0f;
+        if (!mem_.get(base + offsetof(VhTextSlot, measured_seq), mseq) || mseq != menu_cal_probe_seq_) {
+            return false;
+        }
+        if (!mem_.get(base + offsetof(VhTextSlot, measured_h), mh)) {
+            return false;
+        }
+        s.measured_seq = mseq;
+        s.measured_h = mh;
+        menu_cal_valid_ = true;
+        const float new_lh = vicehud_bar::calibrate_menu_line_height(mh, menu_cal_preset_, menu_cal_line_h_);
+        if (std::fabs(new_lh - menu_cal_line_h_) > 0.75f) {
+            menu_cal_line_h_ = new_lh;
+            return true;
+        }
+        return false;
     }
 
     void render_menu_frame(const vicehud_menu::MenuRenderState& ms, uint64_t now) {
@@ -3470,14 +3515,24 @@ public:
             dlg_bar_.reset_all();
         }
 
-        // 2. Center Native 4K Adaptive Menu Card (R4 centered at (1920, 1080) + R5 edit-focus temporary avoidance)
+        // 2. Center Native 4K Adaptive Menu Card (R4 centered at (1920, 1080) + R5 edit-focus temporary avoidance + v0.14.0 size presets)
+        const auto size_preset = vicehud_bar::parse_menu_size_lenient(cfg_.menu_size);
+        const auto sm = vicehud_bar::get_menu_size_metrics(size_preset);
+        if (size_preset != menu_cal_preset_ || g_lang.wide_menu != menu_cal_wide_ || menu_cal_line_h_ <= 10.0f) {
+            menu_cal_preset_ = size_preset;
+            menu_cal_wide_ = g_lang.wide_menu;
+            menu_cal_line_h_ = sm.est_line_h;
+            menu_cal_valid_ = false;
+            menu_cal_probe_slot_ = -1;
+            menu_cal_probe_seq_ = 0;
+        }
         const bool want_pol_prev = prev_pol.want_police;
         const bool want_lyr_prev = prev_pol.want_lyrics;
         const auto edit_focus = vicehud_bar::resolve_menu_edit_focus(ms.tab, ms.submenu);
         const auto mg = vicehud_bar::compute_menu_card_geometry(
             g_lang.wide_menu, cfg_.police_x, police_strip_w(), cfg_.lyrics_x,
             ms.visible_count, ms.has_peek_next, show_dlg_prev, prev_eff.effective_anchor,
-            dlg_prev_bounds, want_pol_prev, want_lyr_prev, ms.tab, edit_focus);
+            dlg_prev_bounds, want_pol_prev, want_lyr_prev, ms.tab, edit_focus, size_preset);
         // Hide colliding auxiliary dialogue preview on Level-1 pages cleanly before mailbox flush (R5 R4-P1-02)
         if (show_dlg_prev && !mg.show_dialogue_preview) {
             shadow_mb_.texts[VH_BILINGUAL_SLOT].flags = 0;
@@ -3488,22 +3543,37 @@ public:
         const auto win = vicehud_bar::slice_menu_window(
             ms.row, ms.total_rows, ms.scroll, ms.visible_count, mg.max_visible_rows);
         const float footer_y = mg.y + mg.h - mg.footer_h;
-        set_rect(1, 0x0C1520u, mg.x, mg.y, mg.w, mg.h, 0.92f);                // R4 main panel (#0C1520)
-        set_rect(2, 0x14202Eu, mg.x, mg.y, mg.w, mg.header_h, 0.96f);         // R4 header band (#14202E)
-        set_rect(4, 0x56E1D4u, mg.x, mg.y, mg.w, 5.0f, 0.98f);                // R4 top brand cyan stripe (#56E1D4)
-        set_rect(5, 0x14202Eu, mg.x, footer_y, mg.w, mg.footer_h, 0.96f);     // R4 footer band (#14202E)
-        set_rect(7, 0x243447u, mg.x, footer_y - 2.0f, mg.w, 2.0f, 0.88f);     // R4 subtle footer divider
+        set_rect(1, 0x0C1520u, mg.x, mg.y, mg.w, mg.h, 0.93f);                           // Main panel (#0C1520)
+        set_rect(2, 0x14202Eu, mg.x, mg.y, mg.w, mg.header_h, 0.96f);                    // Header band (#14202E)
+        set_rect(4, 0x56E1D4u, mg.x, mg.y, mg.w, 5.0f, 0.98f);                           // Top brand cyan stripe (#56E1D4)
+        set_rect(VH_MENU_RECT_HDR_DIV, 0x243447u, mg.x, mg.y + mg.header_h, mg.w, 2.0f, 0.88f); // Header bottom divider
+        set_rect(5, 0x14202Eu, mg.x, footer_y, mg.w, mg.footer_h, 0.96f);                // Footer band (#14202E)
+        set_rect(7, 0x243447u, mg.x, footer_y - 2.0f, mg.w, 2.0f, 0.88f);                // Footer top divider
 
-        // Right-edge proportional Scrollbar Thumb (rect 6) when page exceeds visible window
-        if (ms.total_rows > win.visible_count && win.visible_count > 0) {
+        // Right-edge Scrollbar Track (rect 6) + Proportional Thumb (rect 15, z-order 15 > 6!) when page exceeds window
+        const bool has_scrollbar = (ms.total_rows > win.visible_count && win.visible_count > 0);
+        if (has_scrollbar) {
             const float track_y = mg.y + mg.rows_y_off;
             const float track_h = std::max(80.0f, footer_y - track_y - 16.0f);
             float thumb_h = track_h * static_cast<float>(win.visible_count) / static_cast<float>(ms.total_rows);
             float max_scroll = static_cast<float>(ms.total_rows - win.visible_count);
             float thumb_y = track_y + (track_h - thumb_h) * (static_cast<float>(win.scroll) / max_scroll);
-            set_rect(6, 0x56E1D4u, mg.x + mg.w - 20.0f, thumb_y, 6.0f, thumb_h, 0.88f);
+            set_rect(6, 0x1B2B3Cu, mg.x + mg.w - 20.0f, track_y, 6.0f, track_h, 0.72f);
+            set_rect(VH_MENU_RECT_SCROLL_THB, 0x56E1D4u, mg.x + mg.w - 20.0f, thumb_y, 6.0f, thumb_h, 0.92f);
         } else {
             shadow_mb_.rects[6].flags = 0;
+            shadow_mb_.rects[VH_MENU_RECT_SCROLL_THB].flags = 0;
+        }
+
+        // Full-row focus highlight plate (rect 12) + 6px left cyan indicator bar (rect 13)
+        const auto fr = vicehud_bar::compute_menu_focus_rect(
+            mg, ms.row - win.scroll, win.visible_count, menu_cal_line_h_, size_preset, has_scrollbar);
+        if (fr.valid) {
+            set_rect(VH_MENU_RECT_FOCUS_BG,  0x17424Bu, fr.bg_x,  fr.bg_y,  fr.bg_w,  fr.bg_h,  0.86f);
+            set_rect(VH_MENU_RECT_FOCUS_BAR, 0x56E1D4u, fr.bar_x, fr.bar_y, fr.bar_w, fr.bar_h, 0.98f);
+        } else {
+            shadow_mb_.rects[VH_MENU_RECT_FOCUS_BG].flags = 0;
+            shadow_mb_.rects[VH_MENU_RECT_FOCUS_BAR].flags = 0;
         }
 
         // 3. Level-1 vs Level-2 Mutually Exclusive Header (text slot 10, strictly <= VH_HTML_CAP - 1; R4 Section 4)
@@ -3513,15 +3583,15 @@ public:
                   ms.submenu_title ? ms.submenu_title : "",
                   ms.submenu_status,
                   ms.row + 1, ms.total_rows, win.items_above, win.items_below,
-                  VH_HTML_CAP - 1, g_lang.ascii_nav)
+                  VH_HTML_CAP - 1, g_lang.ascii_nav, sm.hdr_title_sz, sm.hdr_sub_sz)
             : vicehud_html::build_menu_header_html(
                   "v0.13.0", g_lang.menu_title_sub, ms.row + 1, ms.total_rows,
                   win.items_above, win.items_below, ms.tab, ms.tab_names,
-                  VH_HTML_CAP - 1, g_lang.ascii_nav);
+                  VH_HTML_CAP - 1, g_lang.ascii_nav, sm.hdr_title_sz, sm.hdr_sub_sz, sm.hdr_tab_sz);
         set_txt(10, hdr, mg.x + 36.0f, mg.y + 18.0f, mg.w - 72.0f, 1.0f, 0u);
 
         // 4. Menu Rows (up to 10 rows across 5 dedicated root text slots: {1, 2, 11, 15, 16}; uniform font size -> zero jump)
-        const int row_sz = g_lang.wide_menu ? 28 : 30;
+        const int row_sz = g_lang.wide_menu ? sm.row_sz_wide : sm.row_sz_normal;
         for (int blk = 0; blk < 5; ++blk) {
             const int slot_id = vicehud_bar::kMenuRowSlots[blk];
             int r0 = blk * 2;
@@ -3534,9 +3604,11 @@ public:
             int rcnt = 0;
             for (int k = 0; k < 2 && (r0 + k) < win.visible_count; ++k) {
                 int idx = win.rel_start + r0 + k;
-                const char* rlbl = ms.rows[idx].label ? ms.rows[idx].label : "";
-                r_in[rcnt++] = {rlbl, ms.rows[idx].value, (win.scroll + r0 + k == ms.row),
-                                ms.rows[idx].is_submenu, ms.rows[idx].disabled, g_lang.ascii_nav};
+                const auto& rv = ms.rows[idx];
+                const char* rlbl = rv.label ? rv.label : "";
+                r_in[rcnt++] = {rlbl, rv.value, (win.scroll + r0 + k == ms.row),
+                                rv.is_submenu, rv.disabled, g_lang.ascii_nav,
+                                rv.is_bool_on, rv.is_bool_off, rv.is_action, rv.action_armed};
             }
             std::string more = has_peek
                 ? vicehud_html::replace_first_int_placeholder(g_lang.menu_more_fmt, win.items_below)
@@ -3548,6 +3620,10 @@ public:
                 pk_lbl, pk_val, more, VH_HTML_CAP - 1);
             set_txt(slot_id, body, mg.x + 40.0f, mg.y + mg.rows_y_off + static_cast<float>(blk) * mg.row_pitch,
                     mg.w - 84.0f, 1.0f, 0u);
+            if (!menu_cal_valid_ && menu_cal_probe_slot_ < 0 && rcnt == 2 && !has_peek) {
+                menu_cal_probe_slot_ = slot_id;
+                menu_cal_probe_seq_ = shadow_mb_.texts[slot_id].html_seq;
+            }
         }
 
         // 5. Footer Description + Context-Accurate Control Hints (text slot 9, strictly <= VH_HTML_CAP - 1)
@@ -3557,7 +3633,7 @@ public:
         const auto ftr_tone = !ms.toast.empty() ? ms.toast_tone : ms.desc_tone;
         std::string ftr = vicehud_html::build_menu_footer_html(
             ms.toast, ms.selected_desc ? std::string(ms.selected_desc) : std::string{},
-            footer_hint, VH_HTML_CAP - 1, ftr_tone);
+            footer_hint, VH_HTML_CAP - 1, ftr_tone, sm.ftr_top_sz, sm.ftr_bot_sz);
         set_txt(kTacticalSlot, ftr, mg.x + 36.0f, footer_y + 14.0f, mg.w - 72.0f, 1.0f, 0u);
 
         // 6. Left Live Preview (Police Card slot 0 [rects 0,3] + Tactical Status Pill slot 14 [rects 10,11])
@@ -3712,9 +3788,14 @@ public:
         }
         cur_master_vis_ = false;
 
-        // 2. Restore normal rect ownership (all 12 rects) and clear all 17 text slot flags
+        // 2. Restore normal rect ownership (rects 0..11 owned by text; rects 12..15 menu-only -> stay hidden!)
         have_last_flushed_ = false;
-        for (int i = 0; i < VH_MAX_RECTS; ++i) shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
+        menu_cal_valid_ = false;
+        menu_cal_probe_slot_ = -1;
+        menu_cal_probe_seq_ = 0;
+        for (int i = 0; i < VH_MAX_RECTS; ++i) {
+            shadow_mb_.rects[i].flags = (i < 12) ? VH_RF_OWNED_BY_TEXT : 0u;
+        }
         for (int i = 0; i < VH_MAX_TEXTS; ++i) {
             shadow_mb_.texts[i].flags = 0;
             shadow_mb_.texts[i].bg_rect_idx = -1;
@@ -5055,6 +5136,8 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                     card.render_menu_frame(menu.build_view(cfg, g_lang, supports_bg), now);
                 } else if (menu.is_open() && card.needs_preview_tick(now)) {
                     card.advance_preview_pill(now);
+                    card.render_menu_frame(menu.build_view(cfg, g_lang, supports_bg), now);
+                } else if (menu.is_open() && card.poll_menu_calibration()) {
                     card.render_menu_frame(menu.build_view(cfg, g_lang, supports_bg), now);
                 }
                 if (menu.is_open()) {

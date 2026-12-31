@@ -18,7 +18,7 @@ inline bool is_valid_code_ptr(uint64_t addr) noexcept {
 }
 
 inline bool is_our_mbox_magic(uint64_t magic) noexcept {
-    return magic == VH_MBOX_MAGIC || magic == VH_MBOX_MAGIC_V6;
+    return magic == VH_MBOX_MAGIC || magic == VH_MBOX_MAGIC_V7 || magic == VH_MBOX_MAGIC_V6;
 }
 
 inline bool is_legacy_v053_magic(uint64_t magic) noexcept {
@@ -83,8 +83,9 @@ inline PadRecoveryDecision plan_pad_recovery(const PadRecoveryInput& in, uint64_
 
 enum class CardInstallAction : uint8_t {
     FreshInstall = 0,         // Cave original (or previous our bytes after clean uninstall) and acq_slot != cave_card
-    HotUpgradeV7,             // acq_slot == cave_card + VHMBOX07 magic + valid orig_acq
-    HotUpgradeLegacyV6,       // acq_slot == cave_card + VHMBOX06 magic + valid orig_acq (shared header offsets)
+    HotUpgradeV7,             // acq_slot == cave_card + current VHMBOX08 magic + valid orig_acq (alias kept for compatibility)
+    HotUpgradeLegacyV7,       // acq_slot == cave_card + VHMBOX07 (v0.13.0) magic + valid orig_acq
+    HotUpgradeLegacyV6,       // acq_slot == cave_card + VHMBOX06 (v0.12.x) magic + valid orig_acq (shared header offsets)
     HotUpgradeLegacyV053,     // acq_slot == cave_card + v0.5.3 magic + valid old_orig_acq
     RefusePadOverlapRisk,     // Legacy pad hook could not be safely migrated off +0x2000
     RefuseCaveOccupied,       // Another mod occupies cave_card
@@ -144,6 +145,14 @@ inline CardRecoveryDecision plan_card_recovery(const CardRecoveryInput& in) noex
         is_valid_code_ptr(in.mbox_orig_acq) &&
         in.mbox_orig_acq != in.cave_card_addr) {
         d.action = CardInstallAction::HotUpgradeV7;
+        d.orig_acq = in.mbox_orig_acq;
+        d.allow_install = true;
+        return d;
+    }
+    if (in.mbox_magic == VH_MBOX_MAGIC_V7 &&
+        is_valid_code_ptr(in.mbox_orig_acq) &&
+        in.mbox_orig_acq != in.cave_card_addr) {
+        d.action = CardInstallAction::HotUpgradeLegacyV7;
         d.orig_acq = in.mbox_orig_acq;
         d.allow_install = true;
         return d;

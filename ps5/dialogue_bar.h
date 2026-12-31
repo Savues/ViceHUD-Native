@@ -328,11 +328,104 @@ inline constexpr float kMenuSafeTop          = 48.0f;
 inline constexpr float kMenuSafeBot          = 2112.0f;
 inline constexpr float kMenuPreviewClearance = 24.0f;
 inline constexpr float kMenuHeaderH          = 140.0f;
-inline constexpr float kMenuRowsYOff         = 160.0f;
+inline constexpr float kMenuRowsYOff         = 156.0f;
 inline constexpr float kMenuFooterH          = 148.0f;
-inline constexpr float kMenuChromeH          = kMenuRowsYOff + 16.0f + kMenuFooterH; // 324 px
-inline constexpr float kMenuPitchRoomy       = 176.0f;
-inline constexpr float kMenuPitchCompact     = 144.0f;
+inline constexpr float kMenuChromeH          = kMenuRowsYOff + 16.0f + kMenuFooterH; // 320 px
+inline constexpr float kMenuPitchRoomy       = 156.0f; // ~4 * L -> visually uniform 10-row rhythm
+inline constexpr float kMenuPitchCompact     = 132.0f;
+
+// v0.14.0 Menu display size presets (living-room 4K TV vs close-range monitor)
+enum class MenuSizePreset : uint8_t {
+    Compact  = 0,
+    Standard = 1, // Default: matches v0.13.0 card width (1000/1040 px) with uniform row rhythm
+    Large    = 2, // Large living-room 4K TV mode (1160/1220 px, 36/33 pt)
+};
+
+inline const char* menu_size_to_str(MenuSizePreset p) noexcept {
+    switch (p) {
+        case MenuSizePreset::Compact: return "compact";
+        case MenuSizePreset::Large:   return "large";
+        default:                      return "standard";
+    }
+}
+
+inline bool parse_menu_size_strict(const std::string& v, MenuSizePreset& out) noexcept {
+    if (v == "compact")  { out = MenuSizePreset::Compact;  return true; }
+    if (v == "standard") { out = MenuSizePreset::Standard; return true; }
+    if (v == "large")    { out = MenuSizePreset::Large;    return true; }
+    return false;
+}
+
+inline MenuSizePreset parse_menu_size_lenient(const std::string& v) {
+    MenuSizePreset out = MenuSizePreset::Standard;
+    parse_menu_size_strict(vicehud_dialogue::to_lower_ascii(v), out);
+    return out;
+}
+
+struct MenuSizeMetrics {
+    float card_w_normal = kMenuCardWidthNormal;
+    float card_w_wide   = kMenuCardWidthWide;
+    float header_h      = kMenuHeaderH;
+    float rows_y_off    = kMenuRowsYOff;
+    float footer_h      = kMenuFooterH;
+    float chrome_h      = kMenuChromeH;
+    float pitch_roomy   = kMenuPitchRoomy;
+    float pitch_compact = kMenuPitchCompact;
+    float pitch_min     = 112.0f;
+    int row_sz_normal   = 30;
+    int row_sz_wide     = 28;
+    int hdr_title_sz    = 34;
+    int hdr_sub_sz      = 24;
+    int hdr_tab_sz      = 26;
+    int ftr_top_sz      = 23;
+    int ftr_bot_sz      = 21;
+    float est_line_h    = 37.0f; // Baseline single-line height (refined live from Scaleform measured_h/3)
+    float focus_pad_v   = 10.0f;
+};
+
+inline MenuSizeMetrics get_menu_size_metrics(MenuSizePreset preset) noexcept {
+    MenuSizeMetrics m{};
+    if (preset == MenuSizePreset::Compact) {
+        m.card_w_normal = 920.0f;
+        m.card_w_wide   = 960.0f;
+        m.header_h      = 124.0f;
+        m.rows_y_off    = 138.0f;
+        m.footer_h      = 132.0f;
+        m.chrome_h      = m.rows_y_off + 14.0f + m.footer_h; // 284 px
+        m.pitch_roomy   = 136.0f;
+        m.pitch_compact = 116.0f;
+        m.pitch_min     = 100.0f;
+        m.row_sz_normal = 26;
+        m.row_sz_wide   = 24;
+        m.hdr_title_sz  = 30;
+        m.hdr_sub_sz    = 21;
+        m.hdr_tab_sz    = 23;
+        m.ftr_top_sz    = 21;
+        m.ftr_bot_sz    = 19;
+        m.est_line_h    = 32.0f;
+        m.focus_pad_v   = 8.0f;
+    } else if (preset == MenuSizePreset::Large) {
+        m.card_w_normal = 1160.0f;
+        m.card_w_wide   = 1220.0f;
+        m.header_h      = 162.0f;
+        m.rows_y_off    = 180.0f;
+        m.footer_h      = 172.0f;
+        m.chrome_h      = m.rows_y_off + 16.0f + m.footer_h; // 368 px
+        m.pitch_roomy   = 184.0f;
+        m.pitch_compact = 156.0f;
+        m.pitch_min     = 132.0f;
+        m.row_sz_normal = 36;
+        m.row_sz_wide   = 33;
+        m.hdr_title_sz  = 40;
+        m.hdr_sub_sz    = 28;
+        m.hdr_tab_sz    = 30;
+        m.ftr_top_sz    = 27;
+        m.ftr_bot_sz    = 24;
+        m.est_line_h    = 44.0f;
+        m.focus_pad_v   = 12.0f;
+    }
+    return m;
+}
 
 // Active module editing focus for menu layout collision handling (R5 R4-P1-01 & R4-P1-02).
 // Distinguishes the currently edited module (whose preview stays visible via temporary minimal avoidance)
@@ -585,12 +678,14 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
                                                    bool want_police_preview = true,
                                                    bool want_lyrics_preview = true,
                                                    int active_tab = 0,
-                                                   MenuEditFocus edit_focus = MenuEditFocus::Dialogue) noexcept {
+                                                   MenuEditFocus edit_focus = MenuEditFocus::Dialogue,
+                                                   MenuSizePreset size_preset = MenuSizePreset::Standard) noexcept {
+    const auto sm = get_menu_size_metrics(size_preset);
     MenuCardGeometry g{};
     // Default layout (R4 P1): stable width centered at X=1920, Y=1080.
     // Temporary minimal avoidance activates ONLY for the currently edited module (R5 R4-P1-01 / R4-P1-02);
     // leaving that module immediately restores exact (1920, 1080) centering!
-    g.w = wide_menu ? kMenuCardWidthWide : kMenuCardWidthNormal;
+    g.w = wide_menu ? sm.card_w_wide : sm.card_w_normal;
     const float center_x = std::floor((kStageWidth - g.w) * 0.5f);
     g.x = center_x;
 
@@ -651,19 +746,19 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
 
     const int eff_rows = std::max(1, visible_count);
     const int desired_blocks = std::clamp((eff_rows + (has_peek_next ? 1 : 0) + 1) / 2, 1, 5);
-    g.header_h = kMenuHeaderH;
-    g.rows_y_off = kMenuRowsYOff;
-    g.footer_h = kMenuFooterH;
+    g.header_h = sm.header_h;
+    g.rows_y_off = sm.rows_y_off;
+    g.footer_h = sm.footer_h;
 
     // Default centered vertical geometry (center Y = 1080)
-    const float full_roomy_h = kMenuChromeH + static_cast<float>(desired_blocks) * kMenuPitchRoomy;
+    const float full_roomy_h = sm.chrome_h + static_cast<float>(desired_blocks) * sm.pitch_roomy;
     const float center_y = std::floor(std::clamp((kStageHeight - full_roomy_h) * 0.5f,
                                                  kMenuSafeTop,
                                                  std::max(kMenuSafeTop, kMenuSafeBot - full_roomy_h)));
 
     if (!dialogue_preview_active) {
         g.blocks_used = desired_blocks;
-        g.row_pitch = kMenuPitchRoomy;
+        g.row_pitch = sm.pitch_roomy;
         g.max_visible_rows = std::min(10, g.blocks_used * 2);
         g.allow_peek = has_peek_next;
         g.h = full_roomy_h;
@@ -690,7 +785,7 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
     const bool centered_clear_below = (center_y >= preview_bounds.bottom + kMenuPreviewClearance - 0.5f);
     if (centered_clear_above || centered_clear_below) {
         g.blocks_used = desired_blocks;
-        g.row_pitch = kMenuPitchRoomy;
+        g.row_pitch = sm.pitch_roomy;
         g.max_visible_rows = std::min(10, g.blocks_used * 2);
         g.allow_peek = has_peek_next;
         g.h = full_roomy_h;
@@ -705,7 +800,7 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
     // Hide the colliding auxiliary dialogue preview so saved Custom Y NEVER keeps Level-1 menu off-center!
     if (edit_focus != MenuEditFocus::Dialogue) {
         g.blocks_used = desired_blocks;
-        g.row_pitch = kMenuPitchRoomy;
+        g.row_pitch = sm.pitch_roomy;
         g.max_visible_rows = std::min(10, g.blocks_used * 2);
         g.allow_peek = has_peek_next;
         g.h = full_roomy_h;
@@ -742,16 +837,16 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
     g.placed_below_preview = use_below;
 
     int blocks = desired_blocks;
-    while (blocks > 1 && (kMenuChromeH + static_cast<float>(blocks) * kMenuPitchCompact) > avail + 0.5f) {
+    while (blocks > 1 && (sm.chrome_h + static_cast<float>(blocks) * sm.pitch_compact) > avail + 0.5f) {
         --blocks;
     }
-    const float fit_pitch = (avail > kMenuChromeH)
-        ? ((avail - kMenuChromeH) / static_cast<float>(blocks))
-        : 112.0f;
+    const float fit_pitch = (avail > sm.chrome_h)
+        ? ((avail - sm.chrome_h) / static_cast<float>(blocks))
+        : sm.pitch_min;
     g.blocks_used = blocks;
-    g.row_pitch = std::floor(std::clamp(fit_pitch, 112.0f, kMenuPitchRoomy));
-    g.h = std::floor(std::min(avail, kMenuChromeH + static_cast<float>(blocks) * g.row_pitch));
-    if (g.h < kMenuChromeH + static_cast<float>(blocks) * 112.0f) {
+    g.row_pitch = std::floor(std::clamp(fit_pitch, sm.pitch_min, sm.pitch_roomy));
+    g.h = std::floor(std::min(avail, sm.chrome_h + static_cast<float>(blocks) * g.row_pitch));
+    if (g.h < sm.chrome_h + static_cast<float>(blocks) * sm.pitch_min) {
         g.h = std::max(0.0f, avail);
     }
     g.max_visible_rows = std::min(10, blocks * 2);
@@ -761,6 +856,70 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
     const float zone_center_y = z_top + (avail - g.h) * 0.5f;
     g.y = std::floor(std::clamp(zone_center_y, z_top, max_y));
     return g;
+}
+
+// Full-row focus highlight plate (rect 12) & left cyan accent bar (rect 13) geometry (v0.14.0 Phase 4).
+// Self-calibrates against real Scaleform 2-row block textHeight (measured_h / 3.0) so even and odd rows
+// stay dead-center across Compact / Standard / Large presets and all CJK / Latin / Cyrillic / Korean fonts.
+struct MenuFocusRect {
+    bool valid = false;
+    float bg_x = 0.0f, bg_y = 0.0f, bg_w = 0.0f, bg_h = 0.0f;
+    float bar_x = 0.0f, bar_y = 0.0f, bar_w = 6.0f, bar_h = 0.0f;
+};
+
+inline float calibrate_menu_line_height(float measured_2row_h,
+                                        MenuSizePreset size_preset,
+                                        float current_line_h) noexcept {
+    const auto sm = get_menu_size_metrics(size_preset);
+    const float base = (std::isfinite(current_line_h) && current_line_h > 10.0f) ? current_line_h : sm.est_line_h;
+    if (!vicehud_lyric::is_valid_measured_height(measured_2row_h)) return base;
+    const float cand = measured_2row_h / 3.0f; // 2 rows + 1 blank <br/> line of identical font size = 3 * L
+    if (cand < sm.est_line_h * 0.75f || cand > sm.est_line_h * 1.35f) return base;
+    return cand;
+}
+
+inline MenuFocusRect compute_menu_focus_rect(const MenuCardGeometry& mg,
+                                             int rel_row_in_window,
+                                             int visible_count,
+                                             float calibrated_line_h,
+                                             MenuSizePreset size_preset = MenuSizePreset::Standard,
+                                             bool has_scrollbar = false) noexcept {
+    MenuFocusRect fr{};
+    if (visible_count <= 0 || rel_row_in_window < 0 || rel_row_in_window >= visible_count) return fr;
+    const auto sm = get_menu_size_metrics(size_preset);
+    const float line_h = std::isfinite(calibrated_line_h)
+        ? std::clamp(calibrated_line_h, sm.est_line_h * 0.75f, sm.est_line_h * 1.35f)
+        : sm.est_line_h;
+
+    const int blk = rel_row_in_window / 2;
+    const int in_blk = rel_row_in_window % 2;
+    const float block_y = mg.y + mg.rows_y_off + static_cast<float>(blk) * mg.row_pitch;
+    const float text_top = block_y + 2.0f + ((in_blk == 1) ? (2.0f * line_h) : 0.0f);
+
+    const float min_y = mg.y + mg.header_h + 4.0f;
+    const float max_bot = mg.y + mg.h - mg.footer_h - 4.0f;
+    if (max_bot <= min_y + 20.0f) return fr;
+
+    float y0 = std::floor(text_top - sm.focus_pad_v);
+    float h0 = std::ceil(line_h + 2.0f * sm.focus_pad_v);
+    if (y0 < min_y) y0 = min_y;
+    if (y0 + h0 > max_bot) {
+        y0 = std::max(min_y, std::floor(max_bot - h0));
+        if (y0 + h0 > max_bot) h0 = std::max(16.0f, std::floor(max_bot - y0));
+    }
+
+    const float left_inset = 20.0f;
+    const float right_inset = has_scrollbar ? 34.0f : 20.0f;
+    fr.valid = true;
+    fr.bg_x  = std::floor(mg.x + left_inset);
+    fr.bg_y  = y0;
+    fr.bg_w  = std::max(120.0f, std::floor(mg.w - left_inset - right_inset));
+    fr.bg_h  = h0;
+    fr.bar_x = fr.bg_x;
+    fr.bar_y = fr.bg_y;
+    fr.bar_w = 6.0f;
+    fr.bar_h = fr.bg_h;
+    return fr;
 }
 
 struct MenuWindowSlice {

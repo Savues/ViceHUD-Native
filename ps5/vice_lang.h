@@ -129,6 +129,7 @@ struct ViceLang {
     std::string desc_pol_tactical, desc_pol_basic;
     std::string desc_npc_bar, desc_npc_hybrid;
     std::string desc_npc_color_on, desc_npc_color_off;
+    std::string desc_menu_compact, desc_menu_standard, desc_menu_large;
 
     // Track explicit external lang.ini desc overrides so community translations always take precedence
     bool custom_t0_desc[11]{};
@@ -143,6 +144,8 @@ struct ViceLang {
     std::string toast_switched_standalone;
     std::string toast_bottom_overlap;
     std::string toast_bg_unsupported_002;
+    std::string toast_reset_all_confirm;
+    std::string toast_reset_all_done;
 
     // Common value strings
     std::string val_on;
@@ -176,6 +179,14 @@ struct ViceLang {
     std::string val_inactive_tag;
     std::string val_overlap_tag;
     std::string val_unsupported_002;
+    std::string val_menu_compact;
+    std::string val_menu_standard;
+    std::string val_menu_large;
+    std::string val_reset_all_btn;
+    std::string val_reset_all_confirm;
+    std::string menu_size_label;
+    std::string menu_reset_all_label;
+    std::string menu_reset_all_desc;
 
     // Menu preview strings
     std::string prev_police_line;
@@ -329,6 +340,19 @@ struct ViceLang {
             L.desc_npc_hybrid = "实验性：近处可见路人显示在头顶，其余回落对话栏";
             L.desc_npc_color_on  = "多名路人同时或交替说话时，用不同颜色标签区分说话人";
             L.desc_npc_color_off = "所有路人字幕统一使用绿色标签";
+            L.desc_menu_compact  = "紧凑尺寸：适合桌面近距显示器，保留更多游戏画面预览";
+            L.desc_menu_standard = "标准尺寸（默认）：兼顾信息密度与预览空间";
+            L.desc_menu_large    = "大字模式：专为客厅 4K 大电视远距阅读优化";
+            L.toast_reset_all_confirm = "再按一次 [×] 确认恢复全部默认设置（按其他键取消）";
+            L.toast_reset_all_done    = "已恢复全部默认设置";
+            L.val_menu_compact        = "紧凑";
+            L.val_menu_standard       = "标准 (默认)";
+            L.val_menu_large          = "大字 (客厅电视)";
+            L.val_reset_all_btn       = "按 [×] 重置";
+            L.val_reset_all_confirm   = "再按 [×] 确认";
+            L.menu_size_label         = "菜单显示大小";
+            L.menu_reset_all_label    = "恢复全部默认设置";
+            L.menu_reset_all_desc     = "将所有页面的设置恢复为出厂默认值（需按 [×] 二次确认）";
 
             L.toast_need_single_lang = "双语模式需使用独立栏，请先将对话语言切为单语";
             L.toast_need_standalone = "当前为原生底栏，按 [方块] 切换独立栏后立即生效";
@@ -506,6 +530,19 @@ struct ViceLang {
             L.desc_npc_hybrid = "實驗性：近處可見路人顯示在頭頂，其餘回落對話欄";
             L.desc_npc_color_on  = "多名路人同時或交替說話時，以不同顏色標籤區分說話人";
             L.desc_npc_color_off = "所有路人字幕統一使用綠色標籤";
+            L.desc_menu_compact  = "精簡尺寸：適合桌面近距顯示器，保留更多遊戲畫面預覽";
+            L.desc_menu_standard = "標準尺寸（預設）：兼顧資訊密度與預覽空間";
+            L.desc_menu_large    = "大字模式：專為客廳 4K 大電視遠距閱讀最佳化";
+            L.toast_reset_all_confirm = "再按一次 [×] 確認還原全部預設值（按其他鍵取消）";
+            L.toast_reset_all_done    = "已還原全部預設值";
+            L.val_menu_compact        = "精簡";
+            L.val_menu_standard       = "標準 (預設)";
+            L.val_menu_large          = "大字 (客廳電視)";
+            L.val_reset_all_btn       = "按 [×] 重設";
+            L.val_reset_all_confirm   = "再按 [×] 確認";
+            L.menu_size_label         = "選單顯示大小";
+            L.menu_reset_all_label    = "還原全部預設值";
+            L.menu_reset_all_desc     = "將所有頁面的設定還原為出廠預設值（需按 [×] 二次確認）";
 
             L.toast_need_single_lang = "雙語模式需使用獨立欄，請先將對話語言切為單語";
             L.toast_need_standalone = "目前為原生底欄，按 [方塊] 切換獨立欄後立即生效";
@@ -683,6 +720,19 @@ struct ViceLang {
         L.desc_npc_hybrid = "Experimental: nearby visible speakers overhead, others in bar";
         L.desc_npc_color_on  = "Distinguish concurrent or alternating NPC speakers with distinct tag colors";
         L.desc_npc_color_off = "All NPC lines use the standard green tag";
+        L.desc_menu_compact  = "Compact size: ideal for desktop monitors with maximum preview room";
+        L.desc_menu_standard = "Standard size (default): balanced readability and preview space";
+        L.desc_menu_large    = "Large size: tuned for living-room 4K TV viewing distance";
+        L.toast_reset_all_confirm = "Press [Cross] again to reset ALL settings (any other button cancels)";
+        L.toast_reset_all_done    = "All settings restored to defaults";
+        L.val_menu_compact        = "Compact";
+        L.val_menu_standard       = "Standard (Default)";
+        L.val_menu_large          = "Large (4K TV)";
+        L.val_reset_all_btn       = "Press [Cross]";
+        L.val_reset_all_confirm   = "Confirm [Cross]";
+        L.menu_size_label         = "Menu Display Size";
+        L.menu_reset_all_label    = "Reset All Defaults";
+        L.menu_reset_all_desc     = "Restore all pages to factory defaults (requires 2nd [Cross] confirmation)";
 
         L.toast_need_single_lang = "Bilingual needs Standalone Bar - choose single language first";
         L.toast_need_standalone = "Native bar active - press [Square] to switch to Standalone Bar";
@@ -874,6 +924,16 @@ struct ViceLang {
         if (k == "toast_switched_standalone") { toast_switched_standalone = v; return true; }
         if (k == "toast_bottom_overlap") { toast_bottom_overlap = v; return true; }
         if (k == "toast_bg_unsupported_002") { toast_bg_unsupported_002 = v; return true; }
+        if (k == "toast_reset_all_confirm") { toast_reset_all_confirm = v; return true; }
+        if (k == "toast_reset_all_done") { toast_reset_all_done = v; return true; }
+        if (k == "val_menu_compact") { val_menu_compact = v; return true; }
+        if (k == "val_menu_standard") { val_menu_standard = v; return true; }
+        if (k == "val_menu_large") { val_menu_large = v; return true; }
+        if (k == "val_reset_all_btn") { val_reset_all_btn = v; return true; }
+        if (k == "val_reset_all_confirm") { val_reset_all_confirm = v; return true; }
+        if (k == "menu_size_label") { menu_size_label = v; return true; }
+        if (k == "menu_reset_all_label") { menu_reset_all_label = v; return true; }
+        if (k == "menu_reset_all_desc") { menu_reset_all_desc = v; return true; }
         if (k == "tab_0") { tab_names[0] = v; return true; }
         if (k == "tab_1") { tab_names[1] = v; return true; }
         if (k == "tab_2") { tab_names[2] = v; return true; }

@@ -429,9 +429,9 @@ void test_05_menu_slots_submenu_prompts_and_i18n() {
     }
     check(ctrl.is_open(), "5B: menu opened");
 
-    // Tab 0 has 4 rows; row 1 enters Dialogue Submenu (10 rows)
+    // Tab 0 has 6 rows (v0.14.0 adds Menu Display Size + 2-step Reset All Defaults); row 1 enters Dialogue Submenu (10 rows)
     auto v0 = ctrl.build_view(cfg, L, true);
-    check(v0.total_rows == 4 && v0.submenu == 0, "5B: Tab 0 has 4 rows");
+    check(v0.total_rows == 6 && v0.submenu == 0, "5B: Tab 0 has 6 rows");
 
     press(VH_BTN_DOWN);  // row 1: Dialogue Subtitles >
     press(VH_BTN_CROSS); // enter submenu
@@ -592,6 +592,19 @@ void test_06_liveness_recovery_and_abi() {
         in.acq_points_to_cave = true;
         in.cave_card_addr = 0x700000ULL;
         in.cur_acq = 0x700000ULL;
+        in.mbox_magic = VH_MBOX_MAGIC_V7;
+        in.mbox_orig_acq = 0x600000ULL;
+        auto d = plan_card_recovery(in);
+        check(d.allow_install && d.action == CardInstallAction::HotUpgradeLegacyV7 && d.orig_acq == 0x600000ULL,
+              "6C: recovers legacy VHMBOX07 (v0.13.0) hook cleanly");
+    }
+    {
+        CardRecoveryInput in{};
+        in.cave_is_orig = false;
+        in.cave_matches_stub = false;
+        in.acq_points_to_cave = true;
+        in.cave_card_addr = 0x700000ULL;
+        in.cur_acq = 0x700000ULL;
         in.mbox_magic = VH_MBOX_MAGIC_V6;
         in.mbox_orig_acq = 0x600000ULL;
         auto d = plan_card_recovery(in);
@@ -611,11 +624,11 @@ void test_06_liveness_recovery_and_abi() {
               "6C: refuses corrupted/self-loop hook cleanly");
     }
 
-    // 6D. Protocol VHMBOX07 ABI invariants (compile-time & runtime)
-    check(VH_MAX_TEXTS == 17 && VH_MAX_RECTS == 12 && VH_HTML_CAP == 640, "6D: VHMBOX07 dimensions");
+    // 6D. Protocol VHMBOX08 ABI invariants (compile-time & runtime)
+    check(VH_MAX_TEXTS == 17 && VH_MAX_RECTS == 16 && VH_HTML_CAP == 640, "6D: VHMBOX08 dimensions (17 texts, 16 rects)");
     check(sizeof(VhMailbox) <= VH_PAD_MBOX_OFFSET, "6D: VhMailbox fits strictly below pad mailbox +0x3800");
     check(offsetof(VhMailbox, revision) == 0x18u && offsetof(VhMailbox, master_visible) == 0x28u,
-          "6D: VHMBOX07 preserves VHMBOX06 header offsets for hot-upgrade");
+          "6D: VHMBOX08 preserves VHMBOX06/VHMBOX07 header offsets for hot-upgrade");
 
     // 6E. RuntimeStatus v0.13.0 JSON serialization
     vicehud_web::RuntimeStatus rs;
@@ -2247,6 +2260,200 @@ void test_21_v014_p3_npc_multi_speaker_colors() {
           "v0.14 P3: dual overhead bubble includes colored speaker dot within HTML cap");
 }
 
+// v0.14.0 Phase 4: 4K Menu UI/UX Redesign (Compact/Standard/Large presets, full-row focus rect + self-calibration,
+// refined switch/action states, and safe 2-step Reset All Defaults while keeping TRIANGLE single-item reset).
+void test_22_v014_p4_menu_redesign_sizes_focus_and_reset_all() {
+    using namespace vicehud_bar;
+    using namespace vicehud_menu;
+    using namespace vicehud_lang;
+    using namespace vicehud_html;
+
+    // 1. Config persistence & strict JSON validation for menu_size
+    {
+        ViceConfig c{};
+        check(c.menu_size == "standard", "v0.14 P4: default menu_size is standard");
+        check(c.apply_json("{\"menu_size\":\"large\"}") && c.menu_size == "large", "v0.14 P4: JSON accepts large");
+        check(c.apply_json("{\"menu_size\":\"compact\"}") && c.menu_size == "compact", "v0.14 P4: JSON accepts compact");
+        check(!c.apply_json("{\"menu_size\":\"giant\"}") && c.menu_size == "compact", "v0.14 P4: JSON rejects invalid enum without mutation");
+        check(!c.apply_json("{\"menu_size\":2}") && c.menu_size == "compact", "v0.14 P4: JSON rejects numeric menu_size");
+        c.apply_kv("menu_size", "LARGE");
+        check(c.menu_size == "large", "v0.14 P4: INI apply_kv normalizes case");
+        c.apply_kv("menu_size", "bogus");
+        check(c.menu_size == "standard", "v0.14 P4: INI apply_kv falls back to standard");
+        check(c.to_json().find("\"menu_size\":\"standard\"") != std::string::npos, "v0.14 P4: to_json emits menu_size");
+    }
+
+    // 2. All 3 MenuSizePresets stay strictly centered at (1920, 1080) with monotonic sizing & safe bounds
+    for (bool wide : {false, true}) {
+        const auto gc = compute_menu_card_geometry(wide, 86.0f, 728.0f, 2480.0f, 10, false, false,
+                                                   vicehud_dialogue::DialogueAnchor::Bottom, {}, true, true, 0,
+                                                   MenuEditFocus::None, MenuSizePreset::Compact);
+        const auto gs = compute_menu_card_geometry(wide, 86.0f, 728.0f, 2480.0f, 10, false, false,
+                                                   vicehud_dialogue::DialogueAnchor::Bottom, {}, true, true, 0,
+                                                   MenuEditFocus::None, MenuSizePreset::Standard);
+        const auto gl = compute_menu_card_geometry(wide, 86.0f, 728.0f, 2480.0f, 10, false, false,
+                                                   vicehud_dialogue::DialogueAnchor::Bottom, {}, true, true, 0,
+                                                   MenuEditFocus::None, MenuSizePreset::Large);
+        check(gc.w < gs.w && gs.w < gl.w, "v0.14 P4: menu width strictly grows Compact < Standard < Large");
+        check(gc.h < gs.h && gs.h < gl.h, "v0.14 P4: menu height strictly grows Compact < Standard < Large");
+        for (const auto& g : {gc, gs, gl}) {
+            const float cx = g.x + g.w * 0.5f;
+            const float cy = g.y + g.h * 0.5f;
+            check(std::fabs(cx - 1920.0f) <= 1.0f, "v0.14 P4: preset centered horizontally at 1920");
+            check(std::fabs(cy - 1080.0f) <= 1.0f, "v0.14 P4: preset centered vertically at 1080");
+            check(g.x >= kMenuSafeLeft && g.x + g.w <= kMenuSafeRight &&
+                  g.y >= kMenuSafeTop && g.y + g.h <= kMenuSafeBot,
+                  "v0.14 P4: preset card strictly within safe 4K margins");
+        }
+    }
+
+    // 3. Focus highlight rect & Scaleform line-height self-calibration across all 3 presets and rows 0..9
+    check(std::fabs(calibrate_menu_line_height(114.0f, MenuSizePreset::Standard, 37.0f) - 38.0f) < 0.01f,
+          "v0.14 P4: calibrates line height as measured_2row_h / 3.0");
+    check(std::fabs(calibrate_menu_line_height(500.0f, MenuSizePreset::Standard, 37.0f) - 37.0f) < 0.01f,
+          "v0.14 P4: rejects out-of-band measured_h");
+    check(std::fabs(calibrate_menu_line_height(std::numeric_limits<float>::quiet_NaN(), MenuSizePreset::Standard, 37.0f) - 37.0f) < 0.01f,
+          "v0.14 P4: rejects NaN measured_h");
+
+    for (MenuSizePreset preset : {MenuSizePreset::Compact, MenuSizePreset::Standard, MenuSizePreset::Large}) {
+        const auto sm = get_menu_size_metrics(preset);
+        const auto mg = compute_menu_card_geometry(false, 86.0f, 728.0f, 2480.0f, 10, false, false,
+                                                   vicehud_dialogue::DialogueAnchor::Bottom, {}, false, false, 1,
+                                                   MenuEditFocus::None, preset);
+        float prev_y = -1.0f;
+        for (int r = 0; r < 10; ++r) {
+            const auto fr_no_sb = compute_menu_focus_rect(mg, r, 10, sm.est_line_h, preset, false);
+            const auto fr_sb    = compute_menu_focus_rect(mg, r, 10, sm.est_line_h, preset, true);
+            check(fr_no_sb.valid && fr_sb.valid, "v0.14 P4: focus rect valid for all rows");
+            check(fr_no_sb.bar_x == fr_no_sb.bg_x && fr_no_sb.bar_w == 6.0f && fr_no_sb.bar_h == fr_no_sb.bg_h,
+                  "v0.14 P4: left cyan bar aligns with focus plate");
+            check(fr_sb.bg_w < fr_no_sb.bg_w, "v0.14 P4: scrollbar reserves right padding cleanly");
+            check(fr_no_sb.bg_y >= mg.y + mg.header_h + 3.5f &&
+                  fr_no_sb.bg_y + fr_no_sb.bg_h <= mg.y + mg.h - mg.footer_h - 3.5f,
+                  "v0.14 P4: focus rect stays strictly inside menu body band");
+            check(fr_no_sb.bg_y > prev_y, "v0.14 P4: focus rect advances monotonically down rows 0..9");
+            prev_y = fr_no_sb.bg_y;
+        }
+    }
+
+    // 4. Controller: Row 4 Menu Display Size & Row 5 2-Step Confirmed Reset All Defaults
+    ViceConfig cfg{};
+    cfg.menu_combo = 4; // L1+R1+Down
+    cfg.lyrics_x = 2220.0f;
+    cfg.police_font_scale = 1.60f;
+    const ViceLang L = ViceLang::make_preset(LangPreset::ZhHans);
+    NativeMenuController ctrl;
+    uint64_t t = 1000;
+    auto send_pad = [&](uint32_t btns, uint64_t dt = 40) {
+        t += dt;
+        PadSample ps{};
+        ps.connected = true;
+        ps.buttons = btns;
+        return ctrl.update(ps, true, cfg, L, t, true);
+    };
+    auto tap = [&](uint32_t btn) {
+        auto r = send_pad(btn, 40);
+        send_pad(0, 40);
+        return r;
+    };
+
+    // Open menu
+    send_pad(VH_BTN_L1 | VH_BTN_R1 | VH_BTN_DOWN, 400);
+    send_pad(VH_BTN_L1 | VH_BTN_R1 | VH_BTN_DOWN, 400);
+    send_pad(0, 40);
+    check(ctrl.is_open(), "v0.14 P4: controller opens");
+
+    // Navigate to Row 4 (Menu Display Size): standard -> large -> compact, then TRIANGLE resets ONLY menu_size
+    for (int i = 0; i < 4; ++i) tap(VH_BTN_DOWN);
+    check(ctrl.build_view(cfg, L, true).row == 4, "v0.14 P4: cursor on Row 4 (menu_size)");
+    tap(VH_BTN_RIGHT);
+    check(cfg.menu_size == "large", "v0.14 P4: RIGHT cycles standard -> large");
+    tap(VH_BTN_RIGHT);
+    check(cfg.menu_size == "compact", "v0.14 P4: RIGHT cycles large -> compact");
+    tap(VH_BTN_TRIANGLE);
+    check(cfg.menu_size == "standard" && cfg.lyrics_x == 2220.0f,
+          "v0.14 P4: TRIANGLE on Row 4 restores only menu_size without touching lyrics_x");
+
+    // Navigate to Row 5 (Reset All Defaults)
+    tap(VH_BTN_DOWN);
+    auto v5 = ctrl.build_view(cfg, L, true);
+    check(v5.row == 5 && v5.rows[5].is_action && !v5.rows[5].action_armed,
+          "v0.14 P4: Row 5 renders as unarmed action row");
+
+    // TRIANGLE, LEFT, RIGHT must be strict no-ops on Row 5
+    auto o_tri = tap(VH_BTN_TRIANGLE);
+    auto o_l   = tap(VH_BTN_LEFT);
+    auto o_r   = tap(VH_BTN_RIGHT);
+    check(!o_tri.config_changed && !o_l.config_changed && !o_r.config_changed &&
+          !ctrl.is_reset_all_armed() && cfg.lyrics_x == 2220.0f,
+          "v0.14 P4: TRIANGLE/LEFT/RIGHT cannot arm or trigger Reset All");
+
+    // First CROSS arms confirmation; holding CROSS across multiple frames does NOT double-fire
+    auto o_arm = send_pad(VH_BTN_CROSS, 40);
+    check(!o_arm.config_changed && ctrl.is_reset_all_armed() && cfg.lyrics_x == 2220.0f,
+          "v0.14 P4: first CROSS arms confirmation without mutating config");
+    auto v5_armed = ctrl.build_view(cfg, L, true);
+    check(v5_armed.rows[5].action_armed && v5_armed.toast == L.toast_reset_all_confirm &&
+          v5_armed.toast_tone == MenuTone::Warning,
+          "v0.14 P4: armed state shows warning toast and armed badge");
+    send_pad(VH_BTN_CROSS, 400); // still held -> gated, must NOT reset!
+    check(ctrl.is_reset_all_armed() && cfg.lyrics_x == 2220.0f,
+          "v0.14 P4: holding CROSS cannot trigger 2nd confirmation");
+    send_pad(0, 40);
+
+    // Pressing CIRCLE while armed cancels confirmation WITHOUT closing menu
+    auto o_cancel = tap(VH_BTN_CIRCLE);
+    check(ctrl.is_open() && !o_cancel.closed_now && !ctrl.is_reset_all_armed() && cfg.lyrics_x == 2220.0f,
+          "v0.14 P4: CIRCLE cancels armed Reset All cleanly without closing menu");
+
+    // Timeout auto-disarms after 4000ms
+    tap(VH_BTN_CROSS);
+    check(ctrl.is_reset_all_armed(), "v0.14 P4: re-armed");
+    send_pad(0, 4100);
+    check(!ctrl.is_reset_all_armed(), "v0.14 P4: 4s timeout auto-disarms");
+
+    // Moving UP cancels arming
+    tap(VH_BTN_CROSS);
+    check(ctrl.is_reset_all_armed(), "v0.14 P4: armed before UP");
+    tap(VH_BTN_UP);
+    check(!ctrl.is_reset_all_armed() && ctrl.build_view(cfg, L, true).row == 4,
+          "v0.14 P4: navigating away cancels armed state");
+
+    // Second CROSS within 4s executes full reset cleanly
+    tap(VH_BTN_DOWN);
+    tap(VH_BTN_CROSS);
+    auto o_exec = tap(VH_BTN_CROSS);
+    check(o_exec.config_changed && !ctrl.is_reset_all_armed() &&
+          cfg.lyrics_x == 2480.0f && cfg.police_font_scale == 1.0f && cfg.menu_combo == 0 && cfg.menu_size == "standard",
+          "v0.14 P4: 2nd CROSS restores all factory defaults cleanly");
+    check(ctrl.build_view(cfg, L, true).toast == L.toast_reset_all_done &&
+          ctrl.build_view(cfg, L, true).toast_tone == MenuTone::Success,
+          "v0.14 P4: emits success toast after Reset All");
+
+    // 5. Multi-language HTML cap & refined switch/action badge checks across all 3 presets
+    for (LangPreset lp : {LangPreset::ZhHans, LangPreset::ZhHant, LangPreset::En}) {
+        const ViceLang lang = ViceLang::make_preset(lp);
+        for (MenuSizePreset preset : {MenuSizePreset::Compact, MenuSizePreset::Standard, MenuSizePreset::Large}) {
+            const auto sm = get_menu_size_metrics(preset);
+            const int rsz = lang.wide_menu ? sm.row_sz_wide : sm.row_sz_normal;
+            MenuRowInput rows[2]{
+                {lang.m_t0_label[0], lang.val_on, true, false, false, lang.ascii_nav, true, false, false, false},
+                {lang.menu_reset_all_label, lang.val_reset_all_confirm, false, false, false, lang.ascii_nav, false, false, true, true},
+            };
+            std::string blk = build_menu_row_block_html(rows, 2, rsz, rsz, false, "", "", "", VH_HTML_CAP - 1);
+            check(!blk.empty() && blk.size() <= VH_HTML_CAP - 1, "v0.14 P4: row block fits HTML cap across presets & langs");
+            check(blk.find(lang.ascii_nav ? "* " : "● ") != std::string::npos, "v0.14 P4: active bool switch shows dot/asterisk badge");
+
+            MenuRowInput armed_sel[1]{
+                {lang.menu_reset_all_label, lang.val_reset_all_confirm, true, false, false, lang.ascii_nav, false, false, true, true},
+            };
+            std::string ablk = build_menu_row_block_html(armed_sel, 1, rsz, rsz, false, "", "", "", VH_HTML_CAP - 1);
+            check(ablk.find("#FFD28A") != std::string::npos && ablk.size() <= VH_HTML_CAP - 1,
+                  "v0.14 P4: armed Reset All row uses warning #FFD28A highlight");
+        }
+    }
+}
+
 } // namespace
 
 int main() try {
@@ -2271,7 +2478,8 @@ int main() try {
     test_19_r5_p201_triangle_repeat_conflict();
     test_20_v014_p2_locale_aware_safe_text_and_kana_filter();
     test_21_v014_p3_npc_multi_speaker_colors();
-    std::cout << "PASS all v0.14.0-dev dialogue, Issue #6 locale filter, NPC multi-speaker colors, story matrix, standalone bar, menu, strict weak ordering & liveness tests\n";
+    test_22_v014_p4_menu_redesign_sizes_focus_and_reset_all();
+    std::cout << "PASS all v0.14.0-dev dialogue, Issue #6 locale filter, NPC multi-speaker colors, Phase 4 menu redesign, story matrix, standalone bar, menu, strict weak ordering & liveness tests\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

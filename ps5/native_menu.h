@@ -35,6 +35,10 @@ struct MenuItemView {
     bool is_submenu = false;
     bool disabled = false;
     vicehud_html::MenuTone desc_tone = vicehud_html::MenuTone::Info;
+    bool is_bool_on = false;
+    bool is_bool_off = false;
+    bool is_action = false;
+    bool action_armed = false;
 };
 
 struct MenuRenderState {
@@ -98,6 +102,7 @@ class NativeMenuController {
     std::string toast_;
     vicehud_html::MenuTone toast_tone_ = vicehud_html::MenuTone::Info;
     uint64_t toast_until_ms_ = 0;
+    uint64_t reset_all_confirm_until_ms_ = 0; // 4s 2-step confirmation window for General Row 5 (Reset All Defaults)
     bool dirty_ = true;
 
     static int active_page_id(int tab, int submenu) noexcept {
@@ -107,11 +112,11 @@ class NativeMenuController {
     static int tab_row_count(int page) noexcept {
         if (page == 100) return 10; // Dialogue Subtitles submenu (4 core + 6 appearance)
         switch (page) {
-            case 0: return 4;  // General (Master, Dialogue Subtitles >, Reduced Motion, Menu Trigger)
+            case 0: return 6;  // General (Master, Dialogue Subtitles >, Reduced Motion, Menu Trigger, Menu Size, Reset All)
             case 1: return 10; // Scrolling Lyrics
             case 2: return 5;  // Police Panel
             case 3: return 8;  // NPC & Sensitivity (incl. Multi-Speaker Colors)
-            default: return 4;
+            default: return 6;
         }
     }
 
@@ -177,7 +182,8 @@ class NativeMenuController {
                                       const vicehud_lang::ViceLang& L,
                                       int page,
                                       int r,
-                                      bool supports_backdrop) {
+                                      bool supports_backdrop,
+                                      bool reset_all_armed = false) {
         using Tone = vicehud_html::MenuTone;
         const auto eff = cfg.effective_dialogue(true, supports_backdrop);
         if (page == 100) {
@@ -281,7 +287,8 @@ class NativeMenuController {
                                 false, true, Tone::Error};
                     }
                     return {L.m_sub_label[7].c_str(), sub_d(7, cfg.bilingual_bg ? L.desc_bg_on : L.desc_bg_off),
-                            cfg.bilingual_bg ? L.val_on : L.val_off, false, false, Tone::Info};
+                            cfg.bilingual_bg ? L.val_on : L.val_off, false, false, Tone::Info,
+                            cfg.bilingual_bg, !cfg.bilingual_bg};
                 case 8:
                     if (!supports_backdrop) {
                         return {L.m_sub_label[8].c_str(), L.toast_bg_unsupported_002.c_str(), L.val_unsupported_002,
@@ -292,7 +299,8 @@ class NativeMenuController {
                             false, false, Tone::Info};
                 case 9:
                     return {L.m_sub_label[9].c_str(), sub_d(9, cfg.bilingual_anim ? L.desc_anim_on : L.desc_anim_off),
-                            cfg.bilingual_anim ? L.val_on : L.val_off, false, false, Tone::Info};
+                            cfg.bilingual_anim ? L.val_on : L.val_off, false, false, Tone::Info,
+                            cfg.bilingual_anim, !cfg.bilingual_anim};
                 default: break;
             }
             return {"", "", "", false, false, Tone::Info};
@@ -303,13 +311,28 @@ class NativeMenuController {
             };
             switch (r) {
                 case 0: return {L.m_t0_label[0].c_str(), t0_d(0, cfg.enabled ? L.desc_master_on : L.desc_master_off),
-                                cfg.enabled ? L.val_on : L.val_off, false, false, Tone::Info};
+                                cfg.enabled ? L.val_on : L.val_off, false, false, Tone::Info,
+                                cfg.enabled, !cfg.enabled};
                 case 1: return {L.m_t0_label[1].c_str(), L.m_t0_desc[1].c_str(),
                                 summarize_dialogue_entry(cfg, L, supports_backdrop), true, false, Tone::Info};
                 case 2: return {L.m_t0_label[4].c_str(), L.m_t0_desc[4].c_str(),
-                                cfg.reduced_motion ? L.val_on : L.val_off, false, false, Tone::Info};
+                                cfg.reduced_motion ? L.val_on : L.val_off, false, false, Tone::Info,
+                                cfg.reduced_motion, !cfg.reduced_motion};
                 case 3: return {L.m_t0_label[5].c_str(), L.m_t0_desc[5].c_str(),
                                 L.combo_label(cfg.menu_combo), false, false, Tone::Info};
+                case 4: {
+                    const bool is_com = (cfg.menu_size == "compact");
+                    const bool is_lrg = (cfg.menu_size == "large");
+                    const std::string& val = is_com ? L.val_menu_compact : (is_lrg ? L.val_menu_large : L.val_menu_standard);
+                    const std::string& dyn = is_com ? L.desc_menu_compact : (is_lrg ? L.desc_menu_large : L.desc_menu_standard);
+                    return {L.menu_size_label.c_str(), dyn.c_str(), val, false, false, Tone::Info};
+                }
+                case 5: {
+                    const std::string& val = reset_all_armed ? L.val_reset_all_confirm : L.val_reset_all_btn;
+                    const char* desc = reset_all_armed ? L.toast_reset_all_confirm.c_str() : L.menu_reset_all_desc.c_str();
+                    return {L.menu_reset_all_label.c_str(), desc, val, false, false,
+                            reset_all_armed ? Tone::Warning : Tone::Info, false, false, true, reset_all_armed};
+                }
                 default: break;
             }
         }
@@ -318,9 +341,9 @@ class NativeMenuController {
                 return L.custom_t1_desc[idx] ? L.m_t1_desc[idx].c_str() : dyn.c_str();
             };
             switch (r) {
-                case 0: return {L.m_t1_label[0].c_str(), L.m_t1_desc[0].c_str(), cfg.lyrics_enabled ? L.val_on : L.val_off, false, false, Tone::Info};
-                case 1: return {L.m_t1_label[1].c_str(), L.m_t1_desc[1].c_str(), cfg.lyrics_bilingual ? L.val_on : L.val_off, false, false, Tone::Info};
-                case 2: return {L.m_t1_label[2].c_str(), L.m_t1_desc[2].c_str(), cfg.lyrics_scroll ? L.val_on : L.val_off, false, false, Tone::Info};
+                case 0: return {L.m_t1_label[0].c_str(), L.m_t1_desc[0].c_str(), cfg.lyrics_enabled ? L.val_on : L.val_off, false, false, Tone::Info, cfg.lyrics_enabled, !cfg.lyrics_enabled};
+                case 1: return {L.m_t1_label[1].c_str(), L.m_t1_desc[1].c_str(), cfg.lyrics_bilingual ? L.val_on : L.val_off, false, false, Tone::Info, cfg.lyrics_bilingual, !cfg.lyrics_bilingual};
+                case 2: return {L.m_t1_label[2].c_str(), L.m_t1_desc[2].c_str(), cfg.lyrics_scroll ? L.val_on : L.val_off, false, false, Tone::Info, cfg.lyrics_scroll, !cfg.lyrics_scroll};
                 case 3: return {L.m_t1_label[3].c_str(), L.m_t1_desc[3].c_str(), cfg.lyrics_show_prev ? L.val_3row : L.val_2row, false, false, Tone::Info};
                 case 4: {
                     const auto bm = vicehud_dialogue::resolve_banner_mode(cfg.lyrics_banner, cfg.lyrics_station_keep);
@@ -373,7 +396,8 @@ class NativeMenuController {
                 case 6: return {L.m_t3_label[6].c_str(), L.m_t3_desc[6].c_str(), fmt_u("%u ms", cfg.hysteresis_ms), false, false, Tone::Info};
                 case 7: return {L.m_t3_label[7].c_str(),
                                 t3_d(7, cfg.npc_speaker_colors ? L.desc_npc_color_on : L.desc_npc_color_off),
-                                cfg.npc_speaker_colors ? L.val_on : L.val_off, false, false, Tone::Info};
+                                cfg.npc_speaker_colors ? L.val_on : L.val_off, false, false, Tone::Info,
+                                cfg.npc_speaker_colors, !cfg.npc_speaker_colors};
                 default: break;
             }
         }
@@ -447,6 +471,8 @@ class NativeMenuController {
                 case 1: return false; // Submenu entry cannot be reset directly; no misleading toast
                 case 2: cfg.reduced_motion = def.reduced_motion; changed = true; break;
                 case 3: cfg.menu_combo     = def.menu_combo;     changed = true; break;
+                case 4: cfg.menu_size      = def.menu_size;      changed = true; break;
+                case 5: return false; // Reset All Defaults requires explicit 2-step CROSS confirmation, NEVER TRIANGLE!
                 default: break;
             }
         } else if (page == 1) {
@@ -628,6 +654,14 @@ class NativeMenuController {
                 case 1: return false; // Opens Dialogue Subtitles submenu on CROSS / RIGHT
                 case 2: cfg.reduced_motion = !cfg.reduced_motion; return true;
                 case 3: cfg.menu_combo = (cfg.menu_combo + (dir > 0 ? 1 : 5)) % 6; return true;
+                case 4: {
+                    static constexpr const char* kSizes[3] = {"compact", "standard", "large"};
+                    int cur = (cfg.menu_size == "compact") ? 0 : ((cfg.menu_size == "large") ? 2 : 1);
+                    int nxt = (cur + (dir > 0 ? 1 : 2)) % 3;
+                    cfg.menu_size = kSizes[nxt];
+                    return true;
+                }
+                case 5: return false; // Reset All Defaults handled exclusively via 2-step CROSS edge trigger
                 default: break;
             }
         } else if (page == 1) {
@@ -759,6 +793,7 @@ public:
 
     bool is_open() const { return open_; }
     int current_submenu() const { return submenu_; }
+    bool is_reset_all_armed() const { return reset_all_confirm_until_ms_ != 0; }
 
     void force_close(uint64_t now) {
         open_ = false;
@@ -768,6 +803,7 @@ public:
         repeat_btn_ = 0;
         repeat_next_ms_ = 0;
         wait_release_mask_ = 0;
+        reset_all_confirm_until_ms_ = 0;
         clear_toast();
         close_grace_until_ms_ = now + 150ULL;
     }
@@ -784,6 +820,10 @@ public:
 
         if (toast_until_ms_ != 0 && now >= toast_until_ms_) {
             clear_toast();
+            if (open_) dirty_ = true;
+        }
+        if (reset_all_confirm_until_ms_ != 0 && now >= reset_all_confirm_until_ms_) {
+            reset_all_confirm_until_ms_ = 0;
             if (open_) dirty_ = true;
         }
 
@@ -814,6 +854,7 @@ public:
                     combo_hold_start_ms_ = 0;
                     repeat_btn_ = 0;
                     repeat_next_ms_ = 0;
+                    reset_all_confirm_until_ms_ = 0;
                     wait_release_mask_ = btns & (VH_BTN_UP | VH_BTN_DOWN | VH_BTN_LEFT | VH_BTN_RIGHT |
                                                  VH_BTN_CROSS | VH_BTN_CIRCLE | VH_BTN_TRIANGLE | VH_BTN_SQUARE);
                     clear_toast();
@@ -839,6 +880,7 @@ public:
             repeat_btn_ = 0;
             repeat_next_ms_ = 0;
             wait_release_mask_ = 0;
+            reset_all_confirm_until_ms_ = 0;
             clear_toast();
             out.closed_now = true;
             close_grace_until_ms_ = now + 200ULL;
@@ -866,6 +908,17 @@ public:
         const uint32_t eff_btns    = btns & ~wait_release_mask_;
         const uint32_t eff_pressed = pressed & ~wait_release_mask_;
 
+        // If 2-step Reset All confirmation is armed, pressing CIRCLE cancels confirmation cleanly without closing menu
+        if ((eff_pressed & VH_BTN_CIRCLE) && reset_all_confirm_until_ms_ != 0) {
+            reset_all_confirm_until_ms_ = 0;
+            clear_toast();
+            wait_release_mask_ |= (btns & VH_BTN_CIRCLE);
+            dirty_ = true;
+            out.need_render = true;
+            dirty_ = false;
+            return out;
+        }
+
         // Back out of submenu on CIRCLE; save & close on CIRCLE (top-level) or repeating configured touchpad swipe
         bool swipe_close = (cfg.menu_combo >= 0 && cfg.menu_combo <= 3 && swipe_dir == cfg.menu_combo);
         if ((eff_pressed & VH_BTN_CIRCLE) && submenu_ != 0) {
@@ -875,6 +928,7 @@ public:
             clamp_scroll();
             repeat_btn_ = 0;
             repeat_next_ms_ = 0;
+            reset_all_confirm_until_ms_ = 0;
             wait_release_mask_ |= (btns & (VH_BTN_CIRCLE | VH_BTN_CROSS | VH_BTN_UP | VH_BTN_DOWN | VH_BTN_LEFT | VH_BTN_RIGHT));
             clear_toast();
             dirty_ = true;
@@ -888,6 +942,7 @@ public:
             repeat_btn_ = 0;
             repeat_next_ms_ = 0;
             wait_release_mask_ = 0;
+            reset_all_confirm_until_ms_ = 0;
             clear_toast();
             close_grace_until_ms_ = now + 260ULL;
             out.closed_now = true;
@@ -914,6 +969,11 @@ public:
         // Single-item default restore on TRIANGLE (exclusive action; R4 Section 5.2 + R5 R4-P2-01)
         const int page = active_page_id(tab_, submenu_);
         if (eff_pressed & VH_BTN_TRIANGLE) {
+            if (reset_all_confirm_until_ms_ != 0) {
+                reset_all_confirm_until_ms_ = 0;
+                clear_toast();
+                dirty_ = true;
+            }
             // Clear key-repeat & gate currently-held direction/confirm/reset keys until released
             // so same-frame repeat or simultaneous CROSS never corrupts the restored default.
             repeat_btn_ = 0;
@@ -938,6 +998,7 @@ public:
             scroll_ = 0;
             repeat_btn_ = 0;
             repeat_next_ms_ = 0;
+            reset_all_confirm_until_ms_ = 0;
             clear_toast();
             dirty_ = true;
         } else if (submenu_ == 0 && (eff_pressed & VH_BTN_R1)) {
@@ -946,6 +1007,35 @@ public:
             scroll_ = 0;
             repeat_btn_ = 0;
             repeat_next_ms_ = 0;
+            reset_all_confirm_until_ms_ = 0;
+            clear_toast();
+            dirty_ = true;
+        }
+
+        // Edge-triggered 2-step Reset All Defaults on General tab Row 5 (CROSS only; 4s confirmation window)
+        if (submenu_ == 0 && tab_ == 0 && row_ == 5 && (eff_pressed & VH_BTN_CROSS)) {
+            repeat_btn_ = 0;
+            repeat_next_ms_ = 0;
+            wait_release_mask_ |= (btns & (VH_BTN_CROSS | VH_BTN_LEFT | VH_BTN_RIGHT | VH_BTN_UP | VH_BTN_DOWN));
+            if (reset_all_confirm_until_ms_ != 0 && now < reset_all_confirm_until_ms_) {
+                cfg = ViceConfig{};
+                cfg.clamp_all();
+                reset_all_confirm_until_ms_ = 0;
+                set_toast(lang.toast_reset_all_done, vicehud_html::MenuTone::Success, now, 3000ULL);
+                out.config_changed = true;
+            } else {
+                reset_all_confirm_until_ms_ = now + 4000ULL;
+                set_toast(lang.toast_reset_all_confirm, vicehud_html::MenuTone::Warning, now, 4000ULL);
+            }
+            out.need_render = true;
+            dirty_ = false;
+            return out;
+        }
+
+        // Any other pressed button cancels armed 2-step Reset All confirmation cleanly
+        if (reset_all_confirm_until_ms_ != 0 &&
+            (eff_pressed & (VH_BTN_UP | VH_BTN_DOWN | VH_BTN_LEFT | VH_BTN_RIGHT | VH_BTN_SQUARE)) != 0u) {
+            reset_all_confirm_until_ms_ = 0;
             clear_toast();
             dirty_ = true;
         }
@@ -1031,12 +1121,13 @@ public:
         st.visible_count = std::min(kVisibleRows, st.total_rows - scroll_);
         st.items_above = scroll_;
         st.items_below = std::max(0, st.total_rows - (scroll_ + st.visible_count));
+        const bool reset_all_armed = (reset_all_confirm_until_ms_ != 0);
         if (st.items_below > 0) {
             st.has_peek_next = true;
-            st.peek_next = describe_item(cfg, lang, page, scroll_ + st.visible_count, supports_backdrop);
+            st.peek_next = describe_item(cfg, lang, page, scroll_ + st.visible_count, supports_backdrop, reset_all_armed);
         }
         for (int i = 0; i < st.visible_count; ++i) {
-            st.rows[i] = describe_item(cfg, lang, page, scroll_ + i, supports_backdrop);
+            st.rows[i] = describe_item(cfg, lang, page, scroll_ + i, supports_backdrop, reset_all_armed);
             if (scroll_ + i == row_) {
                 st.selected_desc = st.rows[i].desc;
                 st.desc_tone = st.rows[i].desc_tone;

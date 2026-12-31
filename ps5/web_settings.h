@@ -108,6 +108,7 @@ button.btn{border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-
     <div class="row"><div><div class="lbl" data-i="l_ui_lang">游戏内 HUD / 菜单语言</div><div class="sub" data-i="d_ui_lang">默认自动跟随字幕库及 /data/vicehud/lang.ini（非中文库自动回退英文防方块）；强制指定可跳过 lang.ini</div></div><div class="ctl"><select id="ui_lang"><option value="auto" data-i="o_lang_auto">自动 (推荐)</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="en">English (ASCII)</option></select></div></div>
     <div class="row"><div><div class="lbl" data-i="l_reduced_motion">减少动态效果（MEMC 友好）</div><div class="sub" data-i="d_reduced_motion">缩短位移改为轻量渐隐，适合开启运动补偿的显示器</div></div><div class="ctl"><input type="checkbox" id="reduced_motion"/></div></div>
     <div class="row"><div><div class="lbl" data-i="l_menu_combo">游戏内手柄设置菜单呼出方式</div><div class="sub" data-i="d_menu_combo">纯离线在游戏画面内滑动触摸板或按组合键呼出原生设置面板</div></div><div class="ctl"><select id="menu_combo"><option value="0" data-i="o_c0">触摸板向左滑 (默认)</option><option value="1" data-i="o_c1">触摸板向右滑</option><option value="2" data-i="o_c2">触摸板向上滑</option><option value="3" data-i="o_c3">触摸板向下滑</option><option value="4" data-i="o_c4">L1 + R1 + 十字键下</option><option value="5" data-i="o_c5">关闭快捷键</option></select></div></div>
+    <div class="row"><div><div class="lbl" data-i="l_menu_size">游戏内菜单显示大小</div><div class="sub" data-i="d_menu_size">紧凑（桌面显示器）/ 标准（默认）/ 大字（客厅 4K 电视）</div></div><div class="ctl"><select id="menu_size"><option value="compact" data-i="o_ms_com">紧凑</option><option value="standard" data-i="o_ms_std">标准 (默认)</option><option value="large" data-i="o_ms_lrg">大字 (客厅电视)</option></select></div></div>
 
     <div class="sec-hd" data-i="sec_dlg">对话字幕栏（电台 DJ + 路人 NPC 共用）</div>
     <div class="hint-box" id="dlg_hint"><span id="dlg_hint_txt"></span><button class="btn-mini" id="btn_switch_custom" style="display:none" onclick="switchToStandalone()" data-i="b_switch_custom">切换为独立栏</button></div>
@@ -176,6 +177,8 @@ const I18N={
   l_reduced_motion:'减少动态效果（MEMC 友好）',d_reduced_motion:'缩短位移改为轻量渐隐，适合开启运动补偿的显示器',
   l_menu_combo:'游戏内手柄设置菜单呼出方式',d_menu_combo:'纯离线在游戏画面内滑动触摸板或按组合键呼出原生设置面板',
   o_c0:'触摸板向左滑 (默认)',o_c1:'触摸板向右滑',o_c2:'触摸板向上滑',o_c3:'触摸板向下滑',o_c4:'L1 + R1 + 十字键下',o_c5:'关闭快捷键',
+  l_menu_size:'游戏内菜单显示大小',d_menu_size:'紧凑（桌面显示器）/ 标准（默认）/ 大字（客厅 4K 电视）',
+  o_ms_com:'紧凑',o_ms_std:'标准 (默认)',o_ms_lrg:'大字 (客厅电视)',
   l_dlg_renderer:'显示方式',d_dlg_renderer:'游戏原生底栏（默认，固定底部且避让主线）或 ViceHUD 4K 独立字幕栏（单语也可移至顶部）',
   o_ren_native:'游戏原生底栏 (默认)',o_ren_custom:'ViceHUD 独立字幕栏',
   l_dlg_lang:'对话语言',d_dlg_lang:'仅译文 / 仅原文（缺失时自动回退译文）/ 双语（自动启用独立栏并同步作用于警务与路人）',
@@ -234,6 +237,8 @@ const I18N={
   l_reduced_motion:'減少動態效果（MEMC 友善）',d_reduced_motion:'縮短位移改為輕量漸隱，適合開啟運動補償的顯示器',
   l_menu_combo:'遊戲內手把設定選單呼出方式',d_menu_combo:'純離線於遊戲畫面內滑動觸控板或按組合鍵開啟原生設定面板',
   o_c0:'觸控板向左滑 (預設)',o_c1:'觸控板向右滑',o_c2:'觸控板向上滑',o_c3:'觸控板向下滑',o_c4:'L1 + R1 + 十字鍵下',o_c5:'關閉快捷鍵',
+  l_menu_size:'遊戲內選單顯示大小',d_menu_size:'緊湊（桌面顯示器）/ 標準（預設）/ 大字（客廳 4K 電視）',
+  o_ms_com:'緊湊',o_ms_std:'標準 (預設)',o_ms_lrg:'大字 (客廳電視)',
   l_dlg_renderer:'顯示方式',d_dlg_renderer:'遊戲原生底欄（預設，固定底部且避讓主線）或 ViceHUD 4K 獨立字幕欄（單語也可移至頂部）',
   o_ren_native:'遊戲原生底欄 (預設)',o_ren_custom:'ViceHUD 獨立字幕欄',
   l_dlg_lang:'對話語言',d_dlg_lang:'僅譯文 / 僅原文（缺失時自動回退譯文）/ 雙語（自動啟用獨立欄並同步作用於警務與路人）',
@@ -292,6 +297,8 @@ const I18N={
   l_reduced_motion:'Reduced Motion (MEMC Friendly)',d_reduced_motion:'Gentle fade-only transitions without slides',
   l_menu_combo:'In-Game Gamepad Menu Trigger',d_menu_combo:'Open the pure-offline 4K settings overlay in-game',
   o_c0:'Touchpad Left Swipe (Default)',o_c1:'Touchpad Right Swipe',o_c2:'Touchpad Up Swipe',o_c3:'Touchpad Down Swipe',o_c4:'L1 + R1 + D-Pad Down',o_c5:'Disabled',
+  l_menu_size:'In-Game Menu Display Size',d_menu_size:'Compact (desktop monitor) / Standard (default) / Large (4K TV)',
+  o_ms_com:'Compact',o_ms_std:'Standard (Default)',o_ms_lrg:'Large (4K TV)',
   l_dlg_renderer:'Display Mode',d_dlg_renderer:'Native bottom bar (default, yields to story) or ViceHUD 4K standalone bar (top/bottom/custom)',
   o_ren_native:'Native Bottom Bar (Default)',o_ren_custom:'ViceHUD Standalone Bar',
   l_dlg_lang:'Dialogue Language',d_dlg_lang:'Translation only / Original only (falls back to translation if missing) / Bilingual (auto standalone)',
@@ -426,6 +433,7 @@ async function loadCfg(){
   document.getElementById('npc_placement').value=(c.npc_placement==='hybrid')?'hybrid':'bar';
   document.getElementById('npc_max_lines').value=String(c.npc_max_lines===undefined?1:c.npc_max_lines);
   document.getElementById('menu_combo').value=String(c.menu_combo===undefined?0:c.menu_combo);
+  document.getElementById('menu_size').value=c.menu_size||'standard';
   ranges.forEach(id=>{const el=document.getElementById(id);if(c[id]!==undefined)el.value=c[id];valEl(id).textContent=fmt(id,el.value);});
   loadedGains={npc_min:Number(c.npc_min_gain),npc_keep:Number(c.npc_keep_gain),pol_min:Number(c.pol_min_gain),pol_keep:Number(c.pol_keep_gain)};
   let savedLang=null;try{savedLang=localStorage.getItem('vh_lang');}catch(e){}
@@ -449,7 +457,8 @@ async function saveCfg(){
     lyrics_hide_on_story:document.getElementById('lyrics_hide_on_story').value==='true',
     npc_placement:document.getElementById('npc_placement').value,
     npc_max_lines:Number(document.getElementById('npc_max_lines').value),
-    menu_combo:Number(document.getElementById('menu_combo').value)
+    menu_combo:Number(document.getElementById('menu_combo').value),
+    menu_size:document.getElementById('menu_size').value
   };
   checks.forEach(id=>body[id]=document.getElementById(id).checked);
   ranges.forEach(id=>body[id]=Number(document.getElementById(id).value));

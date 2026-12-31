@@ -74,6 +74,7 @@ struct ViceConfig {
 
     bool reduced_motion = false;    // true = gentle fade-only / minimal slide (friendly for MEMC / motion sensitivity)
     int menu_combo = 0;             // 0=触摸板左滑(默认), 1=右滑, 2=上滑, 3=下滑, 4=L1+R1+下, 5=关闭
+    std::string menu_size = "standard"; // v0.14.0: "compact" | "standard" (default) | "large" (4K TV)
 
     static float sanitize_float(float v, float def_v, float lo, float hi) {
         if (!std::isfinite(v)) return def_v;
@@ -142,6 +143,12 @@ struct ViceConfig {
         hysteresis_ms     = std::clamp<uint32_t>(hysteresis_ms, 100u, 2000u);
         radio_world_gain  = sanitize_float(radio_world_gain, 0.350f, 0.050f, 1.000f);
         menu_combo        = std::clamp(menu_combo, 0, 5);
+        {
+            std::string ms_low = menu_size;
+            for (auto& ch : ms_low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (ms_low == "compact" || ms_low == "standard" || ms_low == "large") menu_size = ms_low;
+            else menu_size = "standard";
+        }
         if (ui_lang != "auto" && ui_lang != "zh-Hans" && ui_lang != "zh-Hant" && ui_lang != "en") {
             ui_lang = "auto";
         }
@@ -294,6 +301,12 @@ struct ViceConfig {
         else if (k == "radio_world_gain") radio_world_gain = std::strtof(v.c_str(), nullptr);
         else if (k == "reduced_motion") reduced_motion = (v == "1" || v == "true");
         else if (k == "menu_combo") menu_combo = static_cast<int>(std::strtol(v.c_str(), nullptr, 10));
+        else if (k == "menu_size") {
+            std::string lv = v;
+            for (auto& ch : lv) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (lv == "compact" || lv == "standard" || lv == "large") menu_size = lv;
+            else menu_size = "standard";
+        }
     }
 
     void apply_kv(const std::string& k, const std::string& v) {
@@ -372,7 +385,8 @@ struct ViceConfig {
             "hysteresis_ms=%u\n"
             "radio_world_gain=%.3f\n"
             "reduced_motion=%d\n"
-            "menu_combo=%d\n",
+            "menu_combo=%d\n"
+            "menu_size=%s\n",
             enabled ? 1 : 0,
             dialogue_renderer.c_str(),
             dialogue_lang_mode.c_str(),
@@ -402,7 +416,8 @@ struct ViceConfig {
             npc_speaker_colors ? 1 : 0,
             pol_min_gain, pol_keep_gain, hysteresis_ms, radio_world_gain,
             reduced_motion ? 1 : 0,
-            menu_combo);
+            menu_combo,
+            menu_size.c_str());
         bool write_ok = (n > 0) && (std::fflush(f) == 0) && !std::ferror(f);
         bool close_ok = (std::fclose(f) == 0);
         if (!write_ok || !close_ok) {
@@ -449,7 +464,7 @@ struct ViceConfig {
             "\"npc_min_gain\":%.3f,\"npc_keep_gain\":%.3f,\"npc_max_lines\":%d,"
             "\"npc_placement\":\"%s\",\"npc_head_distance_m\":%d,\"npc_head_scale_pct\":%d,\"npc_speaker_colors\":%s,"
             "\"pol_min_gain\":%.3f,\"pol_keep_gain\":%.3f,\"hysteresis_ms\":%u,"
-            "\"radio_world_gain\":%.3f,\"reduced_motion\":%s,\"menu_combo\":%d}",
+            "\"radio_world_gain\":%.3f,\"reduced_motion\":%s,\"menu_combo\":%d,\"menu_size\":\"%s\"}",
             enabled ? "true" : "false",
             dialogue_renderer.c_str(),
             dialogue_lang_mode.c_str(),
@@ -480,7 +495,8 @@ struct ViceConfig {
             pol_min_gain, pol_keep_gain, hysteresis_ms,
             radio_world_gain,
             reduced_motion ? "true" : "false",
-            menu_combo);
+            menu_combo,
+            menu_size.c_str());
         return std::string(buf);
     }
 
@@ -716,6 +732,12 @@ struct ViceConfig {
         if (k == "radio_world_gain") return parse_strict_float(v, is_string, radio_world_gain);
         if (k == "reduced_motion") return parse_strict_bool(v, is_string, reduced_motion);
         if (k == "menu_combo") return parse_strict_int(v, is_string, menu_combo);
+        if (k == "menu_size") {
+            if (!is_string) return false;
+            if (v != "compact" && v != "standard" && v != "large") return false;
+            menu_size = v;
+            return true;
+        }
         if (k == "version") return is_string; // Read-only metadata emitted by to_json()
         return false; // Reject unknown fields / typos strictly
     }

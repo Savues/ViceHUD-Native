@@ -9,12 +9,17 @@
 #define VH_STATE_ADDR     0x0e4dc000ULL // 16 KiB RW internal GFx handle + anim state (0x0e4dc000..0x0e4e0000)
 #define VH_OLD_MBOX_ADDR  0x0628fd40ULL // Legacy v0.5.3 CAVE_A13 mailbox (for seamless hot-upgrade)
 
-#define VH_MBOX_MAGIC     0x56484D424F583037ULL // "VHMBOX07" (v0.13.0: 17 text slots / 12 rects / 640 B HTML)
+#define VH_MBOX_MAGIC     0x56484D424F583038ULL // "VHMBOX08" (v0.14.0: 17 text slots / 16 rects / 640 B HTML)
+#define VH_MBOX_MAGIC_V7  0x56484D424F583037ULL // "VHMBOX07" (v0.13.0 legacy magic for seamless hot-upgrade)
 #define VH_MBOX_MAGIC_V6  0x56484D424F583036ULL // "VHMBOX06" (v0.12.x legacy magic for unclean hot-upgrade recovery)
-#define VH_STATE_MAGIC    0x5648535441543039ULL // "VHSTAT09" (v0.13.0: 17 text slots / 12 rects)
+#define VH_STATE_MAGIC    0x5648535441543130ULL // "VHSTAT10" (v0.14.0: 17 text slots / 16 rects)
 
-#define VH_MAX_RECTS       12
+#define VH_MAX_RECTS       16
 #define VH_MAX_TEXTS       17
+#define VH_MENU_RECT_FOCUS_BG   12 // Menu full-row focus highlight plate (#17424B), above panel rect 1 & behind row text
+#define VH_MENU_RECT_FOCUS_BAR  13 // Menu left cyan focus accent bar (#56E1D4), above rect 12
+#define VH_MENU_RECT_HDR_DIV    14 // Menu header bottom subtle divider (#243447)
+#define VH_MENU_RECT_SCROLL_THB 15 // Menu scrollbar cyan thumb (#56E1D4), above rect 6 track
 #define VH_LYRIC_SLOT_MIN  3  // Slots 3..7 are children of lyric_clip Sprite (5-row recycled pool)
 #define VH_LYRIC_SLOT_MAX  7
 #define VH_BANNER_SLOT     8  // Song / Artist / Station banner slot (child of root, with shadow)
@@ -97,9 +102,9 @@ typedef struct VhMailbox {
     volatile float clip_y;            // +0x3c lyric_clip Sprite Y
     volatile float clip_w;            // +0x40 lyric_clip scrollRect W
     volatile float clip_h;            // +0x44 lyric_clip scrollRect H
-    VhRectSlot rects[VH_MAX_RECTS];   // +0x48 (576 bytes = 12 * 48)
-    VhTextSlot texts[VH_MAX_TEXTS];   // +0x288 (12,376 bytes = 17 * 728)
-} VhMailbox; // 13,024 bytes (fits cleanly below VH_PAD_MBOX_OFFSET = 14,336 B)
+    VhRectSlot rects[VH_MAX_RECTS];   // +0x48 (768 bytes = 16 * 48)
+    VhTextSlot texts[VH_MAX_TEXTS];   // +0x348 (12,376 bytes = 17 * 728)
+} VhMailbox; // 13,216 bytes (fits cleanly below VH_PAD_MBOX_OFFSET = 14,336 B, 1,120 B free)
 
 #ifdef __cplusplus
 static_assert(sizeof(VhTextSlot) == 728, "VhTextSlot layout mismatch");
