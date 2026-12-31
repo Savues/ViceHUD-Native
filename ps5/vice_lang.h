@@ -128,13 +128,14 @@ struct ViceLang {
     std::string desc_lyr_story_keep, desc_lyr_story_hide;
     std::string desc_pol_tactical, desc_pol_basic;
     std::string desc_npc_bar, desc_npc_hybrid;
+    std::string desc_npc_color_on, desc_npc_color_off;
 
     // Track explicit external lang.ini desc overrides so community translations always take precedence
     bool custom_t0_desc[11]{};
     bool custom_sub_desc[10]{};
     bool custom_t1_desc[10]{};
     bool custom_t2_desc[5]{};
-    bool custom_t3_desc[7]{};
+    bool custom_t3_desc[8]{};
 
     // Interactive submenu guidance toasts (v0.13.0)
     std::string toast_need_single_lang;
@@ -185,12 +186,12 @@ struct ViceLang {
     std::string prev_lyric_cur;
     std::string prev_lyric_nxt;
 
-    // Menu items: Tab 0 (11 slots for t0_0..t0_10 backward compat), Dialogue Submenu (10), Tab 1 (10), Tab 2 (5), Tab 3 (7)
+    // Menu items: Tab 0 (11 slots for t0_0..t0_10 backward compat), Dialogue Submenu (10), Tab 1 (10), Tab 2 (5), Tab 3 (8)
     std::string m_t0_label[11], m_t0_desc[11];
     std::string m_sub_label[10], m_sub_desc[10];
     std::string m_t1_label[10], m_t1_desc[10];
     std::string m_t2_label[5], m_t2_desc[5];
-    std::string m_t3_label[7], m_t3_desc[7];
+    std::string m_t3_label[8], m_t3_desc[8];
 
     const char* combo_label(int mode) const {
         switch (mode) {
@@ -326,6 +327,8 @@ struct ViceLang {
             L.desc_pol_basic = "使用简洁烟熏黑底警频字幕条";
             L.desc_npc_bar = "路人对话统一显示在对话字幕栏中";
             L.desc_npc_hybrid = "实验性：近处可见路人显示在头顶，其余回落对话栏";
+            L.desc_npc_color_on  = "多名路人同时或交替说话时，用不同颜色标签区分说话人";
+            L.desc_npc_color_off = "所有路人字幕统一使用绿色标签";
 
             L.toast_need_single_lang = "双语模式需使用独立栏，请先将对话语言切为单语";
             L.toast_need_standalone = "当前为原生底栏，按 [方块] 切换独立栏后立即生效";
@@ -419,6 +422,7 @@ struct ViceLang {
             L.m_t3_label[4] = "路人拾取门槛";      L.m_t3_desc[4] = "越低越能收录远处路人(0.015)；越高仅收近处清晰对话(默认 0.045)";
             L.m_t3_label[5] = "警务语音门槛";      L.m_t3_desc[5] = "越低越灵敏，越高越过滤远处警声 (默认 0.016)";
             L.m_t3_label[6] = "语音保持迟滞";      L.m_t3_desc[6] = "防止短暂音量波动导致字幕闪烁 (默认 650 ms)";
+            L.m_t3_label[7] = "多路人说话人配色";  L.m_t3_desc[7] = L.desc_npc_color_on;
             return L;
         }
 
@@ -500,6 +504,8 @@ struct ViceLang {
             L.desc_pol_basic = "使用簡潔煙燻黑底警頻字幕條";
             L.desc_npc_bar = "路人對話統一顯示在對話字幕欄中";
             L.desc_npc_hybrid = "實驗性：近處可見路人顯示在頭頂，其餘回落對話欄";
+            L.desc_npc_color_on  = "多名路人同時或交替說話時，以不同顏色標籤區分說話人";
+            L.desc_npc_color_off = "所有路人字幕統一使用綠色標籤";
 
             L.toast_need_single_lang = "雙語模式需使用獨立欄，請先將對話語言切為單語";
             L.toast_need_standalone = "目前為原生底欄，按 [方塊] 切換獨立欄後立即生效";
@@ -593,6 +599,7 @@ struct ViceLang {
             L.m_t3_label[4] = "路人拾取門檻";      L.m_t3_desc[4] = "越低越能收錄遠處路人(0.015)；越高僅收近處清晰對話(預設 0.045)";
             L.m_t3_label[5] = "警務語音門檻";      L.m_t3_desc[5] = "越低越靈敏，越高越過濾遠處警聲 (預設 0.016)";
             L.m_t3_label[6] = "語音保持遲滯";      L.m_t3_desc[6] = "防止短暫音量波動導致字幕閃爍 (預設 650 ms)";
+            L.m_t3_label[7] = "多路人說話人配色";  L.m_t3_desc[7] = L.desc_npc_color_on;
             return L;
         }
 
@@ -674,6 +681,8 @@ struct ViceLang {
         L.desc_pol_basic = "Minimal dark strips for police radio subtitles";
         L.desc_npc_bar = "Shows NPC dialogue together in the subtitle bar";
         L.desc_npc_hybrid = "Experimental: nearby visible speakers overhead, others in bar";
+        L.desc_npc_color_on  = "Distinguish concurrent or alternating NPC speakers with distinct tag colors";
+        L.desc_npc_color_off = "All NPC lines use the standard green tag";
 
         L.toast_need_single_lang = "Bilingual needs Standalone Bar - choose single language first";
         L.toast_need_standalone = "Native bar active - press [Square] to switch to Standalone Bar";
@@ -767,6 +776,7 @@ struct ViceLang {
         L.m_t3_label[4] = "NPC Gain Threshold";   L.m_t3_desc[4] = "Lower (0.015) hears distant NPCs; higher = closer only (0.045)";
         L.m_t3_label[5] = "Police Gain Thresh.";  L.m_t3_desc[5] = "Minimum audio gain for police speech (default 0.016)";
         L.m_t3_label[6] = "Audio Hold Window";    L.m_t3_desc[6] = "Hysteresis hold to prevent flicker on dips (default 650 ms)";
+        L.m_t3_label[7] = "NPC Speaker Colors";   L.m_t3_desc[7] = L.desc_npc_color_on;
         return L;
     }
 
@@ -958,7 +968,7 @@ struct ViceLang {
         if (parse_item("sub_", m_sub_label, m_sub_desc, custom_sub_desc, 10)) return true;
         if (parse_item("t1_", m_t1_label, m_t1_desc, custom_t1_desc, 10)) return true;
         if (parse_item("t2_", m_t2_label, m_t2_desc, custom_t2_desc, 5)) return true;
-        if (parse_item("t3_", m_t3_label, m_t3_desc, custom_t3_desc, 7)) return true;
+        if (parse_item("t3_", m_t3_label, m_t3_desc, custom_t3_desc, 8)) return true;
         return false;
     }
 

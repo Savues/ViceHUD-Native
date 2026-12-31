@@ -66,6 +66,7 @@ struct ViceConfig {
     int npc_placement = 0;          // 0 = bar (default, legacy bottom bar), 1 = hybrid (overhead + bar fallback)
     int npc_head_distance_m = 10;   // Overhead enter distance D in meters (5..15, exit D+1)
     int npc_head_scale_pct = 100;   // Overhead font scale percentage (80..140)
+    bool npc_speaker_colors = true; // v0.14.0: distinguish concurrent/alternating NPC speakers by tag color
     float pol_min_gain = 0.016f;    // Police speech onset gain
     float pol_keep_gain = 0.007f;   // Police speech release hysteresis gain
     uint32_t hysteresis_ms = 650u;  // Audio dip hold window (ms)
@@ -281,6 +282,7 @@ struct ViceConfig {
         }
         else if (k == "npc_head_distance_m") npc_head_distance_m = static_cast<int>(std::strtol(v.c_str(), nullptr, 10));
         else if (k == "npc_head_scale_pct") npc_head_scale_pct = static_cast<int>(std::strtol(v.c_str(), nullptr, 10));
+        else if (k == "npc_speaker_colors") npc_speaker_colors = (v != "0" && v != "false");
         else if (k == "npc_enabled") {
             bool en = (v != "0" && v != "false");
             if (!en) npc_max_lines = 0;
@@ -364,6 +366,7 @@ struct ViceConfig {
             "npc_placement=%s\n"
             "npc_head_distance_m=%d\n"
             "npc_head_scale_pct=%d\n"
+            "npc_speaker_colors=%d\n"
             "pol_min_gain=%.3f\n"
             "pol_keep_gain=%.3f\n"
             "hysteresis_ms=%u\n"
@@ -396,6 +399,7 @@ struct ViceConfig {
             npc_min_gain, npc_keep_gain, npc_max_lines,
             npc_placement == 1 ? "hybrid" : "bar",
             npc_head_distance_m, npc_head_scale_pct,
+            npc_speaker_colors ? 1 : 0,
             pol_min_gain, pol_keep_gain, hysteresis_ms, radio_world_gain,
             reduced_motion ? 1 : 0,
             menu_combo);
@@ -443,7 +447,7 @@ struct ViceConfig {
             "\"lyrics_hide_on_story\":%s,\"lyrics_anim_ms\":%u,"
             "\"lyrics_x\":%.0f,\"lyrics_y\":%.0f,\"lyrics_font_scale\":%.2f,"
             "\"npc_min_gain\":%.3f,\"npc_keep_gain\":%.3f,\"npc_max_lines\":%d,"
-            "\"npc_placement\":\"%s\",\"npc_head_distance_m\":%d,\"npc_head_scale_pct\":%d,"
+            "\"npc_placement\":\"%s\",\"npc_head_distance_m\":%d,\"npc_head_scale_pct\":%d,\"npc_speaker_colors\":%s,"
             "\"pol_min_gain\":%.3f,\"pol_keep_gain\":%.3f,\"hysteresis_ms\":%u,"
             "\"radio_world_gain\":%.3f,\"reduced_motion\":%s,\"menu_combo\":%d}",
             enabled ? "true" : "false",
@@ -472,6 +476,7 @@ struct ViceConfig {
             npc_min_gain, npc_keep_gain, npc_max_lines,
             npc_placement == 1 ? "hybrid" : "bar",
             npc_head_distance_m, npc_head_scale_pct,
+            npc_speaker_colors ? "true" : "false",
             pol_min_gain, pol_keep_gain, hysteresis_ms,
             radio_world_gain,
             reduced_motion ? "true" : "false",
@@ -697,6 +702,7 @@ struct ViceConfig {
         }
         if (k == "npc_head_distance_m") return parse_strict_int(v, is_string, npc_head_distance_m);
         if (k == "npc_head_scale_pct") return parse_strict_int(v, is_string, npc_head_scale_pct);
+        if (k == "npc_speaker_colors") return parse_strict_bool(v, is_string, npc_speaker_colors);
         if (k == "npc_enabled") {
             bool en = false;
             if (!parse_strict_bool(v, is_string, en)) return false;

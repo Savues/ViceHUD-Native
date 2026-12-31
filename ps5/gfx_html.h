@@ -415,16 +415,23 @@ inline RenderedParts build_npc_head_html(const std::string& wrapped_text,
                                          int en_sz,
                                          bool want_bilingual,
                                          size_t max_bytes = 447,
-                                         ScriptLocale locale = ScriptLocale::Chinese) {
+                                         ScriptLocale locale = ScriptLocale::Chinese,
+                                         const char* accent_dot_hex = nullptr,
+                                         bool ascii_safe = false) {
     RenderedParts res{};
     const std::string open_p = "<p align=\"center\">";
     const std::string close_p = "</p>";
+    std::string dot_prefix;
+    if (accent_dot_hex && accent_dot_hex[0]) {
+        dot_prefix = std::string("<font face=\"$font1\" size=\"") + std::to_string(sz) +
+                     "\" color=\"" + accent_dot_hex + "\">" + (ascii_safe ? "* " : "● ") + "</font>";
+    }
     const std::string text_open = "<font face=\"$font0\" size=\"" + std::to_string(sz) + "\" color=\"#FFFFFF\">";
     const std::string text_close = "</font>";
     const std::string en_open = "<br/><font face=\"$font0\" size=\"" + std::to_string(en_sz) + "\" color=\"#CBD5E1\">";
     const std::string en_close = "</font>";
 
-    const size_t base_overhead = open_p.size() + close_p.size() + text_open.size() + text_close.size();
+    const size_t base_overhead = open_p.size() + close_p.size() + dot_prefix.size() + text_open.size() + text_close.size();
     if (base_overhead >= max_bytes) return res;
     const size_t avail = max_bytes - base_overhead;
     const size_t en_overhead = en_open.size() + en_close.size();
@@ -461,7 +468,7 @@ inline RenderedParts build_npc_head_html(const std::string& wrapped_text,
     }
 
     res.html.reserve(max_bytes);
-    res.html += open_p + text_open + esc_text + text_close;
+    res.html += open_p + dot_prefix + text_open + esc_text + text_close;
     if (!esc_en.empty()) {
         res.html += en_open + esc_en + en_close;
     }

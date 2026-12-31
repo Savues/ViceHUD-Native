@@ -3,6 +3,7 @@
 #include "gfx_html.h"
 #include "gfx_protocol.h"
 #include "native_menu.h"
+#include "npc_speaker_style.h"
 #include "stub_recovery.h"
 #include "vice_config.h"
 #include "vice_lang.h"
@@ -2197,6 +2198,55 @@ void test_20_v014_p2_locale_aware_safe_text_and_kana_filter() {
           "v0.14 P2: custom lang.ini code=ja resolves to Japanese script locale");
 }
 
+void test_21_v014_p3_npc_multi_speaker_colors() {
+    using namespace vicehud_npc_style;
+    check(std::string(palette_for_slot(0).native_hc_hash) == "30a77f66" &&
+              std::string(palette_for_slot(0).hex_color) == "#86EFAC",
+          "v0.14 P3: Slot 0 uses COLOR_GREEN / #86EFAC");
+    check(std::string(palette_for_slot(1).native_hc_hash) == "561646e4" &&
+              std::string(palette_for_slot(1).hex_color) == "#F9A8D4",
+          "v0.14 P3: Slot 1 uses binary-verified COLOR_PINK / #F9A8D4");
+
+    const uint64_t kA = make_npc_speaker_key(0, 101, 2, false);
+    const uint64_t kA_next_clip = make_npc_speaker_key(0, 101, 5, false);
+    check(kA == kA_next_clip, "v0.14 P3: same bank across clips yields identical speaker key");
+    const uint64_t kSameBank1 = make_npc_speaker_key(0, 101, 2, true);
+    const uint64_t kSameBank2 = make_npc_speaker_key(0, 101, 5, true);
+    check(kSameBank1 != kSameBank2, "v0.14 P3: concurrent same-bank speakers disambiguate by slot");
+    const uint64_t kPed1 = make_npc_speaker_key(0x70001000ULL, 101, 2, false);
+    const uint64_t kPed2 = make_npc_speaker_key(0x70002000ULL, 101, 5, false);
+    check(kPed1 != kPed2, "v0.14 P3: verified CPed pointers distinguish same-bank speakers");
+
+    NpcSpeakerColorAssigner asgn;
+    const uint64_t kB = make_npc_speaker_key(0, 202, 4, false);
+    const uint64_t kC = make_npc_speaker_key(0, 303, 6, false);
+
+    check(asgn.assign(kA, 1000ULL, true) == 0, "v0.14 P3: solo speaker A gets Slot 0");
+    check(asgn.assign(kA, 3500ULL, true) == 0, "v0.14 P3: speaker A keeps Slot 0 after short pause");
+    check(asgn.assign(kB, 4000ULL, true, kA) == 1, "v0.14 P3: second speaker B gets Slot 1");
+    check(asgn.assign(kA, 5000ULL, true, kB) == 0, "v0.14 P3: alternating back to A stays Slot 0");
+    check(asgn.assign(kB, 6000ULL, true, kA) == 1, "v0.14 P3: alternating back to B stays Slot 1");
+    check(asgn.assign(kC, 6500ULL, true, kB) == 0, "v0.14 P3: 3rd speaker C protects active B and takes Slot 0");
+    check(asgn.assign(kB, 6600ULL, true, kC) == 1, "v0.14 P3: active B keeps Slot 1 intact");
+    check(asgn.assign(kB, 20000ULL, true) == 0, "v0.14 P3: after >8s expiry solo speaker resets cleanly to Slot 0");
+    check(asgn.assign(kA, 20100ULL, false, kB) == 0 && asgn.assign(kB, 20100ULL, false, kA) == 0,
+          "v0.14 P3: disabled toggle forces Slot 0 for every speaker");
+
+    ViceConfig cfg{};
+    check(cfg.npc_speaker_colors, "v0.14 P3: npc_speaker_colors defaults to true");
+    check(cfg.apply_json("{\"npc_speaker_colors\":false}") && !cfg.npc_speaker_colors,
+          "v0.14 P3: JSON sets npc_speaker_colors=false");
+    check(!cfg.apply_json("{\"npc_speaker_colors\":\"yes\"}") && !cfg.npc_speaker_colors,
+          "v0.14 P3: JSON rejects non-boolean npc_speaker_colors");
+    check(cfg.to_json().find("\"npc_speaker_colors\":false") != std::string::npos,
+          "v0.14 P3: to_json serializes npc_speaker_colors");
+
+    auto head_html = vicehud_html::build_npc_head_html("你好", "Hello", 36, 26, true, 639,
+                                                       vicehud_html::ScriptLocale::Chinese, "#F9A8D4", false);
+    check(head_html.html.find("#F9A8D4") != std::string::npos && head_html.html.size() <= 639u,
+          "v0.14 P3: dual overhead bubble includes colored speaker dot within HTML cap");
+}
+
 } // namespace
 
 int main() try {
@@ -2220,7 +2270,8 @@ int main() try {
     test_18_r5_p102_custom_y_cross_page_centering();
     test_19_r5_p201_triangle_repeat_conflict();
     test_20_v014_p2_locale_aware_safe_text_and_kana_filter();
-    std::cout << "PASS all v0.14.0-dev dialogue, Issue #6 locale filter, story matrix, standalone bar, menu, strict weak ordering & liveness tests\n";
+    test_21_v014_p3_npc_multi_speaker_colors();
+    std::cout << "PASS all v0.14.0-dev dialogue, Issue #6 locale filter, NPC multi-speaker colors, story matrix, standalone bar, menu, strict weak ordering & liveness tests\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

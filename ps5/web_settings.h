@@ -147,6 +147,7 @@ button.btn{border:none;border-radius:10px;padding:10px 16px;font-size:14px;font-
   <div id="tab-aud" class="panel">
     <div class="row"><div><div class="lbl" data-i="l_npc_place">路人字幕位置</div><div class="sub" data-i="d_npc_place">实验性功能：智能混合在主角近处可见路人头顶显示（最多 2 人），离屏/剧情时自动回落对话栏</div></div><div class="ctl"><select id="npc_placement"><option value="bar" data-i="o_bar">对话栏（默认）</option><option value="hybrid" data-i="o_hyb">智能混合（头顶+对话栏·实验性）</option></select></div></div>
     <div class="row"><div><div class="lbl" data-i="l_npc_lines">路人 NPC 最大行数</div><div class="sub" data-i="d_npc_lines">选“关闭”可屏蔽路人字幕；选 2 行可在混合模式下同时显示 2 个头顶字幕</div></div><div class="ctl"><select id="npc_max_lines"><option value="0" data-i="o_l0">关闭（不显示路人）</option><option value="1" data-i="o_l1">1 行（推荐）</option><option value="2" data-i="o_l2">2 行</option></select></div></div>
+    <div class="row"><div><div class="lbl" data-i="l_npc_colors">多路人说话人配色</div><div class="sub" data-i="d_npc_colors">多名路人同时或交替说话时，使用不同颜色标签区分说话人</div></div><div class="ctl"><input type="checkbox" id="npc_speaker_colors"/></div></div>
     <div class="row"><div><div class="lbl" data-i="l_npc_dist">头顶字幕触发距离 (米)</div><div class="sub" data-i="d_npc_dist">实验性：主角到路人进入头顶显示的距离上限（5-15m，退出为 D+1m）</div></div><div class="ctl"><input type="range" id="npc_head_distance_m" min="5" max="15" step="1"/><span class="val" id="v_npc_head_distance_m"></span></div></div>
     <div class="row"><div><div class="lbl" data-i="l_npc_scale">头顶字幕字号比例</div><div class="sub" data-i="d_npc_scale">混合模式下路人头顶字幕的字号比例（80%-140%）</div></div><div class="ctl"><input type="range" id="npc_head_scale_pct" min="80" max="140" step="5"/><span class="val" id="v_npc_head_scale_pct"></span></div></div>
     <div class="row"><div><div class="lbl" data-i="l_npc_gain">路人 NPC 拾取门槛</div><div class="sub" data-i="d_npc_gain">调低（如 0.015）可收录更远的环境路人；调高仅收近处清晰对话（默认 0.045）</div></div><div class="ctl"><input type="range" id="npc_min_gain" min="0.010" max="0.300" step="0.001"/><span class="val" id="v_npc_min_gain"></span></div></div>
@@ -213,6 +214,7 @@ const I18N={
   o_bar:'对话栏（默认）',o_hyb:'智能混合（头顶+对话栏·实验性）',
   l_npc_lines:'路人 NPC 最大行数',d_npc_lines:'选“关闭”可屏蔽路人字幕；选 2 行可在混合模式下同时显示 2 个头顶字幕',
   o_l0:'关闭（不显示路人）',o_l1:'1 行（推荐）',o_l2:'2 行',
+  l_npc_colors:'多路人说话人配色',d_npc_colors:'多名路人同时或交替说话时，使用不同颜色标签区分说话人',
   l_npc_dist:'头顶字幕触发距离 (米)',d_npc_dist:'实验性：主角到路人进入头顶显示的距离上限（5-15m，退出为 D+1m）',
   l_npc_scale:'头顶字幕字号比例',d_npc_scale:'混合模式下路人头顶字幕的字号比例（80%-140%）',
   l_npc_gain:'路人 NPC 拾取门槛',d_npc_gain:'调低（如 0.015）可收录更远的环境路人；调高仅收近处清晰对话（默认 0.045）',
@@ -270,6 +272,7 @@ const I18N={
   o_bar:'對話欄（預設）',o_hyb:'智慧混合（頭頂+對話欄·實驗性）',
   l_npc_lines:'路人 NPC 最大行數',d_npc_lines:'選「關閉」可屏蔽路人字幕；選 2 行可在混合模式下同時顯示 2 個頭頂字幕',
   o_l0:'關閉（不顯示路人）',o_l1:'1 行（推薦）',o_l2:'2 行',
+  l_npc_colors:'多路人說話人配色',d_npc_colors:'多名路人同時或交替說話時，使用不同顏色標籤區分說話人',
   l_npc_dist:'頭頂字幕觸發距離 (公尺)',d_npc_dist:'實驗性：主角到路人進入頭頂顯示的距離上限（5-15m，退出為 D+1m）',
   l_npc_scale:'頭頂字幕字號比例',d_npc_scale:'混合模式下路人頭頂字幕的字號比例（80%-140%）',
   l_npc_gain:'路人 NPC 拾取門檻',d_npc_gain:'調低（如 0.015）可收錄更遠的環境路人；調高僅收近處清晰對話（預設 0.045）',
@@ -327,6 +330,7 @@ const I18N={
   o_bar:'Dialogue Bar (Default)',o_hyb:'Hybrid (Overhead + Bar, Exp.)',
   l_npc_lines:'NPC Max Lines',d_npc_lines:'Off disables NPC subtitles; 2 enables 2 simultaneous overhead speakers',
   o_l0:'Off (Hide NPCs)',o_l1:'1 Line (Recommended)',o_l2:'2 Lines',
+  l_npc_colors:'NPC Speaker Colors',d_npc_colors:'Distinguish concurrent or alternating NPC speakers with distinct tag colors',
   l_npc_dist:'Overhead Trigger Distance (m)',d_npc_dist:'Experimental: player-to-NPC distance cap (5-15m, exit D+1m)',
   l_npc_scale:'Overhead Font Scale',d_npc_scale:'Base font scale for overhead NPC bubbles (80%-140%)',
   l_npc_gain:'NPC Audio Gain Threshold',d_npc_gain:'Lower (e.g. 0.015) captures distant ambient NPCs; higher = nearby only (default 0.045)',
@@ -347,7 +351,7 @@ function setWebLang(l){
   refreshDialogueHints();
 }
 function t(k){return (I18N[curLang]&&I18N[curLang][k])||k;}
-const checks=['enabled','bilingual_bg','bilingual_anim','reduced_motion','lyrics_enabled','lyrics_bilingual','lyrics_scroll'];
+const checks=['enabled','bilingual_bg','bilingual_anim','reduced_motion','lyrics_enabled','lyrics_bilingual','lyrics_scroll','npc_speaker_colors'];
 const ranges=['bilingual_font_scale','dialogue_bar_y','bilingual_line_gap','bilingual_bg_alpha','lyrics_font_scale','lyrics_anim_ms','lyrics_x','lyrics_y','police_font_scale','police_bg_alpha','police_x','police_y','npc_head_distance_m','npc_head_scale_pct','npc_min_gain','pol_min_gain','hysteresis_ms'];
 function showTab(id,el){document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));document.getElementById('tab-'+id).classList.add('active');el.classList.add('active');}
 function fmt(id,v){if(id.endsWith('_scale'))return Number(v).toFixed(2)+'x';if(id.endsWith('_gain'))return Number(v).toFixed(3);if(id==='police_bg_alpha'||id==='bilingual_bg_alpha')return Math.round(Number(v)*100)+'%';if(id==='npc_head_distance_m')return v+'m';if(id==='npc_head_scale_pct')return v+'%';return v;}

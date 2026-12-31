@@ -110,7 +110,7 @@ class NativeMenuController {
             case 0: return 4;  // General (Master, Dialogue Subtitles >, Reduced Motion, Menu Trigger)
             case 1: return 10; // Scrolling Lyrics
             case 2: return 5;  // Police Panel
-            case 3: return 7;  // NPC & Sensitivity
+            case 3: return 8;  // NPC & Sensitivity (incl. Multi-Speaker Colors)
             default: return 4;
         }
     }
@@ -371,6 +371,9 @@ class NativeMenuController {
                 case 4: return {L.m_t3_label[4].c_str(), L.m_t3_desc[4].c_str(), fmt_f("%.3f", cfg.npc_min_gain), false, false, Tone::Info};
                 case 5: return {L.m_t3_label[5].c_str(), L.m_t3_desc[5].c_str(), fmt_f("%.3f", cfg.pol_min_gain), false, false, Tone::Info};
                 case 6: return {L.m_t3_label[6].c_str(), L.m_t3_desc[6].c_str(), fmt_u("%u ms", cfg.hysteresis_ms), false, false, Tone::Info};
+                case 7: return {L.m_t3_label[7].c_str(),
+                                t3_d(7, cfg.npc_speaker_colors ? L.desc_npc_color_on : L.desc_npc_color_off),
+                                cfg.npc_speaker_colors ? L.val_on : L.val_off, false, false, Tone::Info};
                 default: break;
             }
         }
@@ -490,6 +493,7 @@ class NativeMenuController {
                     changed = true;
                     break;
                 case 6: cfg.hysteresis_ms = def.hysteresis_ms; changed = true; break;
+                case 7: cfg.npc_speaker_colors = def.npc_speaker_colors; changed = true; break;
                 default: break;
             }
         }
@@ -684,6 +688,7 @@ class NativeMenuController {
                     cfg.hysteresis_ms = static_cast<uint32_t>(std::clamp(v, 100, 1500));
                     return true;
                 }
+                case 7: cfg.npc_speaker_colors = !cfg.npc_speaker_colors; return true;
                 default: break;
             }
         }

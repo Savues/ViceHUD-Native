@@ -43,6 +43,7 @@
 #include "web_settings.h"
 #include "native_menu.h"
 #include "gfx_html.h"
+#include "npc_speaker_style.h"
 #include "lyric_layout.h"
 #include "dialogue_policy.h"
 #include "dialogue_bar.h"
@@ -3087,7 +3088,7 @@ public:
         pthread_mutex_unlock(&mb_mtx_);
     }
 
-    uint64_t update_npc_head(int hs, const vicehud::npc::Decision* dec) {
+    uint64_t update_npc_head(int hs, const vicehud::npc::Decision* dec, const char* speaker_dot_hex = nullptr) {
         if (hs < 0 || hs >= 2) return 0;
         pthread_mutex_lock(&mb_mtx_);
         if (!installed || menu_mode_) {
@@ -3119,7 +3120,8 @@ public:
         const auto head_lang = vicehud_dialogue::parse_lang_mode_lenient(cfg_.dialogue_lang_mode);
         auto built = vicehud_html::build_npc_head_html(
             dec->wrapped_text, dec->wrapped_sub_text, sz, en_sz,
-            head_lang == vicehud_dialogue::DialogueLangMode::Bilingual, VH_HTML_CAP - 1, g_game_script_locale);
+            head_lang == vicehud_dialogue::DialogueLangMode::Bilingual, VH_HTML_CAP - 1,
+            g_game_script_locale, speaker_dot_hex, g_lang.ascii_nav);
         const float want_w = std::clamp(std::ceil(dec->box_w + 64.0f), 160.0f, 1200.0f);
         const bool html_changed = (built.html != st.last_html) || (want_w > st.w + 8.0f);
 
@@ -4196,7 +4198,8 @@ struct BottomCueParts {
 BottomCueParts make_bottom_cue(int prio,
                                const Cue& cue,
                                vicehud_dialogue::DialogueLangMode lang_mode,
-                               bool effective_bilingual) {
+                               bool effective_bilingual,
+                               int npc_color_slot = 0) {
     BottomCueParts out{};
     const bool orig_safe = !cue.original.empty() && is_scaleform_safe_text(cue.original, g_game_script_locale);
     const auto txt = vicehud_dialogue::resolve_dialogue_text(lang_mode, cue.text, cue.original, orig_safe);
@@ -4219,9 +4222,10 @@ BottomCueParts make_bottom_cue(int prio,
     }
     if (prio == 1) {
         std::string role = cue.role.empty() ? g_lang.tag_npc : cue.role;
+        const auto& pal = vicehud_npc_style::palette_for_slot(npc_color_slot);
         out.tag = role;
-        out.tag_hex = "#86EFAC";
-        out.formatted = std::string("~HC_0x") + kColorNpc + "~" + role + ":~s~ " + txt.primary;
+        out.tag_hex = pal.hex_color;
+        out.formatted = std::string("~HC_0x") + pal.native_hc_hash + "~" + role + ":~s~ " + txt.primary;
         out.display_key = vicehud_dialogue::make_dialogue_display_key(
             lang_mode, effective_bilingual, out.formatted, cue.text, cue.original, sec_safe);
         return out;
@@ -4709,6 +4713,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
     std::unordered_map<uint64_t, CachedSpeaker> speaker_cache;
     std::unordered_map<uint64_t, uint16_t> last_npc_route_sig;
     vicehud::npc::CueKey last_head_cue_keys[2]{};
+    vicehud_npc_style::NpcSpeakerColorAssigner npc_color_assigner;
     uint64_t total_shown_head = 0;
 
     HeadTrackerThread head_tracker;
@@ -5654,7 +5659,40 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         const auto npc_decisions = npc_placer.update(npc_in, build_npc_place_cfg());
         const vicehud::npc::Decision* head_decs[2] = {nullptr, nullptr};
         vicehud_ps5::PedHeadFastHandle head_fhs[2]{};
+        int head_color_slots[2] = {0, 0};
         if (last_npc_route_sig.size() > 256u) last_npc_route_sig.clear();
+
+        // Pre-assign stable multi-speaker color slots across concurrent audible NPCs (v0.14.0 Phase 3)
+        std::vector<uint64_t> npc_spk_keys(audible_npcs.size(), 0ULL);
+        std::vector<int> npc_color_slots(audible_npcs.size(), 0);
+        for (size_t k = 0; k < audible_npcs.size(); ++k) {
+            const RawVoiceHit& kh = *audible_npcs[k].hit;
+            uint64_t ped_addr = 0ULL;
+            if (k < cand_fhs.size() && cand_fhs[k].valid) ped_addr = cand_fhs[k].ped_addr;
+            bool dup_bank = false;
+            if (ped_addr == 0ULL && kh.bank != 0xffffu) {
+                for (size_t m = 0; m < audible_npcs.size(); ++m) {
+                    if (m == k) continue;
+                    const RawVoiceHit& mh = *audible_npcs[m].hit;
+                    if (mh.bank == kh.bank && mh.slot != kh.slot) {
+                        dup_bank = true;
+                        break;
+                    }
+                }
+            }
+            npc_spk_keys[k] = vicehud_npc_style::make_npc_speaker_key(ped_addr, kh.bank, kh.slot, dup_bank);
+        }
+        for (size_t k = 0; k < audible_npcs.size(); ++k) {
+            uint64_t protected_other = 0ULL;
+            for (size_t m = 0; m < audible_npcs.size(); ++m) {
+                if (m != k && npc_spk_keys[m] != npc_spk_keys[k]) {
+                    protected_other = npc_spk_keys[m];
+                    break;
+                }
+            }
+            npc_color_slots[k] = npc_color_assigner.assign(
+                npc_spk_keys[k], now, cfg.npc_speaker_colors, protected_other);
+        }
 
         for (size_t idx = 0; idx < npc_decisions.size() && idx < audible_npcs.size(); ++idx) {
             const auto& d = npc_decisions[idx];
@@ -5682,12 +5720,14 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
             if (d.route == vicehud::npc::Route::Head && d.head_slot >= 0 && d.head_slot < 2) {
                 head_decs[d.head_slot] = &d;
                 if (idx < cand_fhs.size()) head_fhs[d.head_slot] = cand_fhs[idx];
+                if (idx < npc_color_slots.size()) head_color_slots[d.head_slot] = npc_color_slots[idx];
                 if (d.head_slot == 0) {
                     own_npc_slot = h.slot;
                     own_npc_lock_until = now + std::max<uint64_t>(h.rem_ms + 500u, 4000ULL);
                 }
             } else if (d.route == vicehud::npc::Route::Bar) {
-                auto bp = make_bottom_cue(1, h.cue, eff_dlg.lang_mode, eff_dlg.use_standalone_bar() && eff_dlg.is_bilingual());
+                const int cslot = (idx < npc_color_slots.size()) ? npc_color_slots[idx] : 0;
+                auto bp = make_bottom_cue(1, h.cue, eff_dlg.lang_mode, eff_dlg.use_standalone_bar() && eff_dlg.is_bilingual(), cslot);
                 if (!bp.skip) {
                     cands.push_back({2, 0, an.sort_g, h.slot, an.bus, h.asset, h.pos_ms, d.remaining_ms,
                                      bp.formatted, bp.display_key, bp.tag, bp.tag_hex, bp.text, bp.en});
@@ -5695,6 +5735,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
             }
         }
         uint64_t head_gens[2] = {0, 0};
+        const bool dual_heads_colored = (cfg.npc_speaker_colors && head_decs[0] != nullptr && head_decs[1] != nullptr);
         for (int hs = 0; hs < 2; ++hs) {
             if (head_decs[hs]) {
                 if (!(head_decs[hs]->key == last_head_cue_keys[hs])) {
@@ -5704,7 +5745,10 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
             } else {
                 last_head_cue_keys[hs] = {};
             }
-            head_gens[hs] = card.update_npc_head(hs, head_decs[hs]);
+            const char* dot_hex = dual_heads_colored
+                ? vicehud_npc_style::palette_for_slot(head_color_slots[hs]).hex_color
+                : nullptr;
+            head_gens[hs] = card.update_npc_head(hs, head_decs[hs], dot_hex);
         }
 
         // ---- Bottom / Standalone Dialogue Subtitle Scheduler (canonical full display identity, R2 P1-02) ----
