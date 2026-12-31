@@ -635,35 +635,73 @@ struct MenuCardGeometry {
     bool show_dialogue_preview = false;
 };
 
+// Directional horizontal avoidance hysteresis (v0.14.0 Phase 5):
+// Eliminates left/right screen-edge oscillation when dragging a wide preview (e.g. Police 2.5x across X=1166..1186).
+enum class MenuAvoidSide : uint8_t {
+    None = 0,
+    Left = 1,
+    Right = 2,
+};
+
+struct MenuAvoidanceState {
+    MenuAvoidSide last_side = MenuAvoidSide::None;
+    float hysteresis_px = 160.0f; // Stay on current side while it fits and is within 160 px of the opposite side
+    void reset() noexcept { last_side = MenuAvoidSide::None; }
+};
+
 // Finds the horizontal X closest to target_x inside [kMenuSafeLeft, kMenuSafeRight] that holds
 // a card of width card_w without overlapping obstacle [obs_l, obs_r]. Returns false if no lane fits.
+// When avoid_state is supplied, preserves last_side across small midpoint crossings via hysteresis_px.
 inline bool find_closest_x_avoiding_obstacle(float obs_l, float obs_r,
                                              float card_w, float target_x,
-                                             float& out_x) noexcept {
-    struct Span { float l; float r; };
+                                             float& out_x,
+                                             MenuAvoidanceState* avoid_state = nullptr) noexcept {
+    struct Span { float l; float r; MenuAvoidSide side; };
     Span cands[2] = {
-        {kMenuSafeLeft, std::floor(std::min(kMenuSafeRight, obs_l))},
-        {std::ceil(std::max(kMenuSafeLeft, obs_r)), kMenuSafeRight},
+        {kMenuSafeLeft, std::floor(std::min(kMenuSafeRight, obs_l)), MenuAvoidSide::Left},
+        {std::ceil(std::max(kMenuSafeLeft, obs_r)), kMenuSafeRight, MenuAvoidSide::Right},
     };
-    bool found = false;
-    float best_x = target_x;
-    float best_dist = 1e9f;
-    float best_span_w = -1.0f;
+    bool fits[2] = {false, false};
+    float cx[2] = {target_x, target_x};
+    float dist[2] = {1e9f, 1e9f};
+    float sw[2] = {-1.0f, -1.0f};
     for (int i = 0; i < 2; ++i) {
-        const float sw = cands[i].r - cands[i].l;
-        if (sw + 0.5f < card_w) continue;
+        sw[i] = cands[i].r - cands[i].l;
+        if (sw[i] + 0.5f < card_w) continue;
+        fits[i] = true;
         const float max_x = std::max(cands[i].l, cands[i].r - card_w);
-        const float cx = std::floor(std::clamp(target_x, cands[i].l, max_x));
-        const float dist = std::fabs(cx - target_x);
-        if (!found || dist < best_dist - 0.5f || (std::fabs(dist - best_dist) <= 0.5f && sw > best_span_w)) {
-            found = true;
-            best_x = cx;
-            best_dist = dist;
-            best_span_w = sw;
+        cx[i] = std::floor(std::clamp(target_x, cands[i].l, max_x));
+        dist[i] = std::fabs(cx[i] - target_x);
+    }
+    if (!fits[0] && !fits[1]) {
+        if (avoid_state) avoid_state->reset();
+        return false;
+    }
+    int pick = -1;
+    if (fits[0] && !fits[1]) {
+        pick = 0;
+    } else if (!fits[0] && fits[1]) {
+        pick = 1;
+    } else {
+        // Both sides fit: determine natural closest side, then apply directional hysteresis if previously shifted
+        int natural_pick = (dist[0] < dist[1] - 0.5f || (std::fabs(dist[0] - dist[1]) <= 0.5f && sw[0] >= sw[1])) ? 0 : 1;
+        pick = natural_pick;
+        if (avoid_state && avoid_state->last_side != MenuAvoidSide::None) {
+            const int prev_idx = (avoid_state->last_side == MenuAvoidSide::Left) ? 0 : 1;
+            const int other_idx = 1 - prev_idx;
+            const float hyst = std::isfinite(avoid_state->hysteresis_px)
+                ? std::max(0.0f, avoid_state->hysteresis_px)
+                : 160.0f;
+            if ((dist[prev_idx] - dist[other_idx]) <= hyst + 0.5f) {
+                pick = prev_idx;
+            } else {
+                pick = other_idx;
+            }
         }
     }
-    if (found) out_x = best_x;
-    return found;
+    out_x = cx[pick];
+    if (avoid_state) avoid_state->last_side = cands[pick].side;
+    return true;
 }
 
 inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
@@ -679,7 +717,8 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
                                                    bool want_lyrics_preview = true,
                                                    int active_tab = 0,
                                                    MenuEditFocus edit_focus = MenuEditFocus::Dialogue,
-                                                   MenuSizePreset size_preset = MenuSizePreset::Standard) noexcept {
+                                                   MenuSizePreset size_preset = MenuSizePreset::Standard,
+                                                   MenuAvoidanceState* avoid_state = nullptr) noexcept {
     const auto sm = get_menu_size_metrics(size_preset);
     MenuCardGeometry g{};
     // Default layout (R4 P1): stable width centered at X=1920, Y=1080.
@@ -709,10 +748,10 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
 
     if (edit_focus == MenuEditFocus::Lyrics && lyr_hits_center) {
         // Actively editing Lyrics & lyrics collides with centered menu:
-        // 1. Hide auxiliary Police preview first; 2. Shift menu minimally so Lyrics preview stays visible!
+        // 1. Hide auxiliary Police preview first; 2. Shift menu minimally (with directional hysteresis) so Lyrics preview stays visible!
         keep_pol = false;
         float shifted_x = center_x;
-        if (find_closest_x_avoiding_obstacle(lyr_obs_l, lyr_obs_r, g.w, center_x, shifted_x)) {
+        if (find_closest_x_avoiding_obstacle(lyr_obs_l, lyr_obs_r, g.w, center_x, shifted_x, avoid_state)) {
             g.x = shifted_x;
             g.horizontal_avoidance_active = true;
             keep_lyr = true;
@@ -721,10 +760,10 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
         }
     } else if (edit_focus == MenuEditFocus::Police && pol_hits_center) {
         // Actively editing Police & police strip collides with centered menu:
-        // 1. Hide auxiliary Lyrics preview first; 2. Shift menu minimally so Police preview stays visible!
+        // 1. Hide auxiliary Lyrics preview first; 2. Shift menu minimally (with directional hysteresis) so Police preview stays visible!
         keep_lyr = false;
         float shifted_x = center_x;
-        if (find_closest_x_avoiding_obstacle(pol_obs_l, pol_obs_r, g.w, center_x, shifted_x)) {
+        if (find_closest_x_avoiding_obstacle(pol_obs_l, pol_obs_r, g.w, center_x, shifted_x, avoid_state)) {
             g.x = shifted_x;
             g.horizontal_avoidance_active = true;
             keep_pol = true;
@@ -733,7 +772,8 @@ inline MenuCardGeometry compute_menu_card_geometry(bool wide_menu,
         }
     } else {
         // Non-colliding active module OR auxiliary previews (Tab 0 General / Tab 3 NPC / Dialogue Submenu):
-        // Keep menu rock-solid centered at X=1920 and degrade only colliding auxiliary previews.
+        // Keep menu rock-solid centered at X=1920, clear directional avoidance hysteresis, and degrade only colliding auxiliary previews.
+        if (avoid_state) avoid_state->reset();
         if (pol_hits_center) keep_pol = false;
         if (lyr_hits_center) keep_lyr = false;
         if (keep_pol && keep_lyr && spans_overlap(pol_obs_l, pol_obs_r, lyr_obs_l, lyr_obs_r)) {
@@ -920,6 +960,82 @@ inline MenuFocusRect compute_menu_focus_rect(const MenuCardGeometry& mg,
     fr.bar_w = 6.0f;
     fr.bar_h = fr.bg_h;
     return fr;
+}
+
+// Pure menu transition & focus glide planner (v0.14.0 Phase 5).
+// Drives card_stub's hardware-rate EaseOutCubic step_anim() cleanly while respecting reduced_motion.
+struct MenuAnimTracker {
+    bool valid = false;
+    int last_tab = -1;
+    int last_submenu = -1;
+    int last_row = -1;
+    int last_scroll = -1;
+    float last_card_x = 0.0f;
+    float last_card_y = 0.0f;
+    bool last_focus_valid = false;
+    float last_focus_y = 0.0f;
+    void reset() noexcept { *this = MenuAnimTracker{}; }
+};
+
+struct MenuAnimPlan {
+    bool page_changed = false;
+    bool glide_focus = false;
+    float focus_from_y = 0.0f;
+    uint32_t focus_dur_ms = 0u;
+
+    bool animate_page_rows = false;
+    float row_from_dx = 0.0f;
+    float row_from_alpha = 1.0f;
+    uint32_t row_dur_ms = 0u;
+};
+
+inline MenuAnimPlan plan_menu_frame_animation(MenuAnimTracker& tr,
+                                              int tab,
+                                              int submenu,
+                                              int row,
+                                              int scroll,
+                                              float card_x,
+                                              float card_y,
+                                              bool focus_valid,
+                                              float focus_y,
+                                              bool reduced_motion) noexcept {
+    MenuAnimPlan p{};
+    if (tr.valid) {
+        const bool same_page = (tr.last_tab == tab && tr.last_submenu == submenu);
+        const bool same_card = (std::fabs(card_x - tr.last_card_x) <= 0.5f &&
+                                std::fabs(card_y - tr.last_card_y) <= 0.5f);
+        if (!same_page) {
+            p.page_changed = true;
+            if (!reduced_motion) {
+                p.animate_page_rows = true;
+                p.row_dur_ms = 110u;
+                p.row_from_alpha = 0.72f;
+                if (tr.last_submenu == 0 && submenu != 0) {
+                    p.row_from_dx = 18.0f;  // Drill into submenu: slide gently from right
+                } else if (tr.last_submenu != 0 && submenu == 0) {
+                    p.row_from_dx = -18.0f; // Back out of submenu: slide gently from left
+                } else {
+                    const bool forward = (((tr.last_tab + 1) % 4) == tab);
+                    p.row_from_dx = forward ? 18.0f : -18.0f;
+                }
+            }
+        } else if (!reduced_motion && same_card && focus_valid && tr.last_focus_valid &&
+                   std::fabs(focus_y - tr.last_focus_y) > 0.5f) {
+            p.glide_focus = true;
+            p.focus_from_y = tr.last_focus_y;
+            p.focus_dur_ms = 95u;
+        }
+    }
+    tr.valid = true;
+    tr.last_tab = tab;
+    tr.last_submenu = submenu;
+    tr.last_row = row;
+    tr.last_scroll = scroll;
+    tr.last_card_x = card_x;
+    tr.last_card_y = card_y;
+    tr.last_focus_valid = focus_valid;
+    tr.last_focus_y = focus_y;
+    return p;
 }
 
 struct MenuWindowSlice {

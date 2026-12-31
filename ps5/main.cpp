@@ -1588,6 +1588,8 @@ class PoliceCardBridge {
     bool menu_cal_valid_ = false;
     int menu_cal_probe_slot_ = -1;
     uint32_t menu_cal_probe_seq_ = 0;
+    vicehud_bar::MenuAvoidanceState menu_avoid_state_{};
+    vicehud_bar::MenuAnimTracker menu_anim_tracker_{};
 
     // Menu-only police tactical pill preview: cycles through the 6 real tactical events
     bool last_menu_show_pol_prev_ = false;
@@ -3360,6 +3362,8 @@ public:
         menu_cal_valid_ = false;
         menu_cal_probe_slot_ = -1;
         menu_cal_probe_seq_ = 0;
+        menu_avoid_state_.reset();
+        menu_anim_tracker_.reset();
         // Clear non-menu slots initially and reset dialogue bar tracker so menu preview re-validates layout keys cleanly
         for (int sl : {6, 7, VH_BILINGUAL_SLOT, VH_BILINGUAL_SLOT2, VH_PILL_SLOT, VH_MENU_ROW_SLOT3, VH_MENU_ROW_SLOT4}) {
             shadow_mb_.texts[sl].flags = 0;
@@ -3529,10 +3533,15 @@ public:
         const bool want_pol_prev = prev_pol.want_police;
         const bool want_lyr_prev = prev_pol.want_lyrics;
         const auto edit_focus = vicehud_bar::resolve_menu_edit_focus(ms.tab, ms.submenu);
+        if (menu_anim_tracker_.valid &&
+            (menu_anim_tracker_.last_tab != ms.tab || menu_anim_tracker_.last_submenu != ms.submenu)) {
+            menu_avoid_state_.reset();
+        }
         const auto mg = vicehud_bar::compute_menu_card_geometry(
             g_lang.wide_menu, cfg_.police_x, police_strip_w(), cfg_.lyrics_x,
             ms.visible_count, ms.has_peek_next, show_dlg_prev, prev_eff.effective_anchor,
-            dlg_prev_bounds, want_pol_prev, want_lyr_prev, ms.tab, edit_focus, size_preset);
+            dlg_prev_bounds, want_pol_prev, want_lyr_prev, ms.tab, edit_focus, size_preset,
+            &menu_avoid_state_);
         // Hide colliding auxiliary dialogue preview on Level-1 pages cleanly before mailbox flush (R5 R4-P1-02)
         if (show_dlg_prev && !mg.show_dialogue_preview) {
             shadow_mb_.texts[VH_BILINGUAL_SLOT].flags = 0;
@@ -3566,11 +3575,37 @@ public:
         }
 
         // Full-row focus highlight plate (rect 12) + 6px left cyan indicator bar (rect 13)
+        // with smooth 95 ms EaseOutCubic glide on same-page cursor move & 110 ms page transition (0 ms under reduced_motion).
         const auto fr = vicehud_bar::compute_menu_focus_rect(
             mg, ms.row - win.scroll, win.visible_count, menu_cal_line_h_, size_preset, has_scrollbar);
+        const auto anim = vicehud_bar::plan_menu_frame_animation(
+            menu_anim_tracker_, ms.tab, ms.submenu, ms.row, win.scroll,
+            mg.x, mg.y, fr.valid, fr.bg_y, cfg_.reduced_motion);
+        auto set_focus_rect = [&](int idx, uint32_t rgb, float x, float y, float w, float h, float a) {
+            auto& r = shadow_mb_.rects[idx];
+            const bool geom_changed = !(r.flags & VH_RF_VISIBLE) ||
+                                      r.rgb != rgb ||
+                                      std::fabs(r.x - x) > 0.5f || std::fabs(r.y - y) > 0.5f ||
+                                      std::fabs(r.w - w) > 0.5f || std::fabs(r.h - h) > 0.5f ||
+                                      std::fabs(r.alpha - a) > 0.01f;
+            if (!geom_changed && !anim.glide_focus) return;
+            r.flags = VH_RF_VISIBLE;
+            r.rgb = rgb;
+            r.x = x; r.y = y; r.w = w; r.h = h;
+            r.alpha = a;
+            if (anim.glide_focus) {
+                r.from_x = x;
+                r.from_y = anim.focus_from_y;
+                r.from_alpha = a;
+                r.anim_dur_ms = anim.focus_dur_ms;
+            } else {
+                r.anim_dur_ms = 0;
+            }
+            r.anim_seq++;
+        };
         if (fr.valid) {
-            set_rect(VH_MENU_RECT_FOCUS_BG,  0x17424Bu, fr.bg_x,  fr.bg_y,  fr.bg_w,  fr.bg_h,  0.86f);
-            set_rect(VH_MENU_RECT_FOCUS_BAR, 0x56E1D4u, fr.bar_x, fr.bar_y, fr.bar_w, fr.bar_h, 0.98f);
+            set_focus_rect(VH_MENU_RECT_FOCUS_BG,  0x17424Bu, fr.bg_x,  fr.bg_y,  fr.bg_w,  fr.bg_h,  0.86f);
+            set_focus_rect(VH_MENU_RECT_FOCUS_BAR, 0x56E1D4u, fr.bar_x, fr.bar_y, fr.bar_w, fr.bar_h, 0.98f);
         } else {
             shadow_mb_.rects[VH_MENU_RECT_FOCUS_BG].flags = 0;
             shadow_mb_.rects[VH_MENU_RECT_FOCUS_BAR].flags = 0;
@@ -3618,8 +3653,28 @@ public:
             std::string body = vicehud_html::build_menu_row_block_html(
                 r_in, rcnt, row_sz, row_sz, has_peek,
                 pk_lbl, pk_val, more, VH_HTML_CAP - 1);
-            set_txt(slot_id, body, mg.x + 40.0f, mg.y + mg.rows_y_off + static_cast<float>(blk) * mg.row_pitch,
-                    mg.w - 84.0f, 1.0f, 0u);
+            const float row_x = mg.x + 40.0f;
+            const float row_y = mg.y + mg.rows_y_off + static_cast<float>(blk) * mg.row_pitch;
+            if (anim.animate_page_rows) {
+                auto& s = shadow_mb_.texts[slot_id];
+                if (body != menu_last_html_[slot_id]) {
+                    copy_cstr(s.html, sizeof(s.html), body);
+                    s.html_seq++;
+                    menu_last_html_[slot_id] = body;
+                }
+                s.flags = VH_TF_VISIBLE | VH_TF_FROM_EXPLICIT;
+                s.x = row_x;
+                s.y = row_y;
+                s.w = mg.w - 84.0f;
+                s.alpha = 1.0f;
+                s.from_x = row_x + anim.row_from_dx;
+                s.from_y = row_y;
+                s.from_alpha = anim.row_from_alpha;
+                s.anim_dur_ms = anim.row_dur_ms;
+                s.anim_seq++;
+            } else {
+                set_txt(slot_id, body, row_x, row_y, mg.w - 84.0f, 1.0f, 0u);
+            }
             if (!menu_cal_valid_ && menu_cal_probe_slot_ < 0 && rcnt == 2 && !has_peek) {
                 menu_cal_probe_slot_ = slot_id;
                 menu_cal_probe_seq_ = shadow_mb_.texts[slot_id].html_seq;
@@ -3793,6 +3848,8 @@ public:
         menu_cal_valid_ = false;
         menu_cal_probe_slot_ = -1;
         menu_cal_probe_seq_ = 0;
+        menu_avoid_state_.reset();
+        menu_anim_tracker_.reset();
         for (int i = 0; i < VH_MAX_RECTS; ++i) {
             shadow_mb_.rects[i].flags = (i < 12) ? VH_RF_OWNED_BY_TEXT : 0u;
         }

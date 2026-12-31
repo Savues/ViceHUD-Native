@@ -2454,6 +2454,122 @@ void test_22_v014_p4_menu_redesign_sizes_focus_and_reset_all() {
     }
 }
 
+// v0.14.0 Phase 5: Menu horizontal avoidance directional hysteresis (fixes R5 P2 police_x 1166 -> 1186 jump)
+// and pure EaseOutCubic focus glide + page/submenu transition planner (including reduced_motion gating).
+void test_23_v014_p5_avoidance_hysteresis_and_animations() {
+    using namespace vicehud_bar;
+    using namespace vicehud_dialogue;
+
+    // 1. Exact R5 P2 repro: police_font_scale = 2.5x (pw = 1500 px), dragging police_x across 1166 -> 1186 -> 1226
+    // MUST stay smoothly on the Right side with ZERO jump to X=136 (center 636)!
+    {
+        MenuAvoidanceState av{};
+        const float pw = 1500.0f;
+        // Start from default police_x = 86 (forces Right side) and sweep up past midpoint 1166..1226
+        auto g_start = compute_menu_card_geometry(false, 86.0f, pw, 2480.0f, 5, false, false,
+                                                  DialogueAnchor::Bottom, {}, true, true, 2,
+                                                  MenuEditFocus::Police, MenuSizePreset::Standard, &av);
+        check(g_start.horizontal_avoidance_active && g_start.show_police_preview &&
+              av.last_side == MenuAvoidSide::Right,
+              "v0.14 P5: police_x=86 at 2.5x establishes Right avoidance side");
+
+        auto g1166 = compute_menu_card_geometry(false, 1166.0f, pw, 2480.0f, 5, false, false,
+                                                DialogueAnchor::Bottom, {}, true, true, 2,
+                                                MenuEditFocus::Police, MenuSizePreset::Standard, &av);
+        auto g1186 = compute_menu_card_geometry(false, 1186.0f, pw, 2480.0f, 5, false, false,
+                                                DialogueAnchor::Bottom, {}, true, true, 2,
+                                                MenuEditFocus::Police, MenuSizePreset::Standard, &av);
+        auto g1206 = compute_menu_card_geometry(false, 1206.0f, pw, 2480.0f, 5, false, false,
+                                                DialogueAnchor::Bottom, {}, true, true, 2,
+                                                MenuEditFocus::Police, MenuSizePreset::Standard, &av);
+        auto g1226 = compute_menu_card_geometry(false, 1226.0f, pw, 2480.0f, 5, false, false,
+                                                DialogueAnchor::Bottom, {}, true, true, 2,
+                                                MenuEditFocus::Police, MenuSizePreset::Standard, &av);
+
+        check(av.last_side == MenuAvoidSide::Right, "v0.14 P5: hysteresis stays on Right across 1166..1226");
+        check(std::fabs((g1186.x - g1166.x) - 20.0f) <= 1.0f,
+              "v0.14 P5: police_x 1166 -> 1186 shifts smoothly by +20px (no 3220 -> 636 jump!)");
+        check(std::fabs((g1206.x - g1186.x) - 20.0f) <= 1.0f &&
+              std::fabs((g1226.x - g1206.x) - 20.0f) <= 1.0f,
+              "v0.14 P5: continuous smooth tracking up to 1226");
+
+        // At 1246, Right side genuinely cannot fit 1000px ([2800..3792] = 992px < 1000px) -> clean single switch to Left
+        auto g1246 = compute_menu_card_geometry(false, 1246.0f, pw, 2480.0f, 5, false, false,
+                                                DialogueAnchor::Bottom, {}, true, true, 2,
+                                                MenuEditFocus::Police, MenuSizePreset::Standard, &av);
+        check(av.last_side == MenuAvoidSide::Left && g1246.x + g1246.w <= 1246.0f - 14.0f - kMenuSideClearance + 0.5f,
+              "v0.14 P5: switches cleanly to Left when Right side runs out of room");
+
+        // Dragging BACK 1226 -> 1186 -> 1166 -> 1146 stays stably on Left (symmetric hysteresis -> zero flicker!)
+        for (float px : {1226.0f, 1186.0f, 1166.0f, 1146.0f}) {
+            auto gb = compute_menu_card_geometry(false, px, pw, 2480.0f, 5, false, false,
+                                                 DialogueAnchor::Bottom, {}, true, true, 2,
+                                                 MenuEditFocus::Police, MenuSizePreset::Standard, &av);
+            check(av.last_side == MenuAvoidSide::Left && gb.show_police_preview &&
+                  gb.x + gb.w <= px - 14.0f - kMenuSideClearance + 0.5f,
+                  "v0.14 P5: reverse drag across midpoint stays stably on Left without flip-flop");
+        }
+
+        // Returning to centered page (Tab 0 General) resets hysteresis state cleanly
+        auto g_center = compute_menu_card_geometry(false, 1166.0f, pw, 2480.0f, 6, false, false,
+                                                   DialogueAnchor::Bottom, {}, true, true, 0,
+                                                   MenuEditFocus::None, MenuSizePreset::Standard, &av);
+        check(!g_center.horizontal_avoidance_active && av.last_side == MenuAvoidSide::None &&
+              std::fabs(g_center.x + g_center.w * 0.5f - 1920.0f) <= 0.5f,
+              "v0.14 P5: returning to centered page clears hysteresis state");
+    }
+
+    // 2. Smooth EaseOutCubic Focus Glide & Page/Submenu Transitions + reduced_motion gating
+    {
+        MenuAnimTracker tr{};
+        // Frame 0 (initial open): no glide, no page slide
+        auto p0 = plan_menu_frame_animation(tr, 0, 0, 0, 0, 1420.0f, 478.0f, true, 620.0f, false);
+        check(!p0.glide_focus && !p0.animate_page_rows && !p0.page_changed,
+              "v0.14 P5: first open frame appears cleanly without unwanted slide");
+
+        // Same-page cursor move row 0 -> row 1: triggers 95ms focus glide from 620.0f
+        auto p1 = plan_menu_frame_animation(tr, 0, 0, 1, 0, 1420.0f, 478.0f, true, 694.0f, false);
+        check(p1.glide_focus && p1.focus_dur_ms == 95u && std::fabs(p1.focus_from_y - 620.0f) < 0.01f &&
+              !p1.animate_page_rows,
+              "v0.14 P5: same-page row move triggers 95ms EaseOutCubic focus glide");
+
+        // Value change on same row (same focus_y): zero animation re-trigger
+        auto p_same = plan_menu_frame_animation(tr, 0, 0, 1, 0, 1420.0f, 478.0f, true, 694.0f, false);
+        check(!p_same.glide_focus && !p_same.animate_page_rows,
+              "v0.14 P5: value edit on same row never re-triggers focus glide or page fade");
+
+        // Enter Dialogue Submenu: snaps focus bar (no cross-page glide) + subtle 110ms +18px slide/fade on rows
+        auto p_sub = plan_menu_frame_animation(tr, 0, 1, 0, 0, 1420.0f, 200.0f, true, 340.0f, false);
+        check(p_sub.page_changed && !p_sub.glide_focus && p_sub.animate_page_rows &&
+              p_sub.row_dur_ms == 110u && p_sub.row_from_dx > 0.0f && p_sub.row_from_alpha < 0.8f,
+              "v0.14 P5: entering submenu slides rows gently from right without cross-page focus glide");
+
+        // Back out of submenu: slides gently from left (-18px)
+        auto p_back = plan_menu_frame_animation(tr, 0, 0, 1, 0, 1420.0f, 478.0f, true, 694.0f, false);
+        check(p_back.page_changed && !p_back.glide_focus && p_back.animate_page_rows &&
+              p_back.row_from_dx < 0.0f,
+              "v0.14 P5: returning from submenu slides rows gently from left");
+
+        // Tab switch forward (0 -> 1) vs backward (1 -> 0)
+        auto p_fwd = plan_menu_frame_animation(tr, 1, 0, 0, 0, 1420.0f, 200.0f, true, 340.0f, false);
+        check(p_fwd.animate_page_rows && p_fwd.row_from_dx > 0.0f, "v0.14 P5: R1 forward tab slides from right");
+        auto p_rev = plan_menu_frame_animation(tr, 0, 0, 0, 0, 1420.0f, 478.0f, true, 620.0f, false);
+        check(p_rev.animate_page_rows && p_rev.row_from_dx < 0.0f, "v0.14 P5: L1 backward tab slides from left");
+
+        // Card relocation on same page (e.g. avoidance shift or size preset change): snaps focus bar immediately
+        auto p_shift = plan_menu_frame_animation(tr, 0, 0, 0, 0, 1340.0f, 400.0f, true, 540.0f, false);
+        check(!p_shift.glide_focus && !p_shift.animate_page_rows,
+              "v0.14 P5: card move/resize snaps focus bar so it never lags behind panel");
+
+        // reduced_motion = true strictly disables ALL menu glides and row slides (0 ms)
+        auto p_rm_row = plan_menu_frame_animation(tr, 0, 0, 1, 0, 1340.0f, 400.0f, true, 620.0f, true);
+        auto p_rm_tab = plan_menu_frame_animation(tr, 1, 0, 0, 0, 1420.0f, 200.0f, true, 340.0f, true);
+        check(!p_rm_row.glide_focus && p_rm_row.focus_dur_ms == 0u &&
+              !p_rm_tab.animate_page_rows && p_rm_tab.row_dur_ms == 0u && p_rm_tab.row_from_dx == 0.0f,
+              "v0.14 P5: reduced_motion strictly disables focus glide & page transitions");
+    }
+}
+
 } // namespace
 
 int main() try {
@@ -2479,7 +2595,8 @@ int main() try {
     test_20_v014_p2_locale_aware_safe_text_and_kana_filter();
     test_21_v014_p3_npc_multi_speaker_colors();
     test_22_v014_p4_menu_redesign_sizes_focus_and_reset_all();
-    std::cout << "PASS all v0.14.0-dev dialogue, Issue #6 locale filter, NPC multi-speaker colors, Phase 4 menu redesign, story matrix, standalone bar, menu, strict weak ordering & liveness tests\n";
+    test_23_v014_p5_avoidance_hysteresis_and_animations();
+    std::cout << "PASS all v0.14.0-dev dialogue, Issue #6 locale filter, NPC multi-speaker colors, Phase 4 menu redesign, Phase 5 hysteresis & animations, story matrix, standalone bar, menu, strict weak ordering & liveness tests\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";
