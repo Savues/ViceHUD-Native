@@ -103,6 +103,11 @@ def validate_unique_overrides(overrides: dict[str, Path]) -> None:
 
 
 def compile_index(root, out, overrides=None, tag="Veyra-2026.12.7", text_column=None):
+    if tag != "Veyra-2026.12.7" and not tag.startswith("Veyra-2026.12.7:"):
+        raise ValueError(
+            f"Incompatible VHI tag '{tag}': must equal 'Veyra-2026.12.7' or start with 'Veyra-2026.12.7:' "
+            f"(required by core/index.cpp for cross-version ELF compatibility)"
+        )
     overrides = overrides or {}
     validate_unique_overrides(overrides)
     links = mappings(root, overrides=overrides)
