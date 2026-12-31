@@ -630,14 +630,14 @@ void test_06_liveness_recovery_and_abi() {
     check(offsetof(VhMailbox, revision) == 0x18u && offsetof(VhMailbox, master_visible) == 0x28u,
           "6D: VHMBOX08 preserves VHMBOX06/VHMBOX07 header offsets for hot-upgrade");
 
-    // 6E. RuntimeStatus v0.13.0 JSON serialization
+    // 6E. RuntimeStatus v0.14.0 JSON serialization
     vicehud_web::RuntimeStatus rs;
     rs.build = "01.002.001";
     rs.supports_dialogue_backdrop = false;
     rs.card_installed = true;
     rs.card_warning = "test warning";
     std::string js = rs.to_json();
-    check(js.find("\"version\":\"v0.13.0\"") != std::string::npos, "6E: RuntimeStatus version v0.13.0");
+    check(js.find("\"version\":\"v0.14.0\"") != std::string::npos, "6E: RuntimeStatus version v0.14.0");
     check(js.find("\"supports_dialogue_backdrop\":false") != std::string::npos, "6E: supports_dialogue_backdrop serialized");
     check(js.find("\"card_installed\":true") != std::string::npos, "6E: card_installed serialized");
     check(js.find("\"card_warning\":\"test warning\"") != std::string::npos, "6E: card_warning serialized");
@@ -1494,10 +1494,10 @@ void test_15_r4_submenu_nav_input_safety_and_single_reset() {
         send(0);
 
         auto v1 = ctrl.build_view(cfg, L, true);
-        auto hdr1 = build_menu_header_html("v0.13.0", L.menu_title_sub, v1.row + 1, v1.total_rows,
+        auto hdr1 = build_menu_header_html("v0.14.0", L.menu_title_sub, v1.row + 1, v1.total_rows,
                                            v1.items_above, v1.items_below, v1.tab, v1.tab_names,
                                            VH_HTML_CAP - 1, L.ascii_nav);
-        check(hdr1.find("ViceHUD Native v0.13.0") != std::string::npos &&
+        check(hdr1.find("ViceHUD Native v0.14.0") != std::string::npos &&
                   hdr1.find(L.tab_names[1]) != std::string::npos &&
                   hdr1.find(L.tab_names[2]) != std::string::npos &&
                   hdr1.size() <= VH_HTML_CAP - 1u,
@@ -1536,7 +1536,7 @@ void test_15_r4_submenu_nav_input_safety_and_single_reset() {
             v2.row + 1, v2.total_rows, v2.items_above, v2.items_below,
             VH_HTML_CAP - 1, L.ascii_nav);
         check(hdr2.size() <= VH_HTML_CAP - 1u, "R4 15A: Level-2 header fits HTML budget");
-        check(hdr2.find("ViceHUD Native") == std::string::npos && hdr2.find("v0.13.0") == std::string::npos,
+        check(hdr2.find("ViceHUD Native") == std::string::npos && hdr2.find("v0.14.0") == std::string::npos,
               "R4 15A: Level-2 header omits repeated brand and version");
         check(hdr2.find(L.tab_names[1]) == std::string::npos &&
                   hdr2.find(L.tab_names[2]) == std::string::npos &&

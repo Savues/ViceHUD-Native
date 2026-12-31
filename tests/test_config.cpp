@@ -393,7 +393,7 @@ int main() try {
                           ms.row + 1, ms.total_rows, ms.items_above, ms.items_below,
                           VH_HTML_CAP - 1, lang.ascii_nav)
                     : vicehud_html::build_menu_header_html(
-                          "v0.13.0", lang.menu_title_sub, ms.row + 1, ms.total_rows,
+                          "v0.14.0", lang.menu_title_sub, ms.row + 1, ms.total_rows,
                           ms.items_above, ms.items_below, ms.tab, ms.tab_names,
                           VH_HTML_CAP - 1, lang.ascii_nav);
                 verify_menu_html(hdr, "R3-P0-01: live menu header HTML valid");

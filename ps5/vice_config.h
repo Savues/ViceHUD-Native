@@ -342,7 +342,7 @@ struct ViceConfig {
             : sanitize_float(bilingual_bottom_y, 2100.0f, 1650.0f, 2145.0f);
         const bool eff_station_keep = lyrics_banner && lyrics_station_keep;
         int n = std::fprintf(f,
-            "# ViceHUD Native v0.13.0 Configuration (Hot-Reloaded)\n"
+            "# ViceHUD Native v0.14.0 Configuration (Hot-Reloaded)\n"
             "enabled=%d\n"
             "dialogue_renderer=%s\n"
             "dialogue_lang_mode=%s\n"
@@ -448,7 +448,7 @@ struct ViceConfig {
             : sanitize_float(bilingual_bottom_y, 2100.0f, 1650.0f, 2145.0f);
         const bool eff_station_keep = lyrics_banner && lyrics_station_keep;
         std::snprintf(buf, sizeof(buf),
-            "{\"version\":\"v0.13.0\",\"enabled\":%s,"
+            "{\"version\":\"v0.14.0\",\"enabled\":%s,"
             "\"dialogue_renderer\":\"%s\",\"dialogue_lang_mode\":\"%s\","
             "\"dialogue_pos_preset\":\"%s\",\"dialogue_bar_y\":%.0f,"
             "\"dialogue_story_policy\":\"%s\","

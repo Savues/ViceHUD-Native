@@ -263,7 +263,7 @@ struct ViceLang {
         if (preset == LangPreset::ZhHans) {
             L.active_code = "zh-Hans";
             L.wide_menu = false;
-            L.toast_started = "ViceHUD Native v0.13.0 已启动";
+            L.toast_started = "ViceHUD Native v0.14.0 已启动";
             L.toast_open_suffix = "打开设置";
             L.combo_left = "触摸板向左滑";
             L.combo_right = "触摸板向右滑";
@@ -453,7 +453,7 @@ struct ViceLang {
         if (preset == LangPreset::ZhHant) {
             L.active_code = "zh-Hant";
             L.wide_menu = false;
-            L.toast_started = "ViceHUD Native v0.13.0 已啟動";
+            L.toast_started = "ViceHUD Native v0.14.0 已啟動";
             L.toast_open_suffix = "開啟設定";
             L.combo_left = "觸控板向左滑";
             L.combo_right = "觸控板向右滑";
@@ -643,7 +643,7 @@ struct ViceLang {
         // Default English (100% ASCII-safe in every GTA VI game language!)
         L.active_code = "en";
         L.wide_menu = true;
-        L.toast_started = "ViceHUD Native v0.13.0 Active";
+        L.toast_started = "ViceHUD Native v0.14.0 Active";
         L.toast_open_suffix = "to open settings";
         L.combo_left = "Touchpad Left Swipe";
         L.combo_right = "Touchpad Right Swipe";

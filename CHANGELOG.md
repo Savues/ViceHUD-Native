@@ -2,7 +2,37 @@
 
 All notable changes to **ViceHUD Native** are documented in this file.
 
-> **Database Compatibility**: Releases `v0.5.3` through `v0.13.0` share the `VHUD01LE` / `VHB1` compressed index schema. **`v0.13.0`** introduces **zero database changes** compared to `v0.11.0` / `v0.12.x` (`v1.4.0` `zh-Hans` & `zh-Hant` indexes remain unchanged). Existing users only need to replace `ViceHUD-Native.elf`; legacy `config.ini` files (`bilingual_dialogue`, `bilingual_bottom_y`) migrate automatically on load.
+> **Database Compatibility**: Releases `v0.5.3` through `v0.14.0` share the `VHUD01LE` / `VHB1` compressed index schema. **`v0.14.0`** ships alongside the updated **`v1.5.0`** 4-library databases (`830` songs, `1,266,723` cues; `zh-Hans` & `zh-Hant`), while staying 100% backward-compatible with existing `v1.4.0` databases. Existing users can upgrade `ViceHUD-Native.elf` directly or also replace `vicehud.vhi` for the new songs; legacy `config.ini` files migrate automatically on load.
+
+---
+
+## [v0.14.0] - Unreleased (Local Dev / Pending On-Device Acceptance)
+
+> **Community Attribution**:
+> - **[@Savues](https://github.com/Savues)** (Issue [#6](https://github.com/vyouweiyou/ViceHUD-Native/issues/6)): reported Japanese kana lyrics rendering as missing-glyph tofu boxes (`□□□`) in GTA VI's Chinese `$font0` font subset on PS5, providing clear on-device screenshots and root-cause verification.
+> - **[GTAVI-LocalizationPlus-Translations v1.5.0](https://github.com/liusihang/GTAVI-LocalizationPlus-Translations)** (upstream dataset maintainers & community translators): expanded music lyric coverage to **830 songs (`36,213` cues, `+1,295` cues vs `v1.4.0`)** in both Simplified (`zh-Hans`) and Traditional (`zh-Hant`) Chinese.
+
+### Added
+- **Unified `v1.5.0` 4-Library Subtitle Database (`830` Songs, `1,266,723` Cues)**:
+  - Rebuilt both Simplified Chinese (`vicehud-v1.5.0-zh-Hans.vhi`) and Traditional Chinese (`vicehud-v1.5.0-zh-Hant.vhi`) compressed indexes from upstream `GTAVI-LocalizationPlus-Translations v1.5.0` (`830` songs / `36,213` lyric cues, `0` untranslated rows; `vicehud_banks.vhb` unchanged).
+  - Hardened `tools/build_index.py` to safely clamp tiny `<= 50 ms` upstream timestamp rounding overlaps while keeping hard errors on real inversions or overlaps `> 50 ms`.
+- **Locale-Aware Missing-Glyph Protection (fixes [#6](https://github.com/vyouweiyou/ViceHUD-Native/issues/6))**:
+  - Added `ScriptLocale` (`Chinese` / `Japanese` / `Korean` / `Cyrillic` / `Latin`) and locale-aware `is_scaleform_safe_text(text, locale)` in `ps5/gfx_html.h`, wired across scrolling lyrics, dialogue bar, police cards, and overhead NPC bubbles (`ps5/main.cpp`, `ps5/dialogue_policy.h`, `ps5/dialogue_bar.h`).
+  - Under Chinese game locales (`zh-Hans` / `zh-Hant`), non-Chinese secondary scripts such as Japanese Hiragana/Katakana (`U+3040–U+30FF`, `U+31F0–U+31FF`, `U+FF65–U+FF9F`) and Korean Hangul are cleanly suppressed rather than rendering as tofu boxes (`□□□`), while full Japanese/Korean/Cyrillic game locales keep their native scripts intact. In **Original Only** mode, unsafe non-locale originals automatically fall back to the translated text instead of tofu.
+- **NPC Multi-Speaker Tag Colors (`npc_speaker_colors`, Default `true`)**:
+  - Added `ps5/npc_speaker_style.h` (`NpcSpeakerColorAssigner`, 8-second sticky 2-slot LRU with active-speaker protection) using binary-verified GTA VI native colors (`COLOR_GREEN` `#86EFAC` & `COLOR_PINK` `#F9A8D4`, verified in both `01.002.001` and `01.003.001` `eboot.bin`).
+  - Single-speaker NPC chatter keeps the classic green tag; when two NPCs speak simultaneously or alternate within 8 seconds, the second speaker is highlighted in soft rose-pink (`~HC_0x561646e4~` on native bar, `#F9A8D4` on standalone 4K bar, plus optional matching colored speaker dots on dual simultaneous overhead bubbles). Toggleable in both the 4K gamepad menu (`NPC & Sensitivity`) and LAN Web UI (`:10271`).
+- **4K Menu UI/UX Redesign (`VHMBOX08` / `VHSTAT10`, 16 Rects) & 3 Display Sizes (`menu_size`)**:
+  - Expanded Scaleform protocol to **`VHMBOX08` / `VHSTAT10`** (`17` text slots, `16` rect slots, `sizeof(VhMailbox) = 13,216 B <= 0x3800`, **`0 B` code growth** on `01.002.001` `4,823/4,832 B`!), with seamless live hot-upgrade support from `VHMBOX06` (`v0.12.x`) and `VHMBOX07` (`v0.13.0`).
+  - Added **full-row focus highlight plate (`#17424B`, rect `12`)** + **6 px left cyan accent bar (`#56E1D4`, rect `13`)** self-calibrated live from Scaleform's real 2-row block `measured_h / 3.0`, header bottom divider (`rect 14`), layered scrollbar track (`rect 6`) + proportional thumb (`rect 15`), and refined switch state indicators (`●` emerald On / `○` muted Off, with `*`/`o` ASCII fallback).
+  - Added **`menu_size`** (`compact` / `standard` [default] / `large`) in both the General tab and LAN Web UI so desktop monitor players get maximum preview space and 4K living-room TV players get a larger, high-legibility layout.
+  - Added an explicit **2-step confirmed `Reset All Defaults`** action row on the General tab (press `Cross` once to arm a 4-second warning state, press `Cross` again to restore all defaults; any other button including `Circle` cancels without closing the menu), while preserving **`Triangle` strictly as single-item default restore**.
+- **Directional Avoidance Hysteresis & Smooth `EaseOutCubic` Menu Animations**:
+  - Added `MenuAvoidanceState` (`160 px` directional hysteresis) to `compute_menu_card_geometry()`, eliminating the `v0.13.0` known issue where dragging `police_x` across `1166 → 1186` at `2.5x` police scale flipped the menu from right to left.
+  - Added pure transition planner (`plan_menu_frame_animation()`) driving hardware-rate `EaseOutCubic` animations: **95 ms** smooth focus-plate vertical glide across same-page cursor movement and subtle **110 ms** `±18 px` slide + `0.72 → 1.0` fade on tab/submenu switches — strictly disabled (`0 ms`) when **`Reduced Motion`** is enabled.
+
+### Testing & Verification
+- Expanded offline desktop CTest suite (**20** suites, including new `test_20` Issue #6 locale-aware kana filter, `test_21` NPC multi-speaker sticky colors, `test_22` Phase 4 menu presets/focus calibration/2-step reset, and `test_23` Phase 5 directional hysteresis & animation planner alongside all `3,528` lyric, `2,688` vertical, and `3,600` horizontal sweeps), verified clean with **0 warnings** under MSVC `/W4` Release and Clang `23.1.8` `-Wall -Wextra -Werror -fsanitize=undefined`.
 
 ---
 

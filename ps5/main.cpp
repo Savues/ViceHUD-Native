@@ -1,4 +1,4 @@
-// ViceHUD Native v0.13.0 — Standalone Offline PS5 C++20 Full 4-Library Subtitle Payload for GTA VI (PPSA38500)
+// ViceHUD Native v0.14.0 — Standalone Offline PS5 C++20 Full 4-Library Subtitle Payload for GTA VI (PPSA38500)
 // Zero PC, Zero Network, Zero ps5debug required at runtime.
 // v0.13.0:
 //   - Unified standalone 4K Dialogue Subtitle Bar (top/bottom/custom Y, single-lang & bilingual, independent story policy)
@@ -2226,7 +2226,7 @@ public:
         cur_master_vis_ = false;
         dirty_ = false;
         installed = true;
-        logf("PoliceCard v0.13.0 [%s]: Installed GFx Microkernel (%zu B, backdrop=%d) @ 0x%llx mode=%s RW MBOX=0x%llx HUD=0x%llx",
+        logf("PoliceCard v0.14.0 [%s]: Installed GFx Microkernel (%zu B, backdrop=%d) @ 0x%llx mode=%s RW MBOX=0x%llx HUD=0x%llx",
              g_gp->version_name,
              g_gp->card_stub_size,
              build_supports_dialogue_backdrop() ? 1 : 0,
@@ -3620,7 +3620,7 @@ public:
                   ms.row + 1, ms.total_rows, win.items_above, win.items_below,
                   VH_HTML_CAP - 1, g_lang.ascii_nav, sm.hdr_title_sz, sm.hdr_sub_sz)
             : vicehud_html::build_menu_header_html(
-                  "v0.13.0", g_lang.menu_title_sub, ms.row + 1, ms.total_rows,
+                  "v0.14.0", g_lang.menu_title_sub, ms.row + 1, ms.total_rows,
                   win.items_above, win.items_below, ms.tab, ms.tab_names,
                   VH_HTML_CAP - 1, g_lang.ascii_nav, sm.hdr_title_sz, sm.hdr_sub_sz, sm.hdr_tab_sz);
         set_txt(10, hdr, mg.x + 36.0f, mg.y + 18.0f, mg.w - 72.0f, 1.0f, 0u);
@@ -3986,7 +3986,7 @@ public:
 
         last_suppress_mask_ = 0;
         installed = true;
-        logf("PadBridge v0.13.0 [%s]: Installed scePadReadState hook (%zu B) @ 0x%llx -> MBOX 0x%llx (orig=0x%llx)",
+        logf("PadBridge v0.14.0 [%s]: Installed scePadReadState hook (%zu B) @ 0x%llx -> MBOX 0x%llx (orig=0x%llx)",
              g_gp->version_name, g_gp->pad_stub_size,
              static_cast<unsigned long long>(kPadCaveAddr),
              static_cast<unsigned long long>(kPadMboxAddr),
@@ -4798,7 +4798,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         bridge.uninstall();
         return;
     }
-    logf("Attached v0.13.0 [%s] PID=%d WAVE_POOL=0x%llx (%u x 0x%x) BANK_POOL=0x%llx AE=0x%llx card=%d pad=%d mode=%s dlg=%s/%s/%s/%s npc_place=%s lang=%s%s leonida_dir=%d",
+    logf("Attached v0.14.0 [%s] PID=%d WAVE_POOL=0x%llx (%u x 0x%x) BANK_POOL=0x%llx AE=0x%llx card=%d pad=%d mode=%s dlg=%s/%s/%s/%s npc_place=%s lang=%s%s leonida_dir=%d",
          g_gp->version_name,
          static_cast<int>(pid), static_cast<unsigned long long>(pool_base),
          pool_cnt, pool_stride, static_cast<unsigned long long>(bank_pool),
@@ -5985,7 +5985,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
             last_stat_ms = now;
             uint64_t hf = 0, havg = 0, hmax = 0;
             head_tracker.take_stats(hf, havg, hmax);
-            logf("Heartbeat v0.13.0 [%s]: PID=%d card=%d pad=%d banks=%zu sub=%llu head=%llu trk=%llu(avg=%lluus max=%lluus) card_ev=%llu lyr=%llu drop_rad=%llu drop_mix=%llu",
+            logf("Heartbeat v0.14.0 [%s]: PID=%d card=%d pad=%d banks=%zu sub=%llu head=%llu trk=%llu(avg=%lluus max=%lluus) card_ev=%llu lyr=%llu drop_rad=%llu drop_mix=%llu",
                  g_gp->version_name,
                  static_cast<int>(pid), card.installed ? 1 : 0, pad.installed ? 1 : 0, bank_cache.size(),
                  static_cast<unsigned long long>(total_shown_sub),
@@ -6076,7 +6076,7 @@ int main() {
     }
 
     g_log = fopen(kLogPath, "wb");
-    logf("ViceHUD Native PS5 v0.13.0 starting (pid=%d, ASLR/PIE + FW 14.42 + multi-lang + unified standalone dialogue bar)", static_cast<int>(my_pid));
+    logf("ViceHUD Native PS5 v0.14.0 starting (pid=%d, ASLR/PIE + FW 14.42 + multi-lang + VHMBOX08 16-rect 4K menu + NPC speaker colors + locale-aware kana filter)", static_cast<int>(my_pid));
 
     ViceConfig cfg;
     if (cfg.load(kConfigPath)) {
@@ -6146,7 +6146,7 @@ int main() {
     }
 
     web_srv.stop();
-    logf("ViceHUD Native PS5 v0.13.0 stopped cleanly");
+    logf("ViceHUD Native PS5 v0.14.0 stopped cleanly");
     if (g_log) fclose(g_log);
     {
         FILE* pf = fopen(kPidPath, "rb");
