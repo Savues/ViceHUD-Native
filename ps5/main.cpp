@@ -197,9 +197,12 @@ pthread_mutex_t g_kmem_mtx = PTHREAD_MUTEX_INITIALIZER;
 std::atomic<int> g_head_urgent{0};
 std::string g_vhi_tag;
 vicehud_lang::ViceLang g_lang = vicehud_lang::ViceLang::make_preset(vicehud_lang::LangPreset::ZhHans);
+vicehud_html::ScriptLocale g_game_script_locale = vicehud_html::ScriptLocale::Chinese;
 
 void refresh_active_lang(const ViceConfig& cfg) {
     g_lang = vicehud_lang::ViceLang::load_resolved(cfg.ui_lang, g_vhi_tag, kLangPath);
+    g_game_script_locale = vicehud_html::resolve_game_script_locale(
+        g_vhi_tag, g_lang.active_code, g_lang.custom_loaded);
     pthread_mutex_lock(&g_cfg_mtx);
     g_rt_status.vhi_tag = g_vhi_tag;
     g_rt_status.active_lang = g_lang.active_code;
@@ -1830,7 +1833,8 @@ class PoliceCardBridge {
     }
 
     static float estimate_lyric_height(const std::string& zh, const std::string& en, int zh_sz, int en_sz, bool bold = false) {
-        return vicehud_lyric::estimate_lyric_block_height(zh, en, zh_sz, en_sz, bold, kLyrW);
+        const bool en_ok = !en.empty() && en != zh && is_scaleform_safe_text(en, g_game_script_locale);
+        return vicehud_lyric::estimate_lyric_block_height(zh, en_ok ? en : std::string{}, zh_sz, en_sz, bold, kLyrW);
     }
 
     static float estimate_police_height(const std::string& tag, const std::string& text, const std::string& en = "") {
@@ -1840,7 +1844,7 @@ class PoliceCardBridge {
         chars += 2;
         int lines = std::max(1, static_cast<int>((chars * 29 + 680) / 700));
         float h = static_cast<float>(lines) * 38.0f;
-        if (!en.empty() && en != text && is_scaleform_safe_text(en)) {
+        if (!en.empty() && en != text && is_scaleform_safe_text(en, g_game_script_locale)) {
             int elines = std::max(1, static_cast<int>((en.size() * 14 + 680) / 700));
             h += static_cast<float>(elines) * 28.0f + 4.0f;
         }
@@ -1850,7 +1854,8 @@ class PoliceCardBridge {
     static std::string format_lyric_html(const std::string& zh, const std::string& en,
                                          int zh_sz, int en_sz, bool bold,
                                          const char* zh_col, const char* en_col) {
-        return vicehud_html::build_lyric_html(zh, en, zh_sz, en_sz, bold, zh_col, en_col, VH_HTML_CAP - 1);
+        return vicehud_html::build_lyric_html(zh, en, zh_sz, en_sz, bold, zh_col, en_col,
+                                              VH_HTML_CAP - 1, g_game_script_locale);
     }
 
     static int scale_sz(int base, float s) {
@@ -2396,12 +2401,13 @@ public:
                 continue;
             }
             const auto& ln = *slot_item[i];
-            const auto txt = vicehud_dialogue::resolve_dialogue_text(eff.lang_mode, ln.text, ln.en);
+            const bool orig_safe = !ln.en.empty() && is_scaleform_safe_text(ln.en, g_game_script_locale);
+            const auto txt = vicehud_dialogue::resolve_dialogue_text(eff.lang_mode, ln.text, ln.en, orig_safe);
             if (txt.skip) continue;
 
             auto built = vicehud_html::build_tagged_bilingual_html(
                 "center", ln.tag, ln.tag_hex, main_sz, "#FFFFFF", txt.primary,
-                en_sz, "#CBD5E1", txt.secondary, txt.want_bilingual, VH_HTML_CAP - 1);
+                en_sz, "#CBD5E1", txt.secondary, txt.want_bilingual, VH_HTML_CAP - 1, g_game_script_locale);
             if (built.html.empty()) continue;
 
             vicehud_bar::DialogueHeightCacheKey hkey{};
@@ -2423,7 +2429,7 @@ public:
                 copy_cstr(s.html, sizeof(s.html), built.html);
                 s.html_seq++;
                 const float est_h = vicehud_bar::estimate_dialogue_line_height(
-                    ln.tag, built.kept_text, built.kept_en, main_sz, en_sz, box_w);
+                    ln.tag, built.kept_text, built.kept_en, main_sz, en_sz, box_w, g_game_script_locale);
                 dlg_bar_.begin_line(i, s.html_seq, est_h, ln.cached_h, hkey,
                                     menu_mode_, now, built.html, ln.text, ln.en);
             } else {
@@ -2926,12 +2932,13 @@ public:
                 police_fade_until_[i] = 0;
                 int pol_en_sz = std::max(18, scale_sz(22, cfg_.police_font_scale));
                 const std::string& cur_tag = resolve_police_role_tag(e.role_kind, e.custom_tag, g_lang);
-                const auto ptxt = vicehud_dialogue::resolve_dialogue_text(eff_dlg.lang_mode, e.text, e.en);
+                const bool pol_orig_safe = !e.en.empty() && is_scaleform_safe_text(e.en, g_game_script_locale);
+                const auto ptxt = vicehud_dialogue::resolve_dialogue_text(eff_dlg.lang_mode, e.text, e.en, pol_orig_safe);
                 auto built = ptxt.skip
                     ? vicehud_html::RenderedParts{}
                     : vicehud_html::build_tagged_bilingual_html(
                           "left", cur_tag, e.tag_hex, pol_sz, kTextColors[i], ptxt.primary,
-                          pol_en_sz, "#CBD5E1", ptxt.secondary, ptxt.want_bilingual, VH_HTML_CAP - 1);
+                          pol_en_sz, "#CBD5E1", ptxt.secondary, ptxt.want_bilingual, VH_HTML_CAP - 1, g_game_script_locale);
                 if (!built.html.empty() && built.html != police_last_html_[i]) {
                     copy_cstr(s.html, sizeof(s.html), built.html);
                     s.html_seq++;
@@ -3112,7 +3119,7 @@ public:
         const auto head_lang = vicehud_dialogue::parse_lang_mode_lenient(cfg_.dialogue_lang_mode);
         auto built = vicehud_html::build_npc_head_html(
             dec->wrapped_text, dec->wrapped_sub_text, sz, en_sz,
-            head_lang == vicehud_dialogue::DialogueLangMode::Bilingual, VH_HTML_CAP - 1);
+            head_lang == vicehud_dialogue::DialogueLangMode::Bilingual, VH_HTML_CAP - 1, g_game_script_locale);
         const float want_w = std::clamp(std::ceil(dec->box_w + 64.0f), 160.0f, 1200.0f);
         const bool html_changed = (built.html != st.last_html) || (want_w > st.w + 8.0f);
 
@@ -3578,12 +3585,13 @@ public:
                 pol_en = pp.en;
             }
 
-            const auto ptxt = vicehud_dialogue::resolve_dialogue_text(prev_eff.lang_mode, pol_zh, pol_en);
+            const bool prev_pol_orig_safe = !pol_en.empty() && is_scaleform_safe_text(pol_en, g_game_script_locale);
+            const auto ptxt = vicehud_dialogue::resolve_dialogue_text(prev_eff.lang_mode, pol_zh, pol_en, prev_pol_orig_safe);
             const char* tag_col = cfg_.police_tactical ? sample.hex : "#93C5FD";
             auto pbuilt = vicehud_html::build_tagged_bilingual_html(
                 "left", g_lang.tag_police, tag_col, pol_sz, "#FFFFFF",
                 ptxt.skip ? g_lang.prev_police_line : ptxt.primary,
-                pol_en_sz, "#CBD5E1", ptxt.secondary, ptxt.want_bilingual, VH_HTML_CAP - 1);
+                pol_en_sz, "#CBD5E1", ptxt.secondary, ptxt.want_bilingual, VH_HTML_CAP - 1, g_game_script_locale);
             auto& ps = shadow_mb_.texts[0];
             ps.bg_rect_idx = 0;
             ps.bar_rect_idx = 3;
@@ -4190,14 +4198,15 @@ BottomCueParts make_bottom_cue(int prio,
                                vicehud_dialogue::DialogueLangMode lang_mode,
                                bool effective_bilingual) {
     BottomCueParts out{};
-    const auto txt = vicehud_dialogue::resolve_dialogue_text(lang_mode, cue.text, cue.original);
+    const bool orig_safe = !cue.original.empty() && is_scaleform_safe_text(cue.original, g_game_script_locale);
+    const auto txt = vicehud_dialogue::resolve_dialogue_text(lang_mode, cue.text, cue.original, orig_safe);
     if (txt.skip) {
         out.skip = true;
         return out;
     }
     out.text = cue.text;
     out.en = cue.original;
-    const bool sec_safe = is_scaleform_safe_text(txt.secondary);
+    const bool sec_safe = !txt.secondary.empty() && is_scaleform_safe_text(txt.secondary, g_game_script_locale);
     if (prio == 0) {
         auto rs = classify_police_role(cue, false);
         out.tag = rs.tag;
@@ -5582,9 +5591,10 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
             const RawVoiceHit& h = *audible_npcs[idx].hit;
             vicehud::npc::NpcCandidate nc{};
             nc.key = {npc_session_id, h.instance_id, static_cast<uint64_t>(h.cue_idx)};
-            const auto ntxt = vicehud_dialogue::resolve_dialogue_text(eff_dlg.lang_mode, h.cue.text, h.cue.original);
+            const bool npc_orig_safe = !h.cue.original.empty() && is_scaleform_safe_text(h.cue.original, g_game_script_locale);
+            const auto ntxt = vicehud_dialogue::resolve_dialogue_text(eff_dlg.lang_mode, h.cue.text, h.cue.original, npc_orig_safe);
             nc.text = ntxt.primary;
-            if (ntxt.want_bilingual && !ntxt.secondary.empty() && is_scaleform_safe_text(ntxt.secondary)) {
+            if (ntxt.want_bilingual && !ntxt.secondary.empty() && is_scaleform_safe_text(ntxt.secondary, g_game_script_locale)) {
                 nc.sub_text = ntxt.secondary;
             }
             nc.remaining_ms = h.rem_ms;

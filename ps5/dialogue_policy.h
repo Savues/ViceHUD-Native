@@ -278,15 +278,17 @@ struct ResolvedDialogueText {
 
 inline ResolvedDialogueText resolve_dialogue_text(DialogueLangMode mode,
                                                   const std::string& translated,
-                                                  const std::string& original) {
+                                                  const std::string& original,
+                                                  bool original_renderable = true) {
     ResolvedDialogueText out{};
     if (translated.empty() && original.empty()) {
         out.skip = true;
         return out;
     }
+    const bool usable_orig = !original.empty() && original_renderable;
     out.skip = false;
     if (mode == DialogueLangMode::Original) {
-        out.primary = !original.empty() ? original : translated;
+        out.primary = usable_orig ? original : (!translated.empty() ? translated : original);
         out.secondary.clear();
         out.want_bilingual = false;
         return out;
@@ -294,7 +296,7 @@ inline ResolvedDialogueText resolve_dialogue_text(DialogueLangMode mode,
     if (mode == DialogueLangMode::Bilingual) {
         if (!translated.empty()) {
             out.primary = translated;
-            if (!original.empty() && original != translated) {
+            if (usable_orig && original != translated) {
                 out.secondary = original;
                 out.want_bilingual = true;
             }
@@ -320,7 +322,7 @@ inline std::string make_dialogue_display_key(DialogueLangMode mode,
                                              const std::string& translated,
                                              const std::string& original,
                                              bool secondary_renderable = true) {
-    const auto txt = resolve_dialogue_text(mode, translated, original);
+    const auto txt = resolve_dialogue_text(mode, translated, original, secondary_renderable);
     if (txt.skip || formatted_primary.empty()) return {};
     if (effective_bilingual && txt.want_bilingual && !txt.secondary.empty() && secondary_renderable) {
         std::string key;

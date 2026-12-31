@@ -53,11 +53,12 @@ inline float estimate_dialogue_line_height(const std::string& tag,
                                            const std::string& secondary,
                                            int main_sz,
                                            int en_sz,
-                                           float box_w) {
+                                           float box_w,
+                                           vicehud_html::ScriptLocale locale = vicehud_html::ScriptLocale::Chinese) {
     std::string main_line = tag.empty() ? primary : (tag + ": " + primary);
     const int mlines = vicehud_lyric::estimate_wrapped_lines(main_line, main_sz, false, box_w);
     float h = static_cast<float>(mlines) * (static_cast<float>(main_sz) * 1.28f);
-    if (!secondary.empty() && secondary != primary && vicehud_html::is_scaleform_safe_text(secondary)) {
+    if (!secondary.empty() && secondary != primary && vicehud_html::is_scaleform_safe_text(secondary, locale)) {
         const int elines = vicehud_lyric::estimate_wrapped_lines(secondary, en_sz, false, box_w);
         h += static_cast<float>(elines) * (static_cast<float>(en_sz) * 1.24f) + 6.0f;
     }

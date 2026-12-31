@@ -143,7 +143,55 @@ inline size_t measure_escaped_multiline(const std::string& raw) {
     return used;
 }
 
-inline bool is_scaleform_safe_text(const std::string& s) {
+// Active game Scaleform font script family (GTA VI loads only one locale's font_lib at runtime).
+enum class ScriptLocale : uint8_t {
+    Chinese  = 0, // zh-Hans / zh-Hant: Hanzi + CJK punct + Latin/ASCII (no Japanese kana / Hangul / Cyrillic)
+    Japanese = 1, // ja: Hanzi + Hiragana/Katakana + CJK punct + Latin/ASCII
+    Korean   = 2, // ko: Hangul + CJK punct + Latin/ASCII
+    Cyrillic = 3, // ru / uk / be: Cyrillic + Latin/ASCII
+    Latin    = 4, // en / pt-BR / es / de / fr / etc.: ASCII + Latin-1/Extended
+};
+
+inline ScriptLocale resolve_script_locale_code(const std::string& code) noexcept {
+    if (code.empty()) return ScriptLocale::Chinese;
+    auto starts_ci = [&](const char* pref) {
+        size_t i = 0;
+        while (pref[i] != '\0') {
+            if (i >= code.size()) return false;
+            unsigned char a = static_cast<unsigned char>(code[i]);
+            unsigned char b = static_cast<unsigned char>(pref[i]);
+            if (a >= 'A' && a <= 'Z') a = static_cast<unsigned char>(a - 'A' + 'a');
+            if (a != b) return false;
+            ++i;
+        }
+        return (i == code.size() || code[i] == '-' || code[i] == '_');
+    };
+    if (starts_ci("zh")) return ScriptLocale::Chinese;
+    if (starts_ci("ja") || starts_ci("jp")) return ScriptLocale::Japanese;
+    if (starts_ci("ko") || starts_ci("kr")) return ScriptLocale::Korean;
+    if (starts_ci("ru") || starts_ci("uk") || starts_ci("be")) return ScriptLocale::Cyrillic;
+    return ScriptLocale::Latin;
+}
+
+// Determines the active GTA VI game font script family from the loaded .vhi tag and optional lang.ini code.
+// Crucially, if a player runs Chinese GTA VI (.vhi tagged zh-Hans/zh-Hant or untagged) with ui_lang=en,
+// the game font is STILL Chinese unless an explicit non-Chinese .vhi tag or custom lang.ini code overrides it.
+inline ScriptLocale resolve_game_script_locale(const std::string& vhi_tag,
+                                               const std::string& active_lang_code,
+                                               bool custom_lang_loaded) noexcept {
+    if (custom_lang_loaded && !active_lang_code.empty()) {
+        return resolve_script_locale_code(active_lang_code);
+    }
+    if (vhi_tag.empty()) return ScriptLocale::Chinese;
+    const size_t colon = vhi_tag.rfind(':');
+    if (colon == std::string::npos || colon + 1 >= vhi_tag.size()) {
+        return ScriptLocale::Chinese; // Base Veyra-2026.12.7 tag is zh-Hans
+    }
+    return resolve_script_locale_code(vhi_tag.substr(colon + 1));
+}
+
+inline bool is_scaleform_safe_text(const std::string& s,
+                                   ScriptLocale locale = ScriptLocale::Chinese) {
     if (s.empty()) return false;
     for (size_t i = 0; i < s.size();) {
         uint8_t c = static_cast<uint8_t>(s[i]);
@@ -153,24 +201,53 @@ inline bool is_scaleform_safe_text(const std::string& s) {
         }
         uint32_t cp = 0;
         size_t n = 0;
-        if ((c & 0xe0u) == 0xc0u && i + 1 < s.size()) {
+        if ((c & 0xe0u) == 0xc0u && i + 1 < s.size() &&
+            (static_cast<uint8_t>(s[i + 1]) & 0xc0u) == 0x80u) {
             cp = ((c & 0x1fu) << 6) | (static_cast<uint8_t>(s[i + 1]) & 0x3fu);
+            if (cp < 0x80u) return false;
             n = 2;
-        } else if ((c & 0xf0u) == 0xe0u && i + 2 < s.size()) {
+        } else if ((c & 0xf0u) == 0xe0u && i + 2 < s.size() &&
+                   (static_cast<uint8_t>(s[i + 1]) & 0xc0u) == 0x80u &&
+                   (static_cast<uint8_t>(s[i + 2]) & 0xc0u) == 0x80u) {
             cp = ((c & 0x0fu) << 12) | ((static_cast<uint8_t>(s[i + 1]) & 0x3fu) << 6) |
                  (static_cast<uint8_t>(s[i + 2]) & 0x3fu);
+            if (cp < 0x800u || (cp >= 0xd800u && cp <= 0xdfffu)) return false;
             n = 3;
-        } else if ((c & 0xf8u) == 0xf0u && i + 3 < s.size()) {
-            cp = ((c & 0x07u) << 18) | ((static_cast<uint8_t>(s[i + 1]) & 0x3fu) << 12) |
-                 ((static_cast<uint8_t>(s[i + 2]) & 0x3fu) << 6) | (static_cast<uint8_t>(s[i + 3]) & 0x3fu);
-            n = 4;
         } else {
-            return false;
+            return false; // Reject malformed UTF-8 and 4-byte supplementary/emoji codepoints
         }
-        bool ok = (cp <= 0x024fu) ||
-                  (cp >= 0x2000u && cp <= 0x206fu) ||
-                  (cp >= 0x3000u && cp <= 0x9fffu) ||
-                  (cp >= 0xff00u && cp <= 0xffefu);
+
+        const bool latin_common = (cp <= 0x024fu) || (cp >= 0x2000u && cp <= 0x206fu);
+        const bool cjk_punct    = (cp >= 0x3000u && cp <= 0x303fu);
+        const bool fullwidth_p  = (cp >= 0xff00u && cp <= 0xff65u) || (cp >= 0xffe0u && cp <= 0xffefu);
+        const bool hanzi        = (cp >= 0x4e00u && cp <= 0x9fffu) || (cp >= 0xf900u && cp <= 0xfaffu);
+        const bool kana         = (cp >= 0x3040u && cp <= 0x30ffu) ||
+                                  (cp >= 0x31f0u && cp <= 0x31ffu) ||
+                                  (cp >= 0xff66u && cp <= 0xff9fu);
+        const bool hangul       = (cp >= 0x1100u && cp <= 0x11ffu) ||
+                                  (cp >= 0x3130u && cp <= 0x318fu) ||
+                                  (cp >= 0xac00u && cp <= 0xd7afu);
+        const bool cyrillic     = (cp >= 0x0400u && cp <= 0x04ffu);
+
+        bool ok = false;
+        switch (locale) {
+            case ScriptLocale::Chinese:
+                // Excludes Japanese kana (Issue #6), Hangul, Bopomofo, Cyrillic, Arabic, etc.
+                ok = latin_common || cjk_punct || hanzi || fullwidth_p;
+                break;
+            case ScriptLocale::Japanese:
+                ok = latin_common || cjk_punct || hanzi || kana || fullwidth_p;
+                break;
+            case ScriptLocale::Korean:
+                ok = latin_common || cjk_punct || hangul || fullwidth_p;
+                break;
+            case ScriptLocale::Cyrillic:
+                ok = latin_common || cyrillic;
+                break;
+            case ScriptLocale::Latin:
+                ok = latin_common;
+                break;
+        }
         if (!ok) return false;
         i += n;
     }
@@ -267,7 +344,8 @@ inline RenderedParts build_tagged_bilingual_html(const char* align,
                                                  const char* en_color,
                                                  const std::string& en,
                                                  bool want_bilingual,
-                                                 size_t max_bytes = 447) {
+                                                 size_t max_bytes = 447,
+                                                 ScriptLocale locale = ScriptLocale::Chinese) {
     RenderedParts res{};
     const std::string open_p = std::string("<p align=\"") + align + "\">";
     const std::string close_p = "</p>";
@@ -297,7 +375,7 @@ inline RenderedParts build_tagged_bilingual_html(const char* align,
     }
 
     const size_t avail = max_bytes - base_overhead;
-    const bool allow_en = want_bilingual && !en.empty() && en != text && is_scaleform_safe_text(en);
+    const bool allow_en = want_bilingual && !en.empty() && en != text && is_scaleform_safe_text(en, locale);
     const size_t en_overhead = en_open.size() + en_close.size();
 
     std::string esc_text;
@@ -336,7 +414,8 @@ inline RenderedParts build_npc_head_html(const std::string& wrapped_text,
                                          int sz,
                                          int en_sz,
                                          bool want_bilingual,
-                                         size_t max_bytes = 447) {
+                                         size_t max_bytes = 447,
+                                         ScriptLocale locale = ScriptLocale::Chinese) {
     RenderedParts res{};
     const std::string open_p = "<p align=\"center\">";
     const std::string close_p = "</p>";
@@ -350,7 +429,7 @@ inline RenderedParts build_npc_head_html(const std::string& wrapped_text,
     const size_t avail = max_bytes - base_overhead;
     const size_t en_overhead = en_open.size() + en_close.size();
     const bool allow_en = want_bilingual && !wrapped_en.empty() && wrapped_en != wrapped_text &&
-                          is_scaleform_safe_text(wrapped_en);
+                          is_scaleform_safe_text(wrapped_en, locale);
 
     std::string esc_text;
     std::string esc_en;
@@ -393,7 +472,8 @@ inline RenderedParts build_npc_head_html(const std::string& wrapped_text,
 inline std::string build_lyric_html(const std::string& zh, const std::string& en,
                                     int zh_sz, int en_sz, bool bold,
                                     const char* zh_col, const char* en_col,
-                                    size_t max_bytes = 447) {
+                                    size_t max_bytes = 447,
+                                    ScriptLocale locale = ScriptLocale::Chinese) {
     if (zh.empty() && en.empty()) return {};
     const std::string open_p = "<p align=\"right\">";
     const std::string close_p = "</p>";
@@ -407,7 +487,7 @@ inline std::string build_lyric_html(const std::string& zh, const std::string& en
         size_t base_ov = open_p.size() + close_p.size() + z_open.size() + z_close.size();
         if (base_ov >= max_bytes) return {};
         size_t avail = max_bytes - base_ov;
-        bool show_en = !en.empty() && en != zh && is_scaleform_safe_text(en);
+        bool show_en = !en.empty() && en != zh && is_scaleform_safe_text(en, locale);
         size_t e_ov = e_open.size() + e_close.size();
 
         std::string esc_zh, esc_en;
@@ -422,7 +502,7 @@ inline std::string build_lyric_html(const std::string& zh, const std::string& en
         out += close_p;
         return out;
     }
-    if (is_scaleform_safe_text(en)) {
+    if (is_scaleform_safe_text(en, locale)) {
         const std::string e_open = "<font face=\"$font0\" size=\"" + std::to_string(std::max(12, zh_sz - 2)) +
                                    "\" color=\"" + zh_col + "\">";
         const std::string e_close = "</font>";

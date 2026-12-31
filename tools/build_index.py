@@ -133,7 +133,7 @@ def compile_index(root, out, overrides=None, tag="Veyra-2026.12.7", text_column=
         block.clear()
 
     for i,kind in enumerate(KINDS):
-        info = dict(assets=0,cues=0,empty_zh=0,untranslated=[])
+        info = dict(assets=0,cues=0,empty_zh=0,clamped_overlaps=0,untranslated=[])
         stats["channels"][kind] = info
         ov = overrides.get(kind)
         sub_ctx = closing(sqlite3.connect(ov.resolve().as_uri() + "?mode=ro", uri=True)) if ov else db(root/kind,"*subtitles.zh-Hans.sqlite")
@@ -153,7 +153,15 @@ def compile_index(root, out, overrides=None, tag="Veyra-2026.12.7", text_column=
                 previous = count = translated = 0
                 for _,a,b,role,text,src in group:
                     start,end = round(a*1000),round(b*1000)
-                    if not asset or a<0 or start<previous or end<=start:
+                    if not asset or a<0:
+                        raise ValueError(f"Invalid timeline {kind} {asset} {start}..{end}")
+                    if start < previous:
+                        if previous - start <= 50 and end > previous:
+                            start = previous
+                            info["clamped_overlaps"] += 1
+                        else:
+                            raise ValueError(f"Invalid timeline {kind} {asset} {start}..{end} (prev={previous})")
+                    if end <= start:
                         raise ValueError(f"Invalid timeline {kind} {asset} {start}..{end}")
                     previous = end
                     if not text or not text.strip():

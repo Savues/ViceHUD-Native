@@ -2090,6 +2090,113 @@ void test_19_r5_p201_triangle_repeat_conflict() {
           "R5 19 (6): TRIANGLE + RIGHT on 002-unsupported backdrop keeps Error toast");
 }
 
+void test_20_v014_p2_locale_aware_safe_text_and_kana_filter() {
+    using vicehud_html::ScriptLocale;
+    using vicehud_html::is_scaleform_safe_text;
+    using vicehud_html::resolve_game_script_locale;
+
+    // 1. Exact GitHub Issue #6 repro cases under Chinese game locale ($font0 lacks kana glyphs)
+    const std::string jp_repro = "私に見せてあげる";
+    const std::string jp_v150_1 = "灼熱が照らしてるbooty";
+    const std::string jp_v150_2 = "なんかこの感じ久しぶり";
+    const std::string jp_kata   = "踊らす 俺いつでもガチ";
+    const std::string jp_hw     = "ｶﾀｶﾅ";
+    const std::string jp_prol   = "ラーメン";
+    const std::string zh_ok     = "就让我为你展示吧";
+    const std::string zh_punct  = "「测试」——你好，世界！";
+    const std::string en_ok     = "Blinding Lights - Café & El Niño";
+    const std::string ko_ok     = "안녕하세요 반갑습니다";
+    const std::string ru_ok     = "Привет, мир!";
+    const std::string pt_ok     = "Olá, São Paulo — ação!";
+
+    check(!is_scaleform_safe_text(jp_repro, ScriptLocale::Chinese),
+          "v0.14 P2: Chinese locale rejects hiragana (Issue #6 repro)");
+    check(!is_scaleform_safe_text(jp_v150_1, ScriptLocale::Chinese),
+          "v0.14 P2: Chinese locale rejects mixed kanji+kana+ASCII");
+    check(!is_scaleform_safe_text(jp_v150_2, ScriptLocale::Chinese),
+          "v0.14 P2: Chinese locale rejects pure hiragana");
+    check(!is_scaleform_safe_text(jp_kata, ScriptLocale::Chinese),
+          "v0.14 P2: Chinese locale rejects katakana");
+    check(!is_scaleform_safe_text(jp_hw, ScriptLocale::Chinese),
+          "v0.14 P2: Chinese locale rejects halfwidth katakana");
+    check(!is_scaleform_safe_text(jp_prol, ScriptLocale::Chinese),
+          "v0.14 P2: Chinese locale rejects katakana prolonged sound mark");
+    check(!is_scaleform_safe_text(ko_ok, ScriptLocale::Chinese),
+          "v0.14 P2: Chinese locale rejects Korean Hangul");
+    check(!is_scaleform_safe_text(ru_ok, ScriptLocale::Chinese),
+          "v0.14 P2: Chinese locale rejects Russian Cyrillic");
+    check(is_scaleform_safe_text(zh_ok, ScriptLocale::Chinese),
+          "v0.14 P2: Chinese locale accepts Hanzi");
+    check(is_scaleform_safe_text(zh_punct, ScriptLocale::Chinese),
+          "v0.14 P2: Chinese locale accepts CJK & fullwidth punctuation");
+    check(is_scaleform_safe_text(en_ok, ScriptLocale::Chinese),
+          "v0.14 P2: Chinese locale accepts ASCII and Latin-Extended");
+
+    // 2. Non-Chinese game locales allow their own script and reject foreign tofu
+    check(is_scaleform_safe_text(jp_repro, ScriptLocale::Japanese) &&
+              is_scaleform_safe_text(jp_kata, ScriptLocale::Japanese) &&
+              is_scaleform_safe_text(jp_hw, ScriptLocale::Japanese),
+          "v0.14 P2: Japanese locale allows kanji + hiragana + katakana");
+    check(is_scaleform_safe_text(ko_ok, ScriptLocale::Korean) &&
+              !is_scaleform_safe_text(jp_repro, ScriptLocale::Korean) &&
+              !is_scaleform_safe_text(zh_ok, ScriptLocale::Korean),
+          "v0.14 P2: Korean locale allows Hangul and rejects kana/hanzi");
+    check(is_scaleform_safe_text(ru_ok, ScriptLocale::Cyrillic) &&
+              !is_scaleform_safe_text(jp_repro, ScriptLocale::Cyrillic),
+          "v0.14 P2: Cyrillic locale allows Russian and rejects kana");
+    check(is_scaleform_safe_text(pt_ok, ScriptLocale::Latin) &&
+              !is_scaleform_safe_text(zh_ok, ScriptLocale::Latin) &&
+              !is_scaleform_safe_text(jp_repro, ScriptLocale::Latin),
+          "v0.14 P2: Latin locale allows accented Portuguese/English and rejects CJK/kana");
+
+    // 3. Rendered HTML & height estimation stay completely tofu-free and gap-free
+    std::string lyr_zh = vicehud_html::build_lyric_html(
+        zh_ok, jp_repro, 35, 26, true, "#FFFFFF", "#CBD5E1", 639, ScriptLocale::Chinese);
+    check(lyr_zh.find(zh_ok) != std::string::npos && lyr_zh.find(jp_repro) == std::string::npos,
+          "v0.14 P2: lyric HTML omits kana secondary line in Chinese locale");
+    std::string lyr_ja = vicehud_html::build_lyric_html(
+        zh_ok, jp_repro, 35, 26, true, "#FFFFFF", "#CBD5E1", 639, ScriptLocale::Japanese);
+    check(lyr_ja.find(jp_repro) != std::string::npos,
+          "v0.14 P2: lyric HTML preserves kana secondary line in Japanese locale");
+
+    auto dlg_zh = vicehud_html::build_tagged_bilingual_html(
+        "center", "路人", "#86EFAC", 40, "#FFFFFF", zh_ok, 30, "#CBD5E1",
+        jp_repro, true, 639, ScriptLocale::Chinese);
+    check(dlg_zh.kept_en.empty() && dlg_zh.html.find(jp_repro) == std::string::npos,
+          "v0.14 P2: standalone dialogue HTML omits kana secondary line in Chinese locale");
+
+    const float h_single = vicehud_bar::estimate_dialogue_line_height(
+        "路人", zh_ok, "", 40, 30, 2160.0f, ScriptLocale::Chinese);
+    const float h_kana_filtered = vicehud_bar::estimate_dialogue_line_height(
+        "路人", zh_ok, jp_repro, 40, 30, 2160.0f, ScriptLocale::Chinese);
+    check(std::fabs(h_single - h_kana_filtered) < 0.5f,
+          "v0.14 P2: filtered kana secondary line adds zero phantom height");
+
+    // 4. Original-Only mode falls back cleanly to translation when original would render as tofu
+    const auto orig_fb = vicehud_dialogue::resolve_dialogue_text(
+        vicehud_dialogue::DialogueLangMode::Original, zh_ok, jp_repro, false);
+    check(!orig_fb.skip && orig_fb.primary == zh_ok && orig_fb.secondary.empty(),
+          "v0.14 P2: Original-Only mode falls back to translation when original is unrenderable");
+    const auto bil_fb = vicehud_dialogue::resolve_dialogue_text(
+        vicehud_dialogue::DialogueLangMode::Bilingual, zh_ok, jp_repro, false);
+    check(!bil_fb.skip && bil_fb.primary == zh_ok && !bil_fb.want_bilingual && bil_fb.secondary.empty(),
+          "v0.14 P2: Bilingual mode cleanly drops unrenderable kana secondary");
+
+    // 5. Game script locale resolution respects .vhi tag even if ui_lang=en
+    check(resolve_game_script_locale("Veyra-2026.12.7-v1.5.0:zh-Hans", "en", false) == ScriptLocale::Chinese,
+          "v0.14 P2: zh-Hans .vhi stays Chinese font locale even with ui_lang=en");
+    check(resolve_game_script_locale("Veyra-2026.12.7-v1.5.0:zh-Hant", "en", false) == ScriptLocale::Chinese,
+          "v0.14 P2: zh-Hant .vhi stays Chinese font locale");
+    check(resolve_game_script_locale("Veyra-2026.12.7:ko", "en", false) == ScriptLocale::Korean,
+          "v0.14 P2: :ko .vhi resolves to Korean script locale");
+    check(resolve_game_script_locale("Veyra-2026.12.7:ru", "en", false) == ScriptLocale::Cyrillic,
+          "v0.14 P2: :ru .vhi resolves to Cyrillic script locale");
+    check(resolve_game_script_locale("Veyra-2026.12.7:pt-BR", "en", false) == ScriptLocale::Latin,
+          "v0.14 P2: :pt-BR .vhi resolves to Latin script locale");
+    check(resolve_game_script_locale("Veyra-2026.12.7", "ja", true) == ScriptLocale::Japanese,
+          "v0.14 P2: custom lang.ini code=ja resolves to Japanese script locale");
+}
+
 } // namespace
 
 int main() try {
@@ -2112,7 +2219,8 @@ int main() try {
     test_17_r5_p101_active_module_preview_preservation();
     test_18_r5_p102_custom_y_cross_page_centering();
     test_19_r5_p201_triangle_repeat_conflict();
-    std::cout << "PASS all v0.13.0 R5 dialogue, story matrix, standalone bar, centered+edit-focus menu, Level-2 nav, input safety, exclusive reset, banner reload, strict weak ordering & liveness tests\n";
+    test_20_v014_p2_locale_aware_safe_text_and_kana_filter();
+    std::cout << "PASS all v0.14.0-dev dialogue, Issue #6 locale filter, story matrix, standalone bar, menu, strict weak ordering & liveness tests\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";
