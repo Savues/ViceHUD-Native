@@ -322,23 +322,23 @@ inline constexpr float kMenuSideClearance    = 36.0f;
 inline constexpr float kMenuLyricsPreviewW   = 1284.0f;
 inline constexpr float kMenuMinWidthCompact  = 820.0f;
 inline constexpr float kMenuMinWidthWide     = 920.0f;
-inline constexpr float kMenuCardWidthNormal  = 1000.0f; // Centered [1420..2420], >=40px clear of default lyrics_x=2480 & police_x=86
-inline constexpr float kMenuCardWidthWide    = 1040.0f; // Centered [1400..2440], >=40px clear of default lyrics_x=2480 & police_x=86
+inline constexpr float kMenuCardWidthNormal  = 1160.0f; // Standard (default): centered [1340..2500] (was v0.14.0-dev Large)
+inline constexpr float kMenuCardWidthWide    = 1220.0f; // Standard wide (Latin): centered [1310..2530]
 inline constexpr float kMenuSafeTop          = 48.0f;
 inline constexpr float kMenuSafeBot          = 2112.0f;
 inline constexpr float kMenuPreviewClearance = 24.0f;
-inline constexpr float kMenuHeaderH          = 140.0f;
-inline constexpr float kMenuRowsYOff         = 156.0f;
-inline constexpr float kMenuFooterH          = 148.0f;
-inline constexpr float kMenuChromeH          = kMenuRowsYOff + 16.0f + kMenuFooterH; // 320 px
-inline constexpr float kMenuPitchRoomy       = 156.0f; // ~4 * L -> visually uniform 10-row rhythm
-inline constexpr float kMenuPitchCompact     = 132.0f;
+inline constexpr float kMenuHeaderH          = 162.0f;
+inline constexpr float kMenuRowsYOff         = 180.0f;
+inline constexpr float kMenuFooterH          = 172.0f;
+inline constexpr float kMenuChromeH          = kMenuRowsYOff + 16.0f + kMenuFooterH; // 368 px
+inline constexpr float kMenuPitchRoomy       = 184.0f; // ~4 * L -> visually uniform 10-row rhythm
+inline constexpr float kMenuPitchCompact     = 156.0f;
 
-// v0.14.0 Menu display size presets (living-room 4K TV vs close-range monitor)
+// v0.14.0 Menu display size presets (upscaled from PS5 living-room 4K TV testing)
 enum class MenuSizePreset : uint8_t {
-    Compact  = 0,
-    Standard = 1, // Default: matches v0.13.0 card width (1000/1040 px) with uniform row rhythm
-    Large    = 2, // Large living-room 4K TV mode (1160/1220 px, 36/33 pt)
+    Compact  = 0, // Desktop monitor / max preview room (1000/1040 px, 30/28 pt — previous Standard)
+    Standard = 1, // Default: comfortable mid-range & TV readability (1160/1220 px, 36/33 pt — previous Large)
+    Large    = 2, // XL living-room 4K TV mode (1480/1580 px, 48/44 pt)
 };
 
 inline const char* menu_size_to_str(MenuSizePreset p) noexcept {
@@ -371,58 +371,58 @@ struct MenuSizeMetrics {
     float chrome_h      = kMenuChromeH;
     float pitch_roomy   = kMenuPitchRoomy;
     float pitch_compact = kMenuPitchCompact;
-    float pitch_min     = 112.0f;
-    int row_sz_normal   = 30;
-    int row_sz_wide     = 28;
-    int hdr_title_sz    = 34;
-    int hdr_sub_sz      = 24;
-    int hdr_tab_sz      = 26;
-    int ftr_top_sz      = 23;
-    int ftr_bot_sz      = 21;
-    float est_line_h    = 37.0f; // Baseline single-line height (refined live from Scaleform measured_h/3)
-    float focus_pad_v   = 10.0f;
+    float pitch_min     = 132.0f;
+    int row_sz_normal   = 36;
+    int row_sz_wide     = 33;
+    int hdr_title_sz    = 40;
+    int hdr_sub_sz      = 28;
+    int hdr_tab_sz      = 30;
+    int ftr_top_sz      = 27;
+    int ftr_bot_sz      = 24;
+    float est_line_h    = 44.0f; // Baseline single-line height (refined live from Scaleform measured_h/3)
+    float focus_pad_v   = 12.0f;
 };
 
 inline MenuSizeMetrics get_menu_size_metrics(MenuSizePreset preset) noexcept {
     MenuSizeMetrics m{};
     if (preset == MenuSizePreset::Compact) {
-        m.card_w_normal = 920.0f;
-        m.card_w_wide   = 960.0f;
-        m.header_h      = 124.0f;
-        m.rows_y_off    = 138.0f;
-        m.footer_h      = 132.0f;
-        m.chrome_h      = m.rows_y_off + 14.0f + m.footer_h; // 284 px
-        m.pitch_roomy   = 136.0f;
-        m.pitch_compact = 116.0f;
-        m.pitch_min     = 100.0f;
-        m.row_sz_normal = 26;
-        m.row_sz_wide   = 24;
-        m.hdr_title_sz  = 30;
-        m.hdr_sub_sz    = 21;
-        m.hdr_tab_sz    = 23;
-        m.ftr_top_sz    = 21;
-        m.ftr_bot_sz    = 19;
-        m.est_line_h    = 32.0f;
-        m.focus_pad_v   = 8.0f;
+        m.card_w_normal = 1000.0f;
+        m.card_w_wide   = 1040.0f;
+        m.header_h      = 140.0f;
+        m.rows_y_off    = 156.0f;
+        m.footer_h      = 148.0f;
+        m.chrome_h      = m.rows_y_off + 16.0f + m.footer_h; // 320 px
+        m.pitch_roomy   = 156.0f;
+        m.pitch_compact = 132.0f;
+        m.pitch_min     = 112.0f;
+        m.row_sz_normal = 30;
+        m.row_sz_wide   = 28;
+        m.hdr_title_sz  = 34;
+        m.hdr_sub_sz    = 24;
+        m.hdr_tab_sz    = 26;
+        m.ftr_top_sz    = 23;
+        m.ftr_bot_sz    = 21;
+        m.est_line_h    = 37.0f;
+        m.focus_pad_v   = 10.0f;
     } else if (preset == MenuSizePreset::Large) {
-        m.card_w_normal = 1160.0f;
-        m.card_w_wide   = 1220.0f;
-        m.header_h      = 162.0f;
-        m.rows_y_off    = 180.0f;
-        m.footer_h      = 172.0f;
-        m.chrome_h      = m.rows_y_off + 16.0f + m.footer_h; // 368 px
-        m.pitch_roomy   = 184.0f;
-        m.pitch_compact = 156.0f;
-        m.pitch_min     = 132.0f;
-        m.row_sz_normal = 36;
-        m.row_sz_wide   = 33;
-        m.hdr_title_sz  = 40;
-        m.hdr_sub_sz    = 28;
-        m.hdr_tab_sz    = 30;
-        m.ftr_top_sz    = 27;
-        m.ftr_bot_sz    = 24;
-        m.est_line_h    = 44.0f;
-        m.focus_pad_v   = 12.0f;
+        m.card_w_normal = 1480.0f;
+        m.card_w_wide   = 1580.0f;
+        m.header_h      = 204.0f;
+        m.rows_y_off    = 224.0f;
+        m.footer_h      = 216.0f;
+        m.chrome_h      = m.rows_y_off + 16.0f + m.footer_h; // 456 px
+        m.pitch_roomy   = 236.0f;
+        m.pitch_compact = 204.0f;
+        m.pitch_min     = 180.0f;
+        m.row_sz_normal = 48;
+        m.row_sz_wide   = 44;
+        m.hdr_title_sz  = 52;
+        m.hdr_sub_sz    = 36;
+        m.hdr_tab_sz    = 38;
+        m.ftr_top_sz    = 34;
+        m.ftr_bot_sz    = 30;
+        m.est_line_h    = 59.0f;
+        m.focus_pad_v   = 14.0f;
     }
     return m;
 }
@@ -616,10 +616,10 @@ inline HorizontalLane find_widest_horizontal_lane(bool has_obs1, float o1_l, flo
 }
 
 struct MenuCardGeometry {
-    float x = 1420.0f;
-    float y = 478.0f;
+    float x = 1340.0f;
+    float y = 436.0f;
     float w = kMenuCardWidthNormal;
-    float h = 1204.0f;
+    float h = 1288.0f;
     float header_h = kMenuHeaderH;
     float rows_y_off = kMenuRowsYOff;
     float footer_h = kMenuFooterH;
@@ -912,9 +912,9 @@ inline float estimate_menu_line_height(MenuSizePreset preset, bool wide_menu = f
     const auto sm = get_menu_size_metrics(preset);
     if (!wide_menu) return sm.est_line_h;
     switch (preset) {
-        case MenuSizePreset::Compact: return 29.5f; // 24 pt wide vs 26 pt normal
-        case MenuSizePreset::Large:   return 40.5f; // 33 pt wide vs 36 pt normal
-        default:                      return 34.5f; // 28 pt wide vs 30 pt normal
+        case MenuSizePreset::Compact: return 34.5f; // 28 pt wide vs 30 pt normal
+        case MenuSizePreset::Large:   return 54.0f; // 44 pt wide vs 48 pt normal
+        default:                      return 40.5f; // 33 pt wide vs 36 pt normal
     }
 }
 
@@ -961,7 +961,7 @@ struct MenuLineHeightCalibrator {
 
     MenuSizePreset preset = MenuSizePreset::Standard;
     bool wide_menu = false;
-    float line_h = 37.0f;
+    float line_h = 44.0f;
     bool finalized = false;
     int sample_count = 0;
     float samples[kMaxSamples]{};

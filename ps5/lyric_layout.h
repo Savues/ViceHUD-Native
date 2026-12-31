@@ -586,7 +586,11 @@ struct FlushStats {
     size_t bytes_written = 0;
 };
 
-// Incremental, metric-preserving, failure-safe mailbox flush.
+// Incremental, metric-preserving, failure-safe mailbox flush with race-free master_visible ordering.
+// Ordering invariant (prevents 1-frame menu flash & stale preview rect leaks on menu open/close):
+//   - When turning OFF (shadow.master_visible == 0): write master_visible FIRST so card_stub hides immediately.
+//   - When ON (shadow.master_visible != 0): write embed_fonts..rects[15] and ALL changed texts[0..16] FIRST,
+//     and write master_visible LAST so card_stub NEVER observes master_visible==1 alongside stale menu/preview slots!
 // Only updates last_flushed for slices whose write succeeded; any write failure immediately
 // invalidates have_last_flushed and returns ok=false so the caller keeps dirty_=true and retries.
 template <typename WriteFn>
@@ -595,21 +599,44 @@ inline FlushStats flush_mailbox_payload(const VhMailbox& shadow,
                                         bool& have_last_flushed,
                                         WriteFn&& write_fn) {
     FlushStats stats{};
-    constexpr size_t kHdrOff = offsetof(VhMailbox, master_visible);
-    constexpr size_t kHdrLen = offsetof(VhMailbox, texts) - kHdrOff;
+    constexpr size_t kMasterOff = offsetof(VhMailbox, master_visible);
+    constexpr size_t kMasterLen = sizeof(shadow.master_visible);
+    constexpr size_t kBodyOff   = offsetof(VhMailbox, embed_fonts);
+    constexpr size_t kBodyLen   = offsetof(VhMailbox, texts) - kBodyOff;
     const auto* cur_base = reinterpret_cast<const uint8_t*>(&shadow);
     auto* prev_base = reinterpret_cast<uint8_t*>(&last_flushed);
 
     const bool full_sync = !have_last_flushed;
-    if (full_sync || std::memcmp(cur_base + kHdrOff, prev_base + kHdrOff, kHdrLen) != 0) {
-        if (!write_fn(kHdrOff, cur_base + kHdrOff, kHdrLen)) {
+    const bool master_changed = full_sync ||
+                                (std::memcmp(cur_base + kMasterOff, prev_base + kMasterOff, kMasterLen) != 0);
+    const bool hide_now = (shadow.master_visible == 0u);
+
+    auto flush_master = [&]() -> bool {
+        if (!master_changed) return true;
+        if (!write_fn(kMasterOff, cur_base + kMasterOff, kMasterLen)) {
+            have_last_flushed = false;
+            stats.ok = false;
+            return false;
+        }
+        std::memcpy(prev_base + kMasterOff, cur_base + kMasterOff, kMasterLen);
+        ++stats.write_calls;
+        stats.bytes_written += kMasterLen;
+        return true;
+    };
+
+    if (hide_now) {
+        if (!flush_master()) return stats;
+    }
+
+    if (full_sync || std::memcmp(cur_base + kBodyOff, prev_base + kBodyOff, kBodyLen) != 0) {
+        if (!write_fn(kBodyOff, cur_base + kBodyOff, kBodyLen)) {
             have_last_flushed = false;
             stats.ok = false;
             return stats;
         }
-        std::memcpy(prev_base + kHdrOff, cur_base + kHdrOff, kHdrLen);
+        std::memcpy(prev_base + kBodyOff, cur_base + kBodyOff, kBodyLen);
         ++stats.write_calls;
-        stats.bytes_written += kHdrLen;
+        stats.bytes_written += kBodyLen;
     }
 
     for (int i = 0; i < VH_MAX_TEXTS; ++i) {
@@ -636,6 +663,10 @@ inline FlushStats flush_mailbox_payload(const VhMailbox& shadow,
             ++stats.write_calls;
             stats.bytes_written += sl.length;
         }
+    }
+
+    if (!hide_now) {
+        if (!flush_master()) return stats;
     }
 
     have_last_flushed = true;

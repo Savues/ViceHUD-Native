@@ -423,8 +423,10 @@ inline RenderedParts build_npc_head_html(const std::string& wrapped_text,
     const std::string close_p = "</p>";
     std::string dot_prefix;
     if (accent_dot_hex && accent_dot_hex[0]) {
+        // Pure-ASCII vertical accent bar avoids U+25CF ("●") which renders as "VI" in GTA VI's Chinese $font1!
         dot_prefix = std::string("<font face=\"$font1\" size=\"") + std::to_string(sz) +
-                     "\" color=\"" + accent_dot_hex + "\">" + (ascii_safe ? "* " : "● ") + "</font>";
+                     "\" color=\"" + accent_dot_hex + "\"><b>| </b></font>";
+        (void)ascii_safe;
     }
     const std::string text_open = "<font face=\"$font0\" size=\"" + std::to_string(sz) + "\" color=\"#FFFFFF\">";
     const std::string text_close = "</font>";
@@ -791,8 +793,6 @@ inline std::string build_menu_row_block_html(const MenuRowInput* rows, int count
     for (int k = 0; k < count; ++k) {
         if (k > 0) rows_fixed += row_sep.size();
         const std::string marker = rows[k].ascii_safe ? "&gt; " : "› ";
-        const std::string on_dot  = rows[k].ascii_safe ? "* " : "● ";
-        const std::string off_dot = rows[k].ascii_safe ? "o " : "○ ";
         if (rows[k].selected) {
             rt[k].l_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#56E1D4\"><b>" +
                             marker + "</b></font><font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#F3F7FA\"><b>";
@@ -807,12 +807,11 @@ inline std::string build_menu_row_block_html(const MenuRowInput* rows, int count
                 rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#78FFF0\"><b>";
                 rt[k].v_close = "</b></font>";
             } else if (rows[k].is_bool_on) {
-                rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#65DBA2\"><b>" + on_dot + "</b></font>"
-                                "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#78FFF0\"><b>";
+                // Clean emerald green with NO circle/dot prefix (U+25CF renders as "VI" & U+25CB as tofu box in GTA VI $font0/$font1)
+                rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#65DBA2\"><b>";
                 rt[k].v_close = "</b></font>";
             } else if (rows[k].is_bool_off) {
-                rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#8FA3B8\">" + off_dot + "</font>"
-                                "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#BDCADA\"><b>";
+                rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#BDCADA\"><b>";
                 rt[k].v_close = "</b></font>";
             } else {
                 rt[k].v_open  = "<font face=\"$font1\" size=\"" + std::to_string(sel_sz) + "\" color=\"#78FFF0\"><b>&lt; ";
@@ -826,10 +825,10 @@ inline std::string build_menu_row_block_html(const MenuRowInput* rows, int count
                 rt[k].v_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"#8FA3B8\">";
                 rt[k].v_close = "</font>";
             } else if (rows[k].is_bool_on) {
-                rt[k].v_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"#65DBA2\">" + on_dot;
+                rt[k].v_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"#65DBA2\">";
                 rt[k].v_close = "</font>";
             } else if (rows[k].is_bool_off) {
-                rt[k].v_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"#8FA3B8\">" + off_dot;
+                rt[k].v_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"#8FA3B8\">";
                 rt[k].v_close = "</font>";
             } else {
                 rt[k].v_open  = "<font size=\"" + std::to_string(nrm_sz) + "\" color=\"#BDCADA\">";
@@ -840,8 +839,9 @@ inline std::string build_menu_row_block_html(const MenuRowInput* rows, int count
     }
     if (rows_fixed >= max_bytes) return {};
 
-    // Peek line fixed tags (2-space compact gaps keep total structure tight while readable)
-    const std::string pk_open = "<br/><br/><font size=\"22\" color=\"#6B7E94\">   ";
+    // Peek line fixed tags (scales proportionally with menu size preset)
+    const int pk_sz = std::max(20, nrm_sz - 8);
+    const std::string pk_open = "<br/><br/><font size=\"" + std::to_string(pk_sz) + "\" color=\"#6B7E94\">   ";
     const std::string pk_sep  = "   ";
     const std::string pk_close = "</font>";
     const size_t peek_min_bytes = pk_open.size() + pk_close.size() + 10;

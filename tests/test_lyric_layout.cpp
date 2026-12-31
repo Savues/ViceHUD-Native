@@ -752,7 +752,72 @@ int main() try {
         assert_physical_invariants(app.prev, app.cur, app.nxt, r1, "R3-P2-01 590px");
     }
 
-    std::cout << "PASS all lyric_layout Round 4 tests (P1-01..04, P2-01..03, R2-P1-01, R2-P2-01/02, R3-P2-01, Shot A/B, reflow & gap sweep)\n";
+    // 15. PS5 live-test race-free master_visible ordering in flush_mailbox_payload()
+    //     Eliminates 1-frame menu flash & orphan police/dialogue backdrop residue on menu open/close.
+    {
+        VhMailbox remote_mb{};
+        // Simulate stale menu + preview slots lingering in PS5 RAM while menu was just hidden (master_visible == 0)
+        remote_mb.master_visible = 0u;
+        remote_mb.rects[1].flags = VH_RF_VISIBLE; // stale menu panel
+        remote_mb.texts[0].flags = VH_TF_VISIBLE | VH_TF_HUG_STRIP; // stale police preview
+        remote_mb.texts[10].flags = VH_TF_VISIBLE; // stale menu header
+        remote_mb.texts[12].flags = VH_TF_VISIBLE | VH_TF_HUG_STRIP; // stale dialogue preview
+
+        VhMailbox shadow{};
+        shadow.master_visible = 1u;
+        shadow.embed_fonts = 1u;
+        shadow.rects[0].flags = VH_RF_OWNED_BY_TEXT;
+        shadow.rects[1].flags = VH_RF_OWNED_BY_TEXT;
+        shadow.rects[8].flags = VH_RF_OWNED_BY_TEXT;
+        shadow.texts[12].flags = VH_TF_VISIBLE | VH_TF_SHADOW | VH_TF_HUG_STRIP;
+        shadow.texts[12].bg_rect_idx = 8;
+        std::memcpy(shadow.texts[12].html, "LiveSub", 8);
+        shadow.texts[12].html_seq = 2u;
+
+        VhMailbox last_flushed{};
+        bool have_last = false;
+        std::vector<size_t> write_offs;
+        bool saw_stale_while_master_on = false;
+
+        auto st_on = flush_mailbox_payload(
+            shadow, last_flushed, have_last,
+            [&](size_t off, const void* data, size_t len) {
+                write_offs.push_back(off);
+                std::memcpy(reinterpret_cast<uint8_t*>(&remote_mb) + off, data, len);
+                // Concurrent card_tick() check after EVERY individual write slice!
+                if (remote_mb.master_visible != 0u) {
+                    if ((remote_mb.texts[0].flags & VH_TF_VISIBLE) != 0u ||
+                        (remote_mb.texts[10].flags & VH_TF_VISIBLE) != 0u ||
+                        (remote_mb.rects[1].flags & VH_RF_VISIBLE) != 0u) {
+                        saw_stale_while_master_on = true;
+                    }
+                }
+                return true;
+            });
+        check(st_on.ok && have_last && !write_offs.empty(), "LiveFix-1: flush_on succeeds");
+        check(write_offs.back() == offsetof(VhMailbox, master_visible),
+              "LiveFix-1: turning master_visible ON writes master_visible strictly LAST");
+        check(!saw_stale_while_master_on,
+              "LiveFix-1: concurrent card_tick NEVER sees master_visible==1 alongside stale menu/preview slots");
+
+        // Now turn master_visible OFF (0) alongside slot updates -> master_visible=0 MUST be written strictly FIRST!
+        shadow.master_visible = 0u;
+        shadow.texts[12].flags = 0u;
+        write_offs.clear();
+        auto st_off = flush_mailbox_payload(
+            shadow, last_flushed, have_last,
+            [&](size_t off, const void* data, size_t len) {
+                write_offs.push_back(off);
+                std::memcpy(reinterpret_cast<uint8_t*>(&remote_mb) + off, data, len);
+                return true;
+            });
+        check(st_off.ok && write_offs.size() >= 2u &&
+              write_offs.front() == offsetof(VhMailbox, master_visible) &&
+              remote_mb.master_visible == 0u,
+              "LiveFix-1: turning master_visible OFF writes master_visible=0 strictly FIRST");
+    }
+
+    std::cout << "PASS all lyric_layout Round 4 tests (P1-01..04, P2-01..03, R2-P1-01, R2-P2-01/02, R3-P2-01, LiveFix-1, Shot A/B, reflow & gap sweep)\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

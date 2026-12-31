@@ -1127,12 +1127,22 @@ void test_12_r3_p201_horizontal_menu_degradation() {
                   "R2-P2-01/R5 repro (Police tab): keeps edited Police preview visible via minimal avoidance");
 
             // Asymmetric collisions on Tab 0 (General, focus=None): only colliding auxiliary preview hides
-            auto mg_pol_hit = compute_menu_card_geometry(wide, 86.0f, pw, 2480.0f, 10, false, false,
+            // Standard (1160/1220 px) clears lyrics_x=2600 while hiding colliding police (2.0x)
+            auto mg_pol_hit = compute_menu_card_geometry(wide, 86.0f, pw, 2600.0f, 10, false, false,
                                                          DialogueAnchor::Bottom, {}, true, true, 0, MenuEditFocus::None);
             check(!mg_pol_hit.show_police_preview && mg_pol_hit.show_lyrics_preview &&
                       std::fabs(mg_pol_hit.x + mg_pol_hit.w * 0.5f - 1920.0f) < 0.5f &&
-                      lyrics_clear(mg_pol_hit, 2480.0f),
-                  "R2-P2-01/R5 asymmetric (General): colliding auxiliary police hides, clear lyrics stays & menu centered");
+                      lyrics_clear(mg_pol_hit, 2600.0f),
+                  "R2-P2-01/R5 asymmetric (General, Standard): colliding auxiliary police hides, clear lyrics stays & menu centered");
+
+            // Compact (1000/1040 px) clears default lyrics_x=2480 while hiding colliding police (2.0x)
+            auto mg_pol_hit_com = compute_menu_card_geometry(wide, 86.0f, pw, 2480.0f, 10, false, false,
+                                                             DialogueAnchor::Bottom, {}, true, true, 0, MenuEditFocus::None,
+                                                             MenuSizePreset::Compact);
+            check(!mg_pol_hit_com.show_police_preview && mg_pol_hit_com.show_lyrics_preview &&
+                      std::fabs(mg_pol_hit_com.x + mg_pol_hit_com.w * 0.5f - 1920.0f) < 0.5f &&
+                      lyrics_clear(mg_pol_hit_com, 2480.0f),
+                  "R2-P2-01/R5 asymmetric (General, Compact): colliding auxiliary police hides, default lyrics stays & menu centered");
 
             auto mg_lyr_hit = compute_menu_card_geometry(wide, 86.0f, 728.0f, 2000.0f, 10, false, false,
                                                          DialogueAnchor::Bottom, {}, true, true, 0, MenuEditFocus::None);
@@ -1147,18 +1157,31 @@ void test_12_r3_p201_horizontal_menu_degradation() {
               "R2-P2-01 repro: real user config never mutated");
     }
 
-    // 12B. Default layout preserves BOTH left & right previews AND stays strictly centered at (1920, 1080)
+    // 12B. Centered default layout: Compact clears default lyrics_x=2480; Standard (1160/1220 px) clears lyrics_x=2600
+    //      and cleanly degrades colliding auxiliary lyrics at lyrics_x=2480 while staying strictly centered at (1920, 1080)
     {
         for (bool wide : {false, true}) {
-            auto mg = compute_menu_card_geometry(wide, 86.0f, 728.0f, 2480.0f, 10, false, true,
-                                                 DialogueAnchor::Bottom, {}, true, true, 0, MenuEditFocus::None);
-            check(std::fabs(mg.x + mg.w * 0.5f - 1920.0f) < 0.5f &&
-                      std::fabs(mg.y + mg.h * 0.5f - 1080.0f) < 0.5f,
-                  "R2-P2-01/R4 default: exact screen center (1920, 1080)");
-            check(mg.show_police_preview && mg.show_lyrics_preview && mg.show_dialogue_preview,
-                  "R2-P2-01 default: left, right & non-colliding bottom previews kept when clear of centered menu");
-            check(police_clear(mg, 86.0f, 728.0f) && lyrics_clear(mg, 2480.0f),
-                  "R2-P2-01 default: full side clearances respected");
+            auto mg_com = compute_menu_card_geometry(wide, 86.0f, 728.0f, 2480.0f, 10, false, true,
+                                                     DialogueAnchor::Bottom, {}, true, true, 0, MenuEditFocus::None,
+                                                     MenuSizePreset::Compact);
+            check(std::fabs(mg_com.x + mg_com.w * 0.5f - 1920.0f) < 0.5f &&
+                      std::fabs(mg_com.y + mg_com.h * 0.5f - 1080.0f) < 0.5f,
+                  "R2-P2-01/R4 default (Compact): exact screen center (1920, 1080)");
+            check(mg_com.show_police_preview && mg_com.show_lyrics_preview && mg_com.show_dialogue_preview,
+                  "R2-P2-01 default (Compact): left, right & non-colliding bottom previews kept when clear of centered menu");
+            check(police_clear(mg_com, 86.0f, 728.0f) && lyrics_clear(mg_com, 2480.0f),
+                  "R2-P2-01 default (Compact): full side clearances respected");
+
+            auto mg_std = compute_menu_card_geometry(wide, 86.0f, 728.0f, 2600.0f, 10, false, true,
+                                                     DialogueAnchor::Bottom, {}, true, true, 0, MenuEditFocus::None,
+                                                     MenuSizePreset::Standard);
+            check(std::fabs(mg_std.x + mg_std.w * 0.5f - 1920.0f) < 0.5f &&
+                      std::fabs(mg_std.y + mg_std.h * 0.5f - 1080.0f) < 0.5f,
+                  "R2-P2-01/R4 default (Standard): exact screen center (1920, 1080)");
+            check(mg_std.show_police_preview && mg_std.show_lyrics_preview && mg_std.show_dialogue_preview,
+                  "R2-P2-01 default (Standard): left, right & bottom previews kept when clear");
+            check(police_clear(mg_std, 86.0f, 728.0f) && lyrics_clear(mg_std, 2600.0f),
+                  "R2-P2-01 default (Standard): full side clearances respected");
         }
     }
 
@@ -1230,11 +1253,23 @@ void test_12_r3_p201_horizontal_menu_degradation() {
         check(!mg_gen.show_police_preview && std::fabs(mg_gen.x + mg_gen.w * 0.5f - 1920.0f) < 0.5f &&
                   mg_gen.w >= kMenuMinWidthWide - 0.5f,
               "R2-P2-01/R5: auxiliary obstacle overlapping center hides while Tab 0 stays centered");
-        auto mg_pol = compute_menu_card_geometry(true, 1100.0f, 1500.0f, 2480.0f, 10, false, false,
-                                                 DialogueAnchor::Bottom, {}, true, false, 2, MenuEditFocus::Police);
-        check(mg_pol.show_police_preview && mg_pol.horizontal_avoidance_active &&
-                  police_clear(mg_pol, 1100.0f, 1500.0f) && mg_pol.w >= kMenuMinWidthWide - 0.5f,
-              "R2-P2-01/R5: active Police tab avoids center-overlapping police strip and keeps it visible");
+        auto mg_pol_com = compute_menu_card_geometry(true, 1100.0f, 1500.0f, 2480.0f, 10, false, false,
+                                                     DialogueAnchor::Bottom, {}, true, false, 2, MenuEditFocus::Police,
+                                                     MenuSizePreset::Compact);
+        check(mg_pol_com.show_police_preview && mg_pol_com.horizontal_avoidance_active &&
+                  police_clear(mg_pol_com, 1100.0f, 1500.0f) && mg_pol_com.w >= kMenuMinWidthWide - 0.5f,
+              "R2-P2-01/R5 (Compact): active Police tab avoids center-overlapping police strip and keeps it visible");
+        auto mg_pol_std = compute_menu_card_geometry(true, 950.0f, 1500.0f, 2480.0f, 10, false, false,
+                                                     DialogueAnchor::Bottom, {}, true, false, 2, MenuEditFocus::Police,
+                                                     MenuSizePreset::Standard);
+        check(mg_pol_std.show_police_preview && mg_pol_std.horizontal_avoidance_active &&
+                  police_clear(mg_pol_std, 950.0f, 1500.0f) && mg_pol_std.w >= kMenuMinWidthWide - 0.5f,
+              "R2-P2-01/R5 (Standard): active Police tab avoids center-overlapping police strip and keeps it visible");
+        auto mg_pol_tight = compute_menu_card_geometry(true, 1100.0f, 1500.0f, 2480.0f, 10, false, false,
+                                                       DialogueAnchor::Bottom, {}, true, false, 2, MenuEditFocus::Police,
+                                                       MenuSizePreset::Standard);
+        check(!mg_pol_tight.show_police_preview && std::fabs(mg_pol_tight.x + mg_pol_tight.w * 0.5f - 1920.0f) < 0.5f,
+              "R2-P2-01/R5 (Standard): gracefully degrades when a 1604px centered police strip leaves no 1220px lane");
         auto lane = find_widest_horizontal_lane(true, 900.0f, 3000.0f, false, 0.0f, 0.0f);
         check(std::fabs(lane.width() - (900.0f - kMenuSafeLeft)) < 1.0f && lane.width() < kMenuMinWidthWide,
               "R2-P2-01: find_widest_horizontal_lane identifies sub-minimum lanes accurately");
@@ -1812,17 +1847,17 @@ void test_17_r5_p101_active_module_preview_preservation() {
         tap(VH_BTN_R1); // Tab 1 (Lyrics)
         check(ctrl.build_view(cfg, L, true).tab == 1, "R5 17A: on Tab 1 Lyrics");
 
-        for (float lx : {2480.0f, 2460.0f, 2440.0f, 2000.0f}) {
+        for (float lx : {2600.0f, 2480.0f, 2460.0f, 2440.0f, 2000.0f}) {
             cfg.lyrics_x = lx;
             auto mg = eval_layout(ctrl, cfg, L);
             check(mg.show_lyrics_preview && lyrics_clear(mg, lx),
-                  "R5 17A: Lyrics preview stays visible with zero overlap across 2480/2460/2440/2000");
+                  "R5 17A: Lyrics preview stays visible with zero overlap across 2600/2480/2460/2440/2000");
             check(mg.x >= kMenuSafeLeft - 0.5f && mg.x + mg.w <= kMenuSafeRight + 0.5f,
                   "R5 17A: shifted menu stays inside safe bounds");
             check(std::fabs(cfg.lyrics_x - lx) < 1e-3f, "R5 17A: real user lyrics_x never mutated");
-            if (lx == 2480.0f || (!L.wide_menu && lx == 2460.0f)) {
+            if (lx == 2600.0f) {
                 check(!mg.horizontal_avoidance_active && std::fabs(mg.x + mg.w * 0.5f - 1920.0f) < 0.5f,
-                      "R5 17A: non-colliding lyrics_x keeps menu centered at 1920");
+                      "R5 17A: non-colliding lyrics_x keeps upscaled Standard menu centered at 1920");
             } else {
                 check(mg.horizontal_avoidance_active && !mg.show_police_preview,
                       "R5 17A: colliding lyrics_x hides auxiliary police and applies temporary minimal avoidance");
@@ -1880,6 +1915,7 @@ void test_17_r5_p101_active_module_preview_preservation() {
         }
 
         // Leave Police tab -> back to Tab 0 (General) with scale=2.5 -> MUST restore exact (1920, 1080) center!
+        cfg.lyrics_x = 2600.0f; // clear of upscaled Standard (1160/1220 px)
         tap(VH_BTN_L1); tap(VH_BTN_L1);
         auto mg_gen = eval_layout(ctrl, cfg, L);
         check(!mg_gen.horizontal_avoidance_active &&
@@ -1973,15 +2009,19 @@ void test_18_r5_p102_custom_y_cross_page_centering() {
               std::fabs(cfg.dialogue_bar_y - 900.0f) < 1e-3f,
           "R5 18: returning to Tab 0 General restores exact (1920, 1080) without mutating real dialogue_bar_y=900");
 
-    // 5. Cycle through Tab 1 (Lyrics), Tab 2 (Police), Tab 3 (NPC) -> ALL stay at exact (1920, 1080)!
+    // 5. Cycle through Tab 1 (Lyrics), Tab 2 (Police), Tab 3 (NPC) -> ALL stay vertically centered at Y=1080
+    //    (and horizontally centered at X=1920 when not actively avoiding a colliding side preview)!
     for (int expect_tab : {1, 2, 3}) {
         tap(VH_BTN_R1);
         check(ctrl.build_view(cfg, L, true).tab == expect_tab, "R5 18: cycled tab");
         auto mg_t = eval_page();
-        check(std::fabs(mg_t.x + mg_t.w * 0.5f - 1920.0f) < 0.5f &&
-                  std::fabs(mg_t.y + mg_t.h * 0.5f - 1080.0f) < 0.5f &&
+        check(std::fabs(mg_t.y + mg_t.h * 0.5f - 1080.0f) < 0.5f &&
                   !mg_t.vertical_avoidance_active && !mg_t.show_dialogue_preview,
-              "R5 18: all Level-1 tabs stay centered at (1920, 1080) with saved Custom Y=900");
+              "R5 18: all Level-1 tabs stay vertically centered at Y=1080 with saved Custom Y=900");
+        if (!mg_t.horizontal_avoidance_active) {
+            check(std::fabs(mg_t.x + mg_t.w * 0.5f - 1920.0f) < 0.5f,
+                  "R5 18: Level-1 tabs without active side-preview avoidance stay horizontally centered at X=1920");
+        }
     }
 
     // 6. When saved position does NOT collide (e.g. Top Y=150), Tab 0 General & Tab 3 NPC stay centered AND show auxiliary dialogue!
@@ -2256,8 +2296,11 @@ void test_21_v014_p3_npc_multi_speaker_colors() {
 
     auto head_html = vicehud_html::build_npc_head_html("你好", "Hello", 36, 26, true, 639,
                                                        vicehud_html::ScriptLocale::Chinese, "#F9A8D4", false);
-    check(head_html.html.find("#F9A8D4") != std::string::npos && head_html.html.size() <= 639u,
-          "v0.14 P3: dual overhead bubble includes colored speaker dot within HTML cap");
+    check(head_html.html.find("#F9A8D4") != std::string::npos &&
+              head_html.html.find("| ") != std::string::npos &&
+              head_html.html.find("●") == std::string::npos &&
+              head_html.html.size() <= 639u,
+          "v0.14 P3: dual overhead bubble uses GTA-VI-safe ASCII accent bar without U+25CF (VI glyph)");
 }
 
 // v0.14.0 Phase 4: 4K Menu UI/UX Redesign (Compact/Standard/Large presets, full-row focus rect + self-calibration,
@@ -2307,12 +2350,30 @@ void test_22_v014_p4_menu_redesign_sizes_focus_and_reset_all() {
         }
     }
 
+    // 2B. Verify upscaled TV display preset metrics (Compact = former Standard, Standard = former Large, Large = XL 4K TV)
+    {
+        const auto mc = get_menu_size_metrics(MenuSizePreset::Compact);
+        const auto ms = get_menu_size_metrics(MenuSizePreset::Standard);
+        const auto ml = get_menu_size_metrics(MenuSizePreset::Large);
+        check(mc.card_w_normal == 1000.0f && mc.row_sz_normal == 30 && mc.est_line_h == 37.0f,
+              "v0.14 P4 TV upscale: Compact matches previous Standard (1000px, 30pt)");
+        check(ms.card_w_normal == 1160.0f && ms.row_sz_normal == 36 && ms.est_line_h == 44.0f,
+              "v0.14 P4 TV upscale: Standard matches previous Large (1160px, 36pt)");
+        check(ml.card_w_normal == 1480.0f && ml.card_w_wide == 1580.0f &&
+                  ml.row_sz_normal == 48 && ml.row_sz_wide == 44 && ml.est_line_h == 59.0f,
+              "v0.14 P4 TV upscale: Large delivers XL 4K living-room TV scale (1480/1580px, 48/44pt)");
+    }
+
     // 3. Focus highlight rect & Scaleform line-height self-calibration across all 3 presets and rows 0..9
-    check(std::fabs(calibrate_menu_line_height(114.0f, MenuSizePreset::Standard, 37.0f) - 38.0f) < 0.01f,
-          "v0.14 P4: calibrates line height as measured_2row_h / 3.0");
-    check(std::fabs(calibrate_menu_line_height(500.0f, MenuSizePreset::Standard, 37.0f) - 37.0f) < 0.01f,
+    check(std::fabs(calibrate_menu_line_height(114.0f, MenuSizePreset::Compact, 37.0f) - 38.0f) < 0.01f,
+          "v0.14 P4: Compact calibrates line height as measured_2row_h / 3.0 (38px)");
+    check(std::fabs(calibrate_menu_line_height(135.0f, MenuSizePreset::Standard, 44.0f) - 45.0f) < 0.01f,
+          "v0.14 P4: Standard calibrates line height as measured_2row_h / 3.0 (45px)");
+    check(std::fabs(calibrate_menu_line_height(180.0f, MenuSizePreset::Large, 59.0f) - 60.0f) < 0.01f,
+          "v0.14 P4: Large calibrates line height as measured_2row_h / 3.0 (60px)");
+    check(std::fabs(calibrate_menu_line_height(500.0f, MenuSizePreset::Standard, 44.0f) - 44.0f) < 0.01f,
           "v0.14 P4: rejects out-of-band measured_h");
-    check(std::fabs(calibrate_menu_line_height(std::numeric_limits<float>::quiet_NaN(), MenuSizePreset::Standard, 37.0f) - 37.0f) < 0.01f,
+    check(std::fabs(calibrate_menu_line_height(std::numeric_limits<float>::quiet_NaN(), MenuSizePreset::Standard, 44.0f) - 44.0f) < 0.01f,
           "v0.14 P4: rejects NaN measured_h");
 
     for (MenuSizePreset preset : {MenuSizePreset::Compact, MenuSizePreset::Standard, MenuSizePreset::Large}) {
@@ -2438,11 +2499,15 @@ void test_22_v014_p4_menu_redesign_sizes_focus_and_reset_all() {
             const int rsz = lang.wide_menu ? sm.row_sz_wide : sm.row_sz_normal;
             MenuRowInput rows[2]{
                 {lang.m_t0_label[0], lang.val_on, true, false, false, lang.ascii_nav, true, false, false, false},
-                {lang.menu_reset_all_label, lang.val_reset_all_confirm, false, false, false, lang.ascii_nav, false, false, true, true},
+                {lang.m_t0_label[2], lang.val_off, false, false, false, lang.ascii_nav, false, true, false, false},
             };
             std::string blk = build_menu_row_block_html(rows, 2, rsz, rsz, false, "", "", "", VH_HTML_CAP - 1);
             check(!blk.empty() && blk.size() <= VH_HTML_CAP - 1, "v0.14 P4: row block fits HTML cap across presets & langs");
-            check(blk.find(lang.ascii_nav ? "* " : "● ") != std::string::npos, "v0.14 P4: active bool switch shows dot/asterisk badge");
+            check(blk.find("●") == std::string::npos && blk.find("○") == std::string::npos &&
+                      blk.find("* ") == std::string::npos && blk.find("o ") == std::string::npos,
+                  "v0.14 P4 PS5 live-fix: bool rows omit U+25CF (VI glyph) / U+25CB (tofu box) / ASCII dot prefixes");
+            check(blk.find("#65DBA2") != std::string::npos && blk.find("#8FA3B8") != std::string::npos,
+                  "v0.14 P4 PS5 live-fix: bool rows still distinguish ON (#65DBA2) vs OFF (#8FA3B8) cleanly via color");
 
             MenuRowInput armed_sel[1]{
                 {lang.menu_reset_all_label, lang.val_reset_all_confirm, true, false, false, lang.ascii_nav, false, false, true, true},
@@ -2460,7 +2525,7 @@ void test_23_v014_p5_avoidance_hysteresis_and_animations() {
     using namespace vicehud_bar;
     using namespace vicehud_dialogue;
 
-    // 1. Exact R5 P2 repro: police_font_scale = 2.5x (pw = 1500 px), dragging police_x across 1166 -> 1186 -> 1226
+    // 1. Exact R5 P2 repro (1000px Compact preset): police_font_scale = 2.5x (pw = 1500 px), dragging police_x across 1166 -> 1186 -> 1226
     // MUST stay smoothly on the Right side with ZERO jump to X=136 (center 636)!
     {
         MenuAvoidanceState av{};
@@ -2468,23 +2533,23 @@ void test_23_v014_p5_avoidance_hysteresis_and_animations() {
         // Start from default police_x = 86 (forces Right side) and sweep up past midpoint 1166..1226
         auto g_start = compute_menu_card_geometry(false, 86.0f, pw, 2480.0f, 5, false, false,
                                                   DialogueAnchor::Bottom, {}, true, true, 2,
-                                                  MenuEditFocus::Police, MenuSizePreset::Standard, &av);
+                                                  MenuEditFocus::Police, MenuSizePreset::Compact, &av);
         check(g_start.horizontal_avoidance_active && g_start.show_police_preview &&
               av.last_side == MenuAvoidSide::Right,
               "v0.14 P5: police_x=86 at 2.5x establishes Right avoidance side");
 
         auto g1166 = compute_menu_card_geometry(false, 1166.0f, pw, 2480.0f, 5, false, false,
                                                 DialogueAnchor::Bottom, {}, true, true, 2,
-                                                MenuEditFocus::Police, MenuSizePreset::Standard, &av);
+                                                MenuEditFocus::Police, MenuSizePreset::Compact, &av);
         auto g1186 = compute_menu_card_geometry(false, 1186.0f, pw, 2480.0f, 5, false, false,
                                                 DialogueAnchor::Bottom, {}, true, true, 2,
-                                                MenuEditFocus::Police, MenuSizePreset::Standard, &av);
+                                                MenuEditFocus::Police, MenuSizePreset::Compact, &av);
         auto g1206 = compute_menu_card_geometry(false, 1206.0f, pw, 2480.0f, 5, false, false,
                                                 DialogueAnchor::Bottom, {}, true, true, 2,
-                                                MenuEditFocus::Police, MenuSizePreset::Standard, &av);
+                                                MenuEditFocus::Police, MenuSizePreset::Compact, &av);
         auto g1226 = compute_menu_card_geometry(false, 1226.0f, pw, 2480.0f, 5, false, false,
                                                 DialogueAnchor::Bottom, {}, true, true, 2,
-                                                MenuEditFocus::Police, MenuSizePreset::Standard, &av);
+                                                MenuEditFocus::Police, MenuSizePreset::Compact, &av);
 
         check(av.last_side == MenuAvoidSide::Right, "v0.14 P5: hysteresis stays on Right across 1166..1226");
         check(std::fabs((g1186.x - g1166.x) - 20.0f) <= 1.0f,
@@ -2496,7 +2561,7 @@ void test_23_v014_p5_avoidance_hysteresis_and_animations() {
         // At 1246, Right side genuinely cannot fit 1000px ([2800..3792] = 992px < 1000px) -> clean single switch to Left
         auto g1246 = compute_menu_card_geometry(false, 1246.0f, pw, 2480.0f, 5, false, false,
                                                 DialogueAnchor::Bottom, {}, true, true, 2,
-                                                MenuEditFocus::Police, MenuSizePreset::Standard, &av);
+                                                MenuEditFocus::Police, MenuSizePreset::Compact, &av);
         check(av.last_side == MenuAvoidSide::Left && g1246.x + g1246.w <= 1246.0f - 14.0f - kMenuSideClearance + 0.5f,
               "v0.14 P5: switches cleanly to Left when Right side runs out of room");
 
@@ -2504,7 +2569,7 @@ void test_23_v014_p5_avoidance_hysteresis_and_animations() {
         for (float px : {1226.0f, 1186.0f, 1166.0f, 1146.0f}) {
             auto gb = compute_menu_card_geometry(false, px, pw, 2480.0f, 5, false, false,
                                                  DialogueAnchor::Bottom, {}, true, true, 2,
-                                                 MenuEditFocus::Police, MenuSizePreset::Standard, &av);
+                                                 MenuEditFocus::Police, MenuSizePreset::Compact, &av);
             check(av.last_side == MenuAvoidSide::Left && gb.show_police_preview &&
                   gb.x + gb.w <= px - 14.0f - kMenuSideClearance + 0.5f,
                   "v0.14 P5: reverse drag across midpoint stays stably on Left without flip-flop");
@@ -2513,10 +2578,28 @@ void test_23_v014_p5_avoidance_hysteresis_and_animations() {
         // Returning to centered page (Tab 0 General) resets hysteresis state cleanly
         auto g_center = compute_menu_card_geometry(false, 1166.0f, pw, 2480.0f, 6, false, false,
                                                    DialogueAnchor::Bottom, {}, true, true, 0,
-                                                   MenuEditFocus::None, MenuSizePreset::Standard, &av);
+                                                   MenuEditFocus::None, MenuSizePreset::Compact, &av);
         check(!g_center.horizontal_avoidance_active && av.last_side == MenuAvoidSide::None &&
               std::fabs(g_center.x + g_center.w * 0.5f - 1920.0f) <= 0.5f,
               "v0.14 P5: returning to centered page clears hysteresis state");
+    }
+    // 1B. Upscaled Standard (1160px) directional hysteresis across midpoint at 1.8x police scale (pw=1310px)
+    {
+        MenuAvoidanceState av_std{};
+        const float pw = 1310.0f;
+        auto g0 = compute_menu_card_geometry(false, 86.0f, pw, 2600.0f, 5, false, false,
+                                             DialogueAnchor::Bottom, {}, true, true, 2,
+                                             MenuEditFocus::Police, MenuSizePreset::Standard, &av_std);
+        check(g0.horizontal_avoidance_active && av_std.last_side == MenuAvoidSide::Right,
+              "v0.14 P5 Standard: establishes Right avoidance side cleanly");
+        auto g1 = compute_menu_card_geometry(false, 1246.0f, pw, 2600.0f, 5, false, false,
+                                             DialogueAnchor::Bottom, {}, true, true, 2,
+                                             MenuEditFocus::Police, MenuSizePreset::Standard, &av_std);
+        auto g2 = compute_menu_card_geometry(false, 1266.0f, pw, 2600.0f, 5, false, false,
+                                             DialogueAnchor::Bottom, {}, true, true, 2,
+                                             MenuEditFocus::Police, MenuSizePreset::Standard, &av_std);
+        check(av_std.last_side == MenuAvoidSide::Right && std::fabs((g2.x - g1.x) - 20.0f) <= 1.0f,
+              "v0.14 P5 Standard: smooth +20px tracking across midpoint without side flip");
     }
 
     // 2. Smooth EaseOutCubic Focus Glide & Page/Submenu Transitions + reduced_motion gating
@@ -2739,19 +2822,24 @@ void test_24_v014_r2_review_fixes() {
 
     // 3. P1-03 & P2-01: 4-line wrapped measurement rejection, multi-block median, probe invalidation & rapid page switch
     {
-        // Exact R1 P1-03 repro: Standard est=37px, wrapped 4-line measured_h = 148px -> 49.33px MUST be rejected!
-        const float rejected = calibrate_menu_line_height(148.0f, MenuSizePreset::Standard, 37.0f, false);
+        // Exact R1 P1-03 repro (Compact est=37px): wrapped 4-line measured_h = 148px -> 49.33px MUST be rejected!
+        const float rejected = calibrate_menu_line_height(148.0f, MenuSizePreset::Compact, 37.0f, false);
         check(std::fabs(rejected - 37.0f) < 0.01f,
               "R2 P1-03: 4-line wrapped 148px (49.33px) strictly rejected instead of poisoning 37px calibration");
-        // Wide menu (en, est=34.5px): 4-line wrap 138px (46px) rejected; clean 105px (35px) accepted!
-        check(std::fabs(calibrate_menu_line_height(138.0f, MenuSizePreset::Standard, 34.5f, true) - 34.5f) < 0.01f,
+        // Upscaled Standard (est=44px) & Large (est=59px): wrapped 4-line heights (176px / 236px) also strictly rejected!
+        check(std::fabs(calibrate_menu_line_height(176.0f, MenuSizePreset::Standard, 44.0f, false) - 44.0f) < 0.01f,
+              "R2 P1-03: Standard 4-line wrap 176px (58.67px) strictly rejected");
+        check(std::fabs(calibrate_menu_line_height(236.0f, MenuSizePreset::Large, 59.0f, false) - 59.0f) < 0.01f,
+              "R2 P1-03: Large 4-line wrap 236px (78.67px) strictly rejected");
+        // Wide menu (Compact en, est=34.5px): 4-line wrap 138px (46px) rejected; clean 105px (35px) accepted!
+        check(std::fabs(calibrate_menu_line_height(138.0f, MenuSizePreset::Compact, 34.5f, true) - 34.5f) < 0.01f,
               "R2 P1-03: wide-menu 4-line wrap 138px strictly rejected");
-        check(std::fabs(calibrate_menu_line_height(105.0f, MenuSizePreset::Standard, 34.5f, true) - 35.0f) < 0.01f,
+        check(std::fabs(calibrate_menu_line_height(105.0f, MenuSizePreset::Compact, 34.5f, true) - 35.0f) < 0.01f,
               "R2 P1-03: wide-menu clean 105px calibrates to 35.0px");
 
         // Multi-block calibrator: wrapped block 0 rejected without finalizing; consistent blocks 1, 2 & 3 establish 3-block median
         MenuLineHeightCalibrator cal;
-        cal.reset(MenuSizePreset::Standard, false);
+        cal.reset(MenuSizePreset::Compact, false);
         cal.register_block(0, 1, 10u, true, 120u);
         cal.register_block(1, 2, 10u, true, 64u);
         cal.register_block(2, 11, 10u, true, 60u);
@@ -2770,7 +2858,7 @@ void test_24_v014_r2_review_fixes() {
 
         // R2 P2-01: Probe invalidation on cursor move & rapid tab switch never permanently wedges calibration
         MenuLineHeightCalibrator cal2;
-        cal2.reset(MenuSizePreset::Standard, false);
+        cal2.reset(MenuSizePreset::Compact, false);
         cal2.register_block(0, 1, 1u, true, 60u);
         // Cursor moves before Scaleform returns seq=1 -> slot changes to seq=2; poll sees mismatch & invalidates
         cal2.invalidate_probe(0);
@@ -2976,9 +3064,9 @@ void test_25_v014_r3_review_fixes() {
 
     // 3. R2-P2-02: Sample consistency check defeats in-band wrapped outlier (32px real -> 128px wrap vs 96px clean)
     {
-        // Exact R2-P2-02 repro: Standard est=37px, actual L=32px -> wrapped 4-line 128px (42.67px) + clean 96px (32.0px)
+        // Exact R2-P2-02 repro (Compact est=37px): actual L=32px -> wrapped 4-line 128px (42.67px) + clean 96px (32.0px)
         MenuLineHeightCalibrator cal;
-        cal.reset(MenuSizePreset::Standard, false);
+        cal.reset(MenuSizePreset::Compact, false);
         cal.register_block(0, 1, 10u, true, 120u);
         cal.register_block(1, 2, 10u, true, 64u);
         cal.register_block(2, 11, 10u, true, 64u);
@@ -2998,7 +3086,7 @@ void test_25_v014_r3_review_fixes() {
 
         // Tie-breaker test: 2 wrapped (128px) + 2 clean (96px) -> MUST prefer lower cluster (32.0px, never 42.67px)!
         MenuLineHeightCalibrator cal_tie;
-        cal_tie.reset(MenuSizePreset::Standard, false);
+        cal_tie.reset(MenuSizePreset::Compact, false);
         cal_tie.register_block(0, 1, 20u, true, 120u);
         cal_tie.register_block(1, 2, 20u, true, 120u);
         cal_tie.register_block(2, 11, 20u, true, 64u);
@@ -3014,7 +3102,7 @@ void test_25_v014_r3_review_fixes() {
               "R3 R2-P2-02 + R3-P2-01: clean cluster {32, 32} wins once all pending blocks return");
         // Even if all 4 arrive with 2 wrapped first then 2 clean (simulate fresh calibrator with 4 samples):
         MenuLineHeightCalibrator cal_tie2;
-        cal_tie2.reset(MenuSizePreset::Standard, false);
+        cal_tie2.reset(MenuSizePreset::Compact, false);
         cal_tie2.register_block(0, 1, 30u, true, 120u);
         cal_tie2.register_block(1, 2, 30u, true, 120u);
         cal_tie2.register_block(2, 11, 30u, true, 64u);
@@ -3148,9 +3236,9 @@ void test_26_v014_r5_review_fixes() {
 
     // 2. R3-P2-01: Cross-frame out-of-order calibration & bounded pending probe wait
     {
-        // Exact R3-P2-01 repro: real L=32px, blocks = {128, 128, 96, 96}; Frame 1 returns 128, 128, 96; Frame 2 returns 96
+        // Exact R3-P2-01 repro (Compact est=37px): real L=32px, blocks = {128, 128, 96, 96}; Frame 1 returns 128, 128, 96; Frame 2 returns 96
         MenuLineHeightCalibrator cal;
-        cal.reset(MenuSizePreset::Standard, false);
+        cal.reset(MenuSizePreset::Compact, false);
         cal.register_block(0, 1, 10u, true, 120u, 1000ULL);
         cal.register_block(1, 2, 10u, true, 120u, 1000ULL);
         cal.register_block(2, 11, 10u, true, 64u, 1000ULL);
@@ -3175,7 +3263,7 @@ void test_26_v014_r5_review_fixes() {
         int perm_cnt = 0;
         do {
             MenuLineHeightCalibrator pcal;
-            pcal.reset(MenuSizePreset::Standard, false);
+            pcal.reset(MenuSizePreset::Compact, false);
             for (int b = 0; b < 4; ++b) pcal.register_block(b, 1 + b, 50u, true, 80u, 2000ULL);
             // Frame 1 delivers first 3 in permutation order
             for (int k = 0; k < 3; ++k) pcal.on_measurement(perm[k], 50u, heights[perm[k]], 2020ULL);
@@ -3192,7 +3280,7 @@ void test_26_v014_r5_review_fixes() {
         // Bounded time wait: abnormal stalled 4th probe MUST NOT wait forever (even across repeated redraw re-registrations!)
         {
             MenuLineHeightCalibrator stall;
-            stall.reset(MenuSizePreset::Standard, false);
+            stall.reset(MenuSizePreset::Compact, false);
             for (int b = 0; b < 4; ++b) stall.register_block(b, 1 + b, 70u, true, 80u, 5000ULL);
             stall.on_measurement(0, 70u, 96.0f, 5020ULL);
             stall.on_measurement(1, 70u, 96.0f, 5020ULL);
@@ -3214,7 +3302,7 @@ void test_26_v014_r5_review_fixes() {
         // Bounded poll-count wait fallback when now_ms == 0
         {
             MenuLineHeightCalibrator poll_stall;
-            poll_stall.reset(MenuSizePreset::Standard, false);
+            poll_stall.reset(MenuSizePreset::Compact, false);
             for (int b = 0; b < 4; ++b) poll_stall.register_block(b, 1 + b, 80u, true, 80u, 0ULL);
             poll_stall.on_measurement(0, 80u, 96.0f, 0ULL);
             poll_stall.on_measurement(1, 80u, 96.0f, 0ULL);
@@ -3231,7 +3319,7 @@ void test_26_v014_r5_review_fixes() {
         // Out-of-band wrap rejection on the final pending probe immediately finalizes the 3 clean samples
         {
             MenuLineHeightCalibrator rej;
-            rej.reset(MenuSizePreset::Standard, false);
+            rej.reset(MenuSizePreset::Compact, false);
             for (int b = 0; b < 4; ++b) rej.register_block(b, 1 + b, 90u, true, 80u, 6000ULL);
             rej.on_measurement(0, 90u, 96.0f, 6020ULL);
             rej.on_measurement(1, 90u, 96.0f, 6020ULL);
@@ -3245,7 +3333,7 @@ void test_26_v014_r5_review_fixes() {
         // Invalidation of the last pending probe (e.g. slot changed/hidden) allows immediate finalization on tick
         {
             MenuLineHeightCalibrator inv;
-            inv.reset(MenuSizePreset::Standard, false);
+            inv.reset(MenuSizePreset::Compact, false);
             for (int b = 0; b < 4; ++b) inv.register_block(b, 1 + b, 95u, true, 80u, 7000ULL);
             inv.on_measurement(0, 95u, 96.0f, 7020ULL);
             inv.on_measurement(1, 95u, 96.0f, 7020ULL);

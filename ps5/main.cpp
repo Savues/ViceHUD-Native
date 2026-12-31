@@ -2174,9 +2174,20 @@ public:
             shadow_mb_.texts[i].shadow_dy = 2.5f;
             shadow_mb_.texts[i].shadow_alpha_mul = 0.88f;
         }
-        // Mark rects 0..11 as owned by text slots; rects 12..15 are menu-only chrome slots (start hidden!)
+        // Mark rects 0..7 as owned by police/tactical text slots; rects 8..9 by standalone dialogue bar (if supported);
+        // rects 10..11 by menu tactical pill preview slot 14 (owned cleanly so hide_text_slot can always hide them);
+        // rects 12..15 are menu-only chrome slots (start hidden!).
+        const bool init_supports_bg = build_supports_dialogue_backdrop();
         for (int i = 0; i < VH_MAX_RECTS; ++i) {
-            shadow_mb_.rects[i].flags = (i < 12) ? VH_RF_OWNED_BY_TEXT : 0u;
+            if (i < 8) {
+                shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
+            } else if ((i == 8 || i == 9) && init_supports_bg) {
+                shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
+            } else if (i == 10 || i == 11) {
+                shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
+            } else {
+                shadow_mb_.rects[i].flags = 0u;
+            }
         }
         for (int i = 0; i < 3; ++i) {
             shadow_mb_.texts[i].bg_rect_idx = static_cast<int16_t>(i);
@@ -2188,6 +2199,12 @@ public:
         }
         shadow_mb_.texts[kTacticalSlot].bg_rect_idx = 6;
         shadow_mb_.texts[kTacticalSlot].bar_rect_idx = 7;
+        if (init_supports_bg) {
+            shadow_mb_.texts[VH_BILINGUAL_SLOT].bg_rect_idx  = static_cast<int16_t>(kBilBgRect[0]);
+            shadow_mb_.texts[VH_BILINGUAL_SLOT2].bg_rect_idx = static_cast<int16_t>(kBilBgRect[1]);
+        }
+        shadow_mb_.texts[VH_PILL_SLOT].bg_rect_idx  = 10;
+        shadow_mb_.texts[VH_PILL_SLOT].bar_rect_idx = 11;
         tactical_kind_ = PoliceTacticalKind::None;
         tactical_visible_ = false;
         tactical_breathing_ = false;
@@ -2274,7 +2291,7 @@ public:
         uint32_t z = 0;
         mem_.put(kCardMboxAddr + offsetof(VhMailbox, master_visible), z);
         mem_.put(kCardMboxAddr + offsetof(VhMailbox, revision), rev_);
-        for (int i = 0; i < 30; ++i) {
+        for (int i = 0; i < 60; ++i) {
             uint32_t app = 0;
             if (mem_.get(kCardMboxAddr + offsetof(VhMailbox, applied_rev), app) && app == rev_) break;
             usleep(5000);
@@ -3326,6 +3343,21 @@ public:
             return;
         }
         menu_mode_ = true;
+
+        // First force a clean hide_all() in card_stub before switching rect ownership so no live
+        // in-game police/dialogue/tactical backdrop rects can leak into menu mode.
+        uint32_t z = 0;
+        ++rev_;
+        shadow_mb_.master_visible = 0u;
+        mem_.put(kCardMboxAddr + offsetof(VhMailbox, master_visible), z);
+        mem_.put(kCardMboxAddr + offsetof(VhMailbox, revision), rev_);
+        for (int i = 0; i < 60; ++i) {
+            uint32_t app = 0;
+            if (mem_.get(kCardMboxAddr + offsetof(VhMailbox, applied_rev), app) && app == rev_) break;
+            usleep(5000);
+        }
+        cur_master_vis_ = false;
+
         npc_heads_[0].reset();
         npc_heads_[1].reset();
         dlg_bar_.reset_all();
@@ -3354,9 +3386,15 @@ public:
         // Detach rects 1,2,4,5,6,7 from text slots 1,2,9 so menu can drive them as card chrome rects.
         // Slot 0 keeps rects 0 & 3 (Police Card preview); Slot 14 keeps rects 10 & 11 (Tactical Pill preview);
         // Slots 12..13 keep rects 8 & 9 (Dialogue Bar tight backdrop on 01.003.001+).
+        const bool supports_bg = build_supports_dialogue_backdrop();
+        shadow_mb_.texts[0].bg_rect_idx = 0; shadow_mb_.texts[0].bar_rect_idx = 3;
         shadow_mb_.texts[1].bg_rect_idx = -1; shadow_mb_.texts[1].bar_rect_idx = -1;
         shadow_mb_.texts[2].bg_rect_idx = -1; shadow_mb_.texts[2].bar_rect_idx = -1;
         shadow_mb_.texts[kTacticalSlot].bg_rect_idx = -1; shadow_mb_.texts[kTacticalSlot].bar_rect_idx = -1;
+        shadow_mb_.texts[VH_BILINGUAL_SLOT].bg_rect_idx  = supports_bg ? static_cast<int16_t>(kBilBgRect[0]) : -1;
+        shadow_mb_.texts[VH_BILINGUAL_SLOT].bar_rect_idx = -1;
+        shadow_mb_.texts[VH_BILINGUAL_SLOT2].bg_rect_idx  = supports_bg ? static_cast<int16_t>(kBilBgRect[1]) : -1;
+        shadow_mb_.texts[VH_BILINGUAL_SLOT2].bar_rect_idx = -1;
         shadow_mb_.texts[VH_PILL_SLOT].bg_rect_idx = 10;
         shadow_mb_.texts[VH_PILL_SLOT].bar_rect_idx = 11;
         for (int r : {1, 2, 4, 5, 6, 7,
@@ -3364,14 +3402,17 @@ public:
                       VH_MENU_RECT_HDR_DIV, VH_MENU_RECT_SCROLL_THB}) {
             shadow_mb_.rects[r].flags = 0;
         }
-        for (int r : {0, 3, 8, 9, 10, 11}) {
-            shadow_mb_.rects[r].flags = VH_RF_OWNED_BY_TEXT;
-        }
+        shadow_mb_.rects[0].flags  = VH_RF_OWNED_BY_TEXT;
+        shadow_mb_.rects[3].flags  = VH_RF_OWNED_BY_TEXT;
+        shadow_mb_.rects[8].flags  = supports_bg ? VH_RF_OWNED_BY_TEXT : 0u;
+        shadow_mb_.rects[9].flags  = supports_bg ? VH_RF_OWNED_BY_TEXT : 0u;
+        shadow_mb_.rects[10].flags = VH_RF_OWNED_BY_TEXT;
+        shadow_mb_.rects[11].flags = VH_RF_OWNED_BY_TEXT;
         menu_cal_.reset(vicehud_bar::parse_menu_size_lenient(cfg_.menu_size), g_lang.wide_menu);
         menu_avoid_state_.reset();
         menu_anim_tracker_.reset();
-        // Clear non-menu slots initially and reset dialogue bar tracker so menu preview re-validates layout keys cleanly
-        for (int sl : {6, 7, VH_BILINGUAL_SLOT, VH_BILINGUAL_SLOT2, VH_PILL_SLOT, VH_MENU_ROW_SLOT3, VH_MENU_ROW_SLOT4}) {
+        // Clear all slots initially so no stale in-game widgets carry into menu mode
+        for (int sl = 0; sl < VH_MAX_TEXTS; ++sl) {
             shadow_mb_.texts[sl].flags = 0;
         }
         dlg_bar_.reset_all();
@@ -3844,27 +3885,47 @@ public:
     }
 
     void exit_menu_mode(uint64_t now) {
-        if (!installed || !menu_mode_) return;
+        pthread_mutex_lock(&mb_mtx_);
+        if (!installed || !menu_mode_) {
+            pthread_mutex_unlock(&mb_mtx_);
+            return;
+        }
         menu_mode_ = false;
-        // 1. Force hide_all() inside card_stub.c so every standalone menu rect & text slot hides cleanly
+        // 1. Force hide_all() inside card_stub.c and confirm applied_rev (up to 150ms) so every menu
+        //    rect, preview backdrop, and text slot is hidden before we touch remote mailbox slots.
         uint32_t z = 0;
         ++rev_;
+        shadow_mb_.master_visible = 0u;
         mem_.put(kCardMboxAddr + offsetof(VhMailbox, master_visible), z);
         mem_.put(kCardMboxAddr + offsetof(VhMailbox, revision), rev_);
-        for (int i = 0; i < 12; ++i) {
+        for (int i = 0; i < 60; ++i) {
             uint32_t app = 0;
             if (mem_.get(kCardMboxAddr + offsetof(VhMailbox, applied_rev), app) && app == rev_) break;
-            usleep(4000);
+            usleep(5000);
         }
         cur_master_vis_ = false;
 
-        // 2. Restore normal rect ownership (rects 0..11 owned by text; rects 12..15 menu-only -> stay hidden!)
+        // 2. Restore exact normal-mode rect ownership with ZERO orphan VH_RF_OWNED_BY_TEXT rects:
+        //    - rects 0..5: police strips (texts 0..2)
+        //    - rects 6..7: tactical pill (text 9)
+        //    - rects 8..9: standalone dialogue backdrops (texts 12..13, owned only if backdrop supported)
+        //    - rects 10..11: menu tactical pill preview (still bound to text 14 so hide_text_slot always hides them even if hide_all missed!)
+        //    - rects 12..15: menu focus/divider/scrollbar chrome -> flags=0 (explicitly hidden!)
+        const bool supports_bg = build_supports_dialogue_backdrop();
         have_last_flushed_ = false;
         menu_cal_.reset(vicehud_bar::parse_menu_size_lenient(cfg_.menu_size), g_lang.wide_menu);
         menu_avoid_state_.reset();
         menu_anim_tracker_.reset();
         for (int i = 0; i < VH_MAX_RECTS; ++i) {
-            shadow_mb_.rects[i].flags = (i < 12) ? VH_RF_OWNED_BY_TEXT : 0u;
+            if (i < 8) {
+                shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
+            } else if ((i == 8 || i == 9) && supports_bg) {
+                shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
+            } else if (i == 10 || i == 11) {
+                shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
+            } else {
+                shadow_mb_.rects[i].flags = 0u;
+            }
         }
         for (int i = 0; i < VH_MAX_TEXTS; ++i) {
             shadow_mb_.texts[i].flags = 0;
@@ -3880,6 +3941,12 @@ public:
         }
         shadow_mb_.texts[kTacticalSlot].bg_rect_idx = 6;
         shadow_mb_.texts[kTacticalSlot].bar_rect_idx = 7;
+        if (supports_bg) {
+            shadow_mb_.texts[VH_BILINGUAL_SLOT].bg_rect_idx  = static_cast<int16_t>(kBilBgRect[0]);
+            shadow_mb_.texts[VH_BILINGUAL_SLOT2].bg_rect_idx = static_cast<int16_t>(kBilBgRect[1]);
+        }
+        shadow_mb_.texts[VH_PILL_SLOT].bg_rect_idx  = 10;
+        shadow_mb_.texts[VH_PILL_SLOT].bar_rect_idx = 11;
         tactical_html_.clear();
         tactical_visible_ = false;
         tactical_fade_until_ms_ = 0;
@@ -3895,6 +3962,14 @@ public:
             pool_[p].measured_done = false;
             pool_[p].html_seq = std::max(pool_[p].html_seq, shadow_mb_.texts[pool_[p].slot_idx].html_seq);
         }
+
+        // 3. Flush the fully cleared shadow_mb_ (with master_visible == 0) into remote game RAM NOW,
+        //    so sync() can NEVER expose stale menu/preview slots when re-enabling master_visible = 1!
+        shadow_mb_.master_visible = 0u;
+        if (!flush_shadow_mailbox()) {
+            have_last_flushed_ = false;
+        }
+        pthread_mutex_unlock(&mb_mtx_);
         on_config_reloaded(now);
     }
 };
