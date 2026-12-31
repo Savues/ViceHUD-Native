@@ -261,8 +261,10 @@ struct ViceLang {
         if (ui_lang == "zh-Hans") return LangPreset::ZhHans;
         if (ui_lang == "zh-Hant") return LangPreset::ZhHant;
         if (ui_lang == "en") return LangPreset::En;
-        // Auto mode: match .vhi tag; any non-Chinese tag (e.g. :ko, :ja, :ru, :en) safely defaults to English (ASCII)
-        if (vhi_tag.empty() || vhi_tag == "Veyra-2026.12.7") return LangPreset::ZhHans;
+        // Auto mode: match .vhi tag (supports legacy Veyra-2026.12.7* and any custom/ViceHUD-DB:<lang> tag);
+        // any non-Chinese tag (e.g. :ko, :ja, :ru, :en) safely defaults to English (ASCII).
+        if (vhi_tag.empty() || vhi_tag == "Veyra-2026.12.7" || vhi_tag == "zh-Hans") return LangPreset::ZhHans;
+        if (vhi_tag == "zh-Hant") return LangPreset::ZhHant;
         if (vhi_tag.find(":zh-Hans") != std::string::npos) return LangPreset::ZhHans;
         if (vhi_tag.find(":zh-Hant") != std::string::npos) return LangPreset::ZhHant;
         return LangPreset::En;

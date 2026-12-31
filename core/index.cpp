@@ -49,7 +49,9 @@ Index::Index(const std::string& path):input(path,std::ios::binary|std::ios::ate)
     require(crc32(0,reinterpret_cast<const Bytef*>(directory.data()),size)==checksum);
     Cursor d{directory};
     tag_ = d.field();
-    require(tag_=="Veyra-2026.12.7" || tag_.starts_with("Veyra-2026.12.7:"));
+    // Accept any non-empty bounded VHUD01LE index tag (CRC32 + magic already validate integrity)
+    // so both legacy Veyra-2026.12.7* and clean future/community tags (e.g. ViceHUD-DB:v1.5.0:zh-Hans) load cleanly.
+    require(!tag_.empty() && tag_.size() <= 128u);
     for(unsigned i=0;i<links;++i) {
         auto key=d.field(),value=d.field();
         require(key.size()>1 && !value.empty() && aliases.emplace(key,value).second);

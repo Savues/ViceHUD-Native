@@ -102,12 +102,10 @@ def validate_unique_overrides(overrides: dict[str, Path]) -> None:
         raise ValueError(f"Ambiguous SQLite matched multiple channels: {dups}")
 
 
-def compile_index(root, out, overrides=None, tag="Veyra-2026.12.7", text_column=None):
-    if tag != "Veyra-2026.12.7" and not tag.startswith("Veyra-2026.12.7:"):
-        raise ValueError(
-            f"Incompatible VHI tag '{tag}': must equal 'Veyra-2026.12.7' or start with 'Veyra-2026.12.7:' "
-            f"(required by core/index.cpp for cross-version ELF compatibility)"
-        )
+def compile_index(root, out, overrides=None, tag="ViceHUD-DB:zh-Hans", text_column=None):
+    tag_bytes = (tag or "").encode("utf-8")
+    if not tag_bytes or len(tag_bytes) > 128 or b"\0" in tag_bytes:
+        raise ValueError(f"Invalid VHI tag '{tag}': must be non-empty UTF-8 <= 128 bytes without NUL")
     overrides = overrides or {}
     validate_unique_overrides(overrides)
     links = mappings(root, overrides=overrides)
@@ -243,7 +241,7 @@ if __name__=="__main__":
     parser.add_argument("--db",type=Path,default=DB)
     parser.add_argument("--output",type=Path,default=ROOT/"local/vicehud.vhi")
     parser.add_argument("--tag",default=None)
-    parser.add_argument("--lang",default=None,help="Optional language code (e.g. zh-Hant, ko, ja, ru); auto-sets tag to Veyra-2026.12.7:<lang>")
+    parser.add_argument("--lang",default=None,help="Optional language code (e.g. zh-Hans, zh-Hant, ko, ja, ru); auto-sets tag to ViceHUD-DB:<lang> (or pass --tag explicitly)")
     parser.add_argument("--lang-dir",type=Path,default=None,help="Directory containing localized *.sqlite files to auto-discover for --lang")
     parser.add_argument("--allow-partial-lang",action="store_true",help="Allow missing channels in --lang-dir / non-zh-Hans builds to fall back to zh-Hans")
     parser.add_argument("--text-column",default=None,help="Explicit subtitle_cue column name for localized text (auto-detects zh/text/tr/translation case-insensitively)")
@@ -275,7 +273,7 @@ if __name__=="__main__":
         )
     tag = args.tag
     if not tag:
-        tag = f"Veyra-2026.12.7:{args.lang}" if (args.lang and args.lang != "zh-Hans") else "Veyra-2026.12.7"
+        tag = f"ViceHUD-DB:{args.lang}" if args.lang else "ViceHUD-DB:zh-Hans"
     args.output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output.parent) as work:
         temp=Path(work)/"catalog.vhi"

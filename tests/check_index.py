@@ -152,6 +152,31 @@ with tempfile.TemporaryDirectory() as folder:
             f.write(byte)
     bad.write_bytes(b"VHUD01LE")
     assert subprocess.run([exe,"--verify",bad],capture_output=True).returncode==1
+
+    # Verify relaxed VHUD01LE tag policy accepts clean custom tags (e.g. ViceHUD-DB:v1.5.0:zh-Hans)
+    # and still rejects empty or >128-byte tags!
+    def rewrite_vhi_tag(src_path: Path, dst_path: Path, new_tag: str) -> None:
+        raw = src_path.read_bytes()
+        magic, dir_size, _crc, count, links = struct.unpack_from("<8sIIII", raw, 0)
+        assert magic == b"VHUD01LE"
+        dir_off = len(raw) - dir_size
+        old_dir = raw[dir_off:]
+        old_tag_len = struct.unpack_from("<H", old_dir, 0)[0]
+        tag_bytes = new_tag.encode("utf-8")
+        new_dir = struct.pack("<H", len(tag_bytes)) + tag_bytes + old_dir[2 + old_tag_len:]
+        new_hdr = struct.pack("<8sIIII", magic, len(new_dir), zlib.crc32(new_dir) & 0xFFFFFFFF, count, links)
+        dst_path.write_bytes(new_hdr + raw[24:dir_off] + new_dir)
+
+    custom_ok = Path(folder) / "custom_tag_ok.vhi"
+    rewrite_vhi_tag(path, custom_ok, "ViceHUD-DB:v1.5.0:zh-Hans")
+    assert subprocess.run([exe, "--verify", custom_ok], capture_output=True).returncode == 0
+    empty_tag = Path(folder) / "empty_tag.vhi"
+    rewrite_vhi_tag(path, empty_tag, "")
+    assert subprocess.run([exe, "--verify", empty_tag], capture_output=True).returncode == 1
+    huge_tag = Path(folder) / "huge_tag.vhi"
+    rewrite_vhi_tag(path, huge_tag, "A" * 129)
+    assert subprocess.run([exe, "--verify", huge_tag], capture_output=True).returncode == 1
+
     (ROOT/"local/index-events.jsonl").write_bytes(file.read_bytes())
     (ROOT/"local/index-replay.jsonl").write_bytes(output)
 print("PASS",result,"lookup, preemption, gaps, invalid input")

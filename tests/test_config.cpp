@@ -178,6 +178,11 @@ int main() try {
         check(ViceLang::resolve_preset("auto", "Veyra-2026.12.7:zh-Hant") == LangPreset::ZhHant, "auto zh-Hant -> ZhHant");
         check(ViceLang::resolve_preset("auto", "Veyra-2026.12.7:ko") == LangPreset::En, "auto :ko -> safe ASCII English");
         check(ViceLang::resolve_preset("en", "Veyra-2026.12.7") == LangPreset::En, "explicit en overrides zh-Hans DB");
+        check(ViceLang::resolve_preset("auto", "ViceHUD-DB:v1.5.0:zh-Hans") == LangPreset::ZhHans, "auto clean ViceHUD-DB zh-Hans tag");
+        check(ViceLang::resolve_preset("auto", "ViceHUD-DB:v1.5.0:zh-Hant") == LangPreset::ZhHant, "auto clean ViceHUD-DB zh-Hant tag");
+        check(ViceLang::resolve_preset("auto", "ViceHUD-DB:v1.5.0:ja") == LangPreset::En, "auto clean ViceHUD-DB ja tag -> safe ASCII English");
+        check(ViceLang::resolve_preset("auto", "zh-Hans") == LangPreset::ZhHans &&
+              ViceLang::resolve_preset("auto", "zh-Hant") == LangPreset::ZhHant, "auto bare zh-Hans/zh-Hant tags");
 
         auto ko_lang = ViceLang::make_preset(LangPreset::En);
         check(ko_lang.wide_menu == true, "English preset enables wide_menu");
