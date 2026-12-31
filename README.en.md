@@ -49,6 +49,8 @@ Plugin ELF versions and subtitle database versions are managed independently:
 | **Upgrade `v1.5.0` database only** | `ViceHUD-DB-v1.5.0-zh-Hans.zip` / `ViceHUD-DB-v1.5.0-zh-Hant.zip` | ~67 MB | Standalone `v1.5.0` 4-library index (830 songs / `36,213` lyric cues; replace `vicehud.vhi` only) |
 
 > ⚠️ **Game Language Matching Note**: GTA VI loads locale-specific CJK glyph subsets based on the active game language. When using the **Traditional Chinese (`zh-Hant`)** subtitle pack, please also set your PS5 / GTA VI game language to **Traditional Chinese** (and Simplified Chinese for `zh-Hans`) to avoid missing glyphs.
+>
+> ⚠️ **Retail Digital (non-fPKG) Not Supported**: Verified compatibility is currently **limited to repacked (fPKG) builds only**. **Retail digital (non-fPKG) builds are unverified and unsupported** — user reports indicate loading the plugin on a retail digital copy can cause a hard console freeze (see [Issue #8](https://github.com/vyouweiyou/ViceHUD-Native/issues/8)). Retail digital users should avoid using the plugin for now.
 
 ### 2. Install & Run
 
@@ -73,17 +75,19 @@ Plugin ELF versions and subtitle database versions are managed independently:
 
 | Game / Title ID | Build | Status | Notes |
 | :--- | :--- | :--- | :--- |
-| GTA VI `PPSA38500` | `01.002.001` | ✅ Live-verified | Full support |
-| GTA VI `PPSA38500` | `01.003.001` | ✅ Live-verified | Fixed-base & ASLR fPKG verified (incl. FW `14.22`) |
-| GTA VI `PPSA01547` | `01.003.001` | ✅ Live-verified | US SKU + ASLR + FW `14.42` verified by community |
-| GTA VI `PPSA01547` | `01.002.001` | 🧪 Experimental | Auto-detected via read-only code signature & ASLR base |
-| Other same-layout `PPSA*` SKUs | `01.002.001` / `01.003.001` | 🧪 Experimental | Works out of the box at any ASLR base if binary layout matches |
+| GTA VI `PPSA38500` (Repacked / fPKG) | `01.002.001` | ✅ Live-verified | Full support |
+| GTA VI `PPSA38500` (Repacked / fPKG) | `01.003.001` | ✅ Live-verified | Fixed-base & ASLR fPKG verified (incl. FW `14.22`) |
+| GTA VI `PPSA01547` (Repacked / fPKG) | `01.003.001` | ✅ Live-verified | US fPKG + ASLR + FW `14.42` verified by community |
+| GTA VI `PPSA01547` (Repacked / fPKG) | `01.002.001` | 🧪 Experimental | Auto-detected via read-only code signature & ASLR base |
+| Other same-layout `PPSA*` SKUs (fPKG) | `01.002.001` / `01.003.001` | 🧪 Experimental | Works out of the box at any ASLR base if binary layout matches |
+| **Retail Digital (non-fPKG)** | All builds | ❌ Unsupported | Unverified; user-reported hard console freeze on load — do not use for now (see [#8](https://github.com/vyouweiyou/ViceHUD-Native/issues/8)) |
 | Unmapped future builds (`01.004+`) | N/A | 🛡️ Safe refusal | Signature check aborts cleanly without patching memory |
 
 - **PS5 Firmware Compatibility**: Built with latest `ps5-payload-sdk` + safe optional self-escalation; verified up to **FW 14.42** (`14.22` / `14.23` / `14.40` / `14.42`).
 - **Build Feature Differences (`01.002.001` vs `01.003.001`)**: Both builds support all four subtitle libraries, the standalone 4K dialogue bar (Top/Bottom/Custom Y, single-language/original/bilingual, Independent story mode), the centered 10-row menu, and large-scale lyric reflow fixes. Due to in-game code-space limits on `01.002.001`, the **optional dark backdrop behind the standalone dialogue bar (`bilingual_bg`) is available on `01.003.001` only** (explicitly marked unavailable on `01.002.001` without affecting any other option).
 - **Upgrading & Legacy Config Migration**: Upgrading from `v0.13.0` / `v0.12.x` / `v0.11.0` supports drop-in `ViceHUD-Native.elf` replacement (backward-compatible with `v1.4.0` DBs) or also updating `vicehud.vhi` to `v1.5.0` for 830-song lyric coverage (`vicehud_banks.vhb` unchanged). Existing `/data/vicehud/config.ini` files migrate automatically, and live hot-upgrading from `v0.12.x` / `v0.13.0` is supported.
 - **Known Limitations**:
+  - **Retail Digital (non-fPKG) unsupported**: Only repacked (fPKG) builds have been verified. Loading the plugin on a retail digital build has been reported to cause a hard console freeze (see [Issue #8](https://github.com/vyouweiyou/ViceHUD-Native/issues/8)); retail digital users should avoid using it for now.
   - Experimental overhead NPC bubbles temporarily hide during main-story dialogue; when Standalone Bar + **Independent** story display is active, those NPC lines smoothly fall back to the standalone bar instead of being dropped.
   - Combining **Bottom** position with **Independent** story display can overlap GTA VI's native bottom story subtitles (the menu flags this with a warning; **Top** position is recommended).
 - **Coexistence**: Built-in LeonidaLoader startup timing gate and hook chaining (verified on `01.002.001`; note that upstream LeonidaLoader itself does not support `01.003.001`).
