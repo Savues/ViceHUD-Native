@@ -411,9 +411,9 @@ inline MenuSizeMetrics get_menu_size_metrics(MenuSizePreset preset) noexcept {
         m.rows_y_off    = 224.0f;
         m.footer_h      = 216.0f;
         m.chrome_h      = m.rows_y_off + 16.0f + m.footer_h; // 456 px
-        m.pitch_roomy   = 236.0f;
-        m.pitch_compact = 204.0f;
-        m.pitch_min     = 180.0f;
+        m.pitch_roomy   = 244.0f;
+        m.pitch_compact = 208.0f;
+        m.pitch_min     = 184.0f;
         m.row_sz_normal = 48;
         m.row_sz_wide   = 44;
         m.hdr_title_sz  = 52;

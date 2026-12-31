@@ -781,9 +781,12 @@ inline std::string build_menu_row_block_html(const MenuRowInput* rows, int count
     if (count <= 0) return {};
     if (count > 2) count = 2;
 
-    const std::string open_wrap = "<p align=\"left\"><font face=\"$font0\">";
+    // Set size on the outer $font0 wrapper AND place a single ASCII space inside the blank line separator
+    // so Scaleform GFx never falls back to defaultTextFormat (12 pt) for the inter-row gap between Row 0 and Row 1!
+    // Guarantees measured_h == 3 * L(nrm_sz) across Compact (30pt), Standard (36pt) and Large (48pt).
+    const std::string open_wrap = "<p align=\"left\"><font face=\"$font0\" size=\"" + std::to_string(nrm_sz) + "\">";
     const std::string close_wrap = "</font></p>";
-    const std::string row_sep = "<br/><br/>";
+    const std::string row_sep = "<br/> <br/>";
 
     struct RowTags {
         std::string l_open, l_close, v_open, v_close;
@@ -841,7 +844,7 @@ inline std::string build_menu_row_block_html(const MenuRowInput* rows, int count
 
     // Peek line fixed tags (scales proportionally with menu size preset)
     const int pk_sz = std::max(20, nrm_sz - 8);
-    const std::string pk_open = "<br/><br/><font size=\"" + std::to_string(pk_sz) + "\" color=\"#6B7E94\">   ";
+    const std::string pk_open = "<br/> <br/><font size=\"" + std::to_string(pk_sz) + "\" color=\"#6B7E94\">   ";
     const std::string pk_sep  = "   ";
     const std::string pk_close = "</font>";
     const size_t peek_min_bytes = pk_open.size() + pk_close.size() + 10;

@@ -2508,6 +2508,9 @@ void test_22_v014_p4_menu_redesign_sizes_focus_and_reset_all() {
                   "v0.14 P4 PS5 live-fix: bool rows omit U+25CF (VI glyph) / U+25CB (tofu box) / ASCII dot prefixes");
             check(blk.find("#65DBA2") != std::string::npos && blk.find("#8FA3B8") != std::string::npos,
                   "v0.14 P4 PS5 live-fix: bool rows still distinguish ON (#65DBA2) vs OFF (#8FA3B8) cleanly via color");
+            const std::string expect_outer = "<font face=\"$font0\" size=\"" + std::to_string(rsz) + "\">";
+            check(blk.find(expect_outer) != std::string::npos && blk.find("<br/> <br/>") != std::string::npos,
+                  "v0.14 P4 PS5 live-fix: outer font sets row size & blank separator preserves full line height in Scaleform");
 
             MenuRowInput armed_sel[1]{
                 {lang.menu_reset_all_label, lang.val_reset_all_confirm, true, false, false, lang.ascii_nav, false, false, true, true},

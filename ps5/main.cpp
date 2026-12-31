@@ -3460,8 +3460,18 @@ public:
             }
             s.measured_seq = mseq;
             s.measured_h = mh;
+            const bool prev_fin = menu_cal_.finalized;
+            const int prev_cnt = menu_cal_.sample_count;
             if (menu_cal_.on_measurement(blk, mseq, mh, now)) {
                 updated = true;
+            }
+            if (!prev_fin && menu_cal_.finalized) {
+                logf("NativeMenu: calibrated line_h=%.2f (preset=%d wide=%d blk=%d mh=%.1f samples=%d)",
+                     menu_cal_.line_h, static_cast<int>(menu_cal_.preset), menu_cal_.wide_menu ? 1 : 0,
+                     blk, mh, menu_cal_.sample_count);
+            } else if (prev_cnt == 0 && menu_cal_.sample_count == 0 && mh > 0.0f) {
+                logf("NativeMenu: rejected out-of-band probe mh=%.1f (cand=%.2f preset=%d wide=%d blk=%d)",
+                     mh, mh / 3.0f, static_cast<int>(menu_cal_.preset), menu_cal_.wide_menu ? 1 : 0, blk);
             }
         }
         if (menu_cal_.tick_pending_wait(now)) {
