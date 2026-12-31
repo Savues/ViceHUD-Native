@@ -907,29 +907,157 @@ struct MenuFocusRect {
     float bar_x = 0.0f, bar_y = 0.0f, bar_w = 6.0f, bar_h = 0.0f;
 };
 
+// Baseline single-line height estimate per size preset and CJK (normal) vs Latin (wide) row point size.
+inline float estimate_menu_line_height(MenuSizePreset preset, bool wide_menu = false) noexcept {
+    const auto sm = get_menu_size_metrics(preset);
+    if (!wide_menu) return sm.est_line_h;
+    switch (preset) {
+        case MenuSizePreset::Compact: return 29.5f; // 24 pt wide vs 26 pt normal
+        case MenuSizePreset::Large:   return 40.5f; // 33 pt wide vs 36 pt normal
+        default:                      return 34.5f; // 28 pt wide vs 30 pt normal
+    }
+}
+
+// Tightened acceptance band [0.82x, 1.18x] mathematically excludes 4-line wrapped blocks
+// (4*L / 3 = 1.333*L >> 1.18*L) so wrapped rows can NEVER poison global calibration (R1 P1-03).
+inline bool is_acceptable_menu_line_height(float cand_line_h,
+                                           MenuSizePreset size_preset,
+                                           bool wide_menu = false) noexcept {
+    if (!std::isfinite(cand_line_h)) return false;
+    const float est = estimate_menu_line_height(size_preset, wide_menu);
+    return (cand_line_h >= est * 0.82f && cand_line_h <= est * 1.18f);
+}
+
 inline float calibrate_menu_line_height(float measured_2row_h,
                                         MenuSizePreset size_preset,
-                                        float current_line_h) noexcept {
-    const auto sm = get_menu_size_metrics(size_preset);
-    const float base = (std::isfinite(current_line_h) && current_line_h > 10.0f) ? current_line_h : sm.est_line_h;
+                                        float current_line_h,
+                                        bool wide_menu = false) noexcept {
+    const float est = estimate_menu_line_height(size_preset, wide_menu);
+    const float base = (std::isfinite(current_line_h) && current_line_h > 10.0f) ? current_line_h : est;
     if (!vicehud_lyric::is_valid_measured_height(measured_2row_h)) return base;
-    const float cand = measured_2row_h / 3.0f; // 2 rows + 1 blank <br/> line of identical font size = 3 * L
-    if (cand < sm.est_line_h * 0.75f || cand > sm.est_line_h * 1.35f) return base;
+    const float cand = measured_2row_h / 3.0f; // 2 single-line rows + 1 blank <br/> line = 3 * L
+    if (!is_acceptable_menu_line_height(cand, size_preset, wide_menu)) return base;
     return cand;
 }
+
+// Multi-block, wrap-resistant, probe-recovery menu line-height calibrator (R1 P1-03 + P2-01).
+// Tracks all visible non-peek 2-row blocks, refreshes probes immediately when html_seq changes (cursor move / tab switch),
+// rejects wrapped 4-line measurements without finalizing, and takes the median across clean blocks.
+struct MenuLineHeightCalibrator {
+    static constexpr int kMaxProbes = 5;
+    static constexpr int kMaxSamples = 5;
+
+    struct Probe {
+        bool active = false;
+        int slot_id = -1;
+        uint32_t html_seq = 0;
+        uint32_t last_consumed_seq = 0;
+        size_t text_bytes = 0;
+    };
+
+    MenuSizePreset preset = MenuSizePreset::Standard;
+    bool wide_menu = false;
+    float line_h = 37.0f;
+    bool finalized = false;
+    int sample_count = 0;
+    float samples[kMaxSamples]{};
+    int sample_slots[kMaxSamples]{};
+    Probe probes[kMaxProbes]{};
+
+    void reset(MenuSizePreset p, bool wide) noexcept {
+        preset = p;
+        wide_menu = wide;
+        line_h = estimate_menu_line_height(p, wide);
+        finalized = false;
+        sample_count = 0;
+        for (int i = 0; i < kMaxProbes; ++i) probes[i] = {};
+    }
+
+    void register_block(int blk, int slot_id, uint32_t html_seq,
+                        bool eligible_2row_non_peek, size_t text_bytes = 0) noexcept {
+        if (blk < 0 || blk >= kMaxProbes) return;
+        if (!eligible_2row_non_peek) {
+            probes[blk].active = false;
+            probes[blk].slot_id = -1;
+            probes[blk].html_seq = 0;
+            return;
+        }
+        // Skip redundant re-arming if this exact (slot_id, html_seq) was already measured and consumed
+        if (probes[blk].slot_id == slot_id && html_seq != 0u && probes[blk].last_consumed_seq == html_seq) {
+            return;
+        }
+        probes[blk].active = true;
+        probes[blk].slot_id = slot_id;
+        probes[blk].html_seq = html_seq;
+        probes[blk].text_bytes = text_bytes;
+    }
+
+    void invalidate_probe(int blk) noexcept {
+        if (blk >= 0 && blk < kMaxProbes) {
+            probes[blk].active = false;
+            probes[blk].html_seq = 0;
+        }
+    }
+
+    bool on_measurement(int blk, uint32_t measured_seq, float measured_h) noexcept {
+        if (blk < 0 || blk >= kMaxProbes || !probes[blk].active) return false;
+        if (measured_seq != probes[blk].html_seq) return false;
+        const int slot_id = probes[blk].slot_id;
+        probes[blk].active = false;
+        probes[blk].last_consumed_seq = measured_seq;
+
+        if (!vicehud_lyric::is_valid_measured_height(measured_h)) return false;
+        const float cand = measured_h / 3.0f;
+        if (!is_acceptable_menu_line_height(cand, preset, wide_menu)) {
+            // Wrapped 4-line block or invalid reading: reject cleanly and keep listening on other blocks/pages!
+            return false;
+        }
+
+        int existing = -1;
+        for (int i = 0; i < sample_count; ++i) {
+            if (sample_slots[i] == slot_id) {
+                existing = i;
+                break;
+            }
+        }
+        if (existing >= 0) {
+            samples[existing] = cand;
+        } else if (sample_count < kMaxSamples) {
+            sample_slots[sample_count] = slot_id;
+            samples[sample_count] = cand;
+            ++sample_count;
+        }
+
+        float sorted[kMaxSamples]{};
+        for (int i = 0; i < sample_count; ++i) sorted[i] = samples[i];
+        std::sort(sorted, sorted + sample_count);
+        const float median = (sample_count % 2 == 1)
+            ? sorted[sample_count / 2]
+            : 0.5f * (sorted[sample_count / 2 - 1] + sorted[sample_count / 2]);
+
+        if (sample_count >= 2) {
+            finalized = true;
+        }
+        const float prev = line_h;
+        line_h = median;
+        return (std::fabs(line_h - prev) > 0.75f);
+    }
+};
 
 inline MenuFocusRect compute_menu_focus_rect(const MenuCardGeometry& mg,
                                              int rel_row_in_window,
                                              int visible_count,
                                              float calibrated_line_h,
                                              MenuSizePreset size_preset = MenuSizePreset::Standard,
-                                             bool has_scrollbar = false) noexcept {
+                                             bool has_scrollbar = false,
+                                             bool wide_menu = false) noexcept {
     MenuFocusRect fr{};
     if (visible_count <= 0 || rel_row_in_window < 0 || rel_row_in_window >= visible_count) return fr;
     const auto sm = get_menu_size_metrics(size_preset);
+    const float est = estimate_menu_line_height(size_preset, wide_menu);
     const float line_h = std::isfinite(calibrated_line_h)
-        ? std::clamp(calibrated_line_h, sm.est_line_h * 0.75f, sm.est_line_h * 1.35f)
-        : sm.est_line_h;
+        ? std::clamp(calibrated_line_h, est * 0.82f, est * 1.18f)
+        : est;
 
     const int blk = rel_row_in_window / 2;
     const int in_blk = rel_row_in_window % 2;
@@ -974,12 +1102,14 @@ struct MenuAnimTracker {
     float last_card_y = 0.0f;
     bool last_focus_valid = false;
     float last_focus_y = 0.0f;
+    bool last_reduced_motion = false;
     void reset() noexcept { *this = MenuAnimTracker{}; }
 };
 
 struct MenuAnimPlan {
     bool page_changed = false;
     bool glide_focus = false;
+    bool force_snap_focus = false; // True when reduced_motion just toggled on -> abort any in-flight glide immediately (R1 P2-04)
     float focus_from_y = 0.0f;
     uint32_t focus_dur_ms = 0u;
 
@@ -1001,6 +1131,9 @@ inline MenuAnimPlan plan_menu_frame_animation(MenuAnimTracker& tr,
                                               bool reduced_motion) noexcept {
     MenuAnimPlan p{};
     if (tr.valid) {
+        if (reduced_motion && !tr.last_reduced_motion) {
+            p.force_snap_focus = true;
+        }
         const bool same_page = (tr.last_tab == tab && tr.last_submenu == submenu);
         const bool same_card = (std::fabs(card_x - tr.last_card_x) <= 0.5f &&
                                 std::fabs(card_y - tr.last_card_y) <= 0.5f);
@@ -1035,6 +1168,7 @@ inline MenuAnimPlan plan_menu_frame_animation(MenuAnimTracker& tr,
     tr.last_card_y = card_y;
     tr.last_focus_valid = focus_valid;
     tr.last_focus_y = focus_y;
+    tr.last_reduced_motion = reduced_motion;
     return p;
 }
 

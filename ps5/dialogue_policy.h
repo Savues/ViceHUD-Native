@@ -279,22 +279,25 @@ struct ResolvedDialogueText {
 inline ResolvedDialogueText resolve_dialogue_text(DialogueLangMode mode,
                                                   const std::string& translated,
                                                   const std::string& original,
-                                                  bool original_renderable = true) {
+                                                  bool original_renderable = true,
+                                                  bool translated_renderable = true) {
     ResolvedDialogueText out{};
-    if (translated.empty() && original.empty()) {
+    const bool usable_trans = !translated.empty() && translated_renderable;
+    const bool usable_orig  = !original.empty() && original_renderable;
+    if (!usable_trans && !usable_orig) {
+        // R1 P2-03: Never leak an unrenderable original (or empty/unrenderable translation) as tofu boxes!
         out.skip = true;
         return out;
     }
-    const bool usable_orig = !original.empty() && original_renderable;
     out.skip = false;
     if (mode == DialogueLangMode::Original) {
-        out.primary = usable_orig ? original : (!translated.empty() ? translated : original);
+        out.primary = usable_orig ? original : translated;
         out.secondary.clear();
         out.want_bilingual = false;
         return out;
     }
     if (mode == DialogueLangMode::Bilingual) {
-        if (!translated.empty()) {
+        if (usable_trans) {
             out.primary = translated;
             if (usable_orig && original != translated) {
                 out.secondary = original;
@@ -306,7 +309,7 @@ inline ResolvedDialogueText resolve_dialogue_text(DialogueLangMode mode,
         return out;
     }
     // Translated (default)
-    out.primary = !translated.empty() ? translated : original;
+    out.primary = usable_trans ? translated : original;
     out.secondary.clear();
     out.want_bilingual = false;
     return out;

@@ -787,6 +787,7 @@ public:
         bool opened_now = false;
         bool closed_now = false;
         bool config_changed = false;
+        bool reset_all_triggered = false; // True when 2-step Reset All Defaults executed (caller must refresh lang/locale!)
         bool need_render = false;
         uint32_t suppress_mask = 0;
     };
@@ -794,6 +795,13 @@ public:
     bool is_open() const { return open_; }
     int current_submenu() const { return submenu_; }
     bool is_reset_all_armed() const { return reset_all_confirm_until_ms_ != 0; }
+
+    void set_external_toast(const std::string& msg,
+                            vicehud_html::MenuTone tone,
+                            uint64_t now,
+                            uint64_t dur_ms = 3000ULL) {
+        set_toast(msg, tone, now, dur_ms);
+    }
 
     void force_close(uint64_t now) {
         open_ = false;
@@ -1012,8 +1020,28 @@ public:
             dirty_ = true;
         }
 
-        // Edge-triggered 2-step Reset All Defaults on General tab Row 5 (CROSS only; 4s confirmation window)
-        if (submenu_ == 0 && tab_ == 0 && row_ == 5 && (eff_pressed & VH_BTN_CROSS)) {
+        // Cancel armed 2-step Reset All confirmation BEFORE checking CROSS (R1 P1-01):
+        // Any navigation/action button pressed OR held alongside CROSS must cancel confirmation, NEVER confirm!
+        constexpr uint32_t kResetAllCancelMask =
+            VH_BTN_UP | VH_BTN_DOWN | VH_BTN_LEFT | VH_BTN_RIGHT |
+            VH_BTN_SQUARE | VH_BTN_CIRCLE | VH_BTN_TRIANGLE | VH_BTN_L1 | VH_BTN_R1;
+        if (reset_all_confirm_until_ms_ != 0 &&
+            (((eff_pressed & kResetAllCancelMask) != 0u) || ((btns & kResetAllCancelMask) != 0u))) {
+            reset_all_confirm_until_ms_ = 0;
+            clear_toast();
+            dirty_ = true;
+            if ((btns & VH_BTN_CROSS) != 0u) {
+                wait_release_mask_ |= VH_BTN_CROSS;
+            }
+        }
+
+        // Edge-triggered 2-step Reset All Defaults on General tab Row 5 (STANDALONE CROSS ONLY; 4s confirmation window).
+        // Strictly requires zero navigation/action buttons pressed or held in the same frame (R1 P1-01).
+        const bool standalone_cross_press =
+            ((eff_pressed & VH_BTN_CROSS) != 0u) &&
+            ((wait_release_mask_ & VH_BTN_CROSS) == 0u) &&
+            ((btns & kResetAllCancelMask) == 0u);
+        if (submenu_ == 0 && tab_ == 0 && row_ == 5 && standalone_cross_press) {
             repeat_btn_ = 0;
             repeat_next_ms_ = 0;
             wait_release_mask_ |= (btns & (VH_BTN_CROSS | VH_BTN_LEFT | VH_BTN_RIGHT | VH_BTN_UP | VH_BTN_DOWN));
@@ -1023,6 +1051,7 @@ public:
                 reset_all_confirm_until_ms_ = 0;
                 set_toast(lang.toast_reset_all_done, vicehud_html::MenuTone::Success, now, 3000ULL);
                 out.config_changed = true;
+                out.reset_all_triggered = true;
             } else {
                 reset_all_confirm_until_ms_ = now + 4000ULL;
                 set_toast(lang.toast_reset_all_confirm, vicehud_html::MenuTone::Warning, now, 4000ULL);
@@ -1030,14 +1059,6 @@ public:
             out.need_render = true;
             dirty_ = false;
             return out;
-        }
-
-        // Any other pressed button cancels armed 2-step Reset All confirmation cleanly
-        if (reset_all_confirm_until_ms_ != 0 &&
-            (eff_pressed & (VH_BTN_UP | VH_BTN_DOWN | VH_BTN_LEFT | VH_BTN_RIGHT | VH_BTN_SQUARE)) != 0u) {
-            reset_all_confirm_until_ms_ = 0;
-            clear_toast();
-            dirty_ = true;
         }
 
         // Edge-triggered submenu entry on CROSS or RIGHT (never triggered via key-repeat; gates held button until release!)

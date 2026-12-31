@@ -179,4 +179,34 @@ inline CardRecoveryDecision plan_card_recovery(const CardRecoveryInput& in) noex
     return d;
 }
 
+// Bounded applied_rev handshake waiting for legacy VHMBOX06/07/08 stub to complete hide_all()
+// before unhooking orig_acq (R1 P2-05). Exits immediately once applied_rev == target_rev while
+// remaining bounded during pause/loading screens.
+struct LegacyHideWaitResult {
+    bool confirmed = false;
+    uint32_t last_applied_rev = 0;
+    int polls = 0;
+};
+
+template <typename ReadAppliedFn, typename SleepFn>
+inline LegacyHideWaitResult wait_legacy_hide_confirmed(uint32_t target_rev,
+                                                       int max_polls,
+                                                       ReadAppliedFn&& read_applied_rev,
+                                                       SleepFn&& sleep_step) {
+    LegacyHideWaitResult res{};
+    for (int i = 0; i < max_polls; ++i) {
+        ++res.polls;
+        uint32_t app = 0;
+        if (read_applied_rev(app)) {
+            res.last_applied_rev = app;
+            if (app == target_rev) {
+                res.confirmed = true;
+                return res;
+            }
+        }
+        sleep_step();
+    }
+    return res;
+}
+
 } // namespace vicehud_recovery

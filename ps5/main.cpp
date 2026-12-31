@@ -1582,12 +1582,7 @@ class PoliceCardBridge {
     bool menu_mode_ = false;
     std::array<std::string, VH_MAX_TEXTS> menu_last_html_{};
     std::string install_warning_;
-    float menu_cal_line_h_ = 0.0f;
-    vicehud_bar::MenuSizePreset menu_cal_preset_ = vicehud_bar::MenuSizePreset::Standard;
-    bool menu_cal_wide_ = false;
-    bool menu_cal_valid_ = false;
-    int menu_cal_probe_slot_ = -1;
-    uint32_t menu_cal_probe_seq_ = 0;
+    vicehud_bar::MenuLineHeightCalibrator menu_cal_{};
     vicehud_bar::MenuAvoidanceState menu_avoid_state_{};
     vicehud_bar::MenuAnimTracker menu_anim_tracker_{};
 
@@ -2119,17 +2114,29 @@ public:
             if (plan.action == vicehud_recovery::CardInstallAction::HotUpgradeV7 ||
                 plan.action == vicehud_recovery::CardInstallAction::HotUpgradeLegacyV7 ||
                 plan.action == vicehud_recovery::CardInstallAction::HotUpgradeLegacyV6) {
-                // Header offsets +0x18 (revision) and +0x28 (master_visible) are identical across V6, V7 & V8
+                // Header offsets +0x18 (revision), +0x1C (applied_rev) and +0x28 (master_visible) are identical across V6, V7 & V8
                 uint32_t z = 0, r = 0;
                 mem_.get(kCardMboxAddr + offsetof(VhMailbox, revision), r);
                 ++r;
                 mem_.put(kCardMboxAddr + offsetof(VhMailbox, master_visible), z);
                 mem_.put(kCardMboxAddr + offsetof(VhMailbox, revision), r);
-                if (plan.action == vicehud_recovery::CardInstallAction::HotUpgradeLegacyV7) {
-                    logf("PoliceCard: Recovering from legacy VHMBOX07 hook cleanly (orig_acq=0x%llx)",
+                // Bounded applied_rev handshake (up to 25 * 8ms = 200ms) so legacy hook confirms hide_all() cleanly (R1 P2-05)
+                const auto hw = vicehud_recovery::wait_legacy_hide_confirmed(
+                    r, 25,
+                    [&](uint32_t& out_app) {
+                        return mem_.get(kCardMboxAddr + offsetof(VhMailbox, applied_rev), out_app);
+                    },
+                    []() { usleep(8000); });
+                const char* legacy_tag =
+                    (plan.action == vicehud_recovery::CardInstallAction::HotUpgradeLegacyV7) ? "VHMBOX07"
+                    : ((plan.action == vicehud_recovery::CardInstallAction::HotUpgradeLegacyV6) ? "VHMBOX06" : "VHMBOX08");
+                if (hw.confirmed) {
+                    logf("PoliceCard: Legacy %s confirmed hide_all (applied_rev=%u in %d polls, orig_acq=0x%llx)",
+                         legacy_tag, static_cast<unsigned>(hw.last_applied_rev), hw.polls,
                          static_cast<unsigned long long>(orig_acq_));
-                } else if (plan.action == vicehud_recovery::CardInstallAction::HotUpgradeLegacyV6) {
-                    logf("PoliceCard: Recovering from legacy VHMBOX06 hook cleanly (orig_acq=0x%llx)",
+                } else {
+                    logf("PoliceCard: WARNING legacy %s did not confirm hide_all within 200ms (applied_rev=%u expected=%u; game may be paused/loading) -> unhooking safely (orig_acq=0x%llx)",
+                         legacy_tag, static_cast<unsigned>(hw.last_applied_rev), static_cast<unsigned>(r),
                          static_cast<unsigned long long>(orig_acq_));
                 }
             } else if (plan.action == vicehud_recovery::CardInstallAction::HotUpgradeLegacyV053 && g_gp->old_mbox_addr) {
@@ -2139,8 +2146,8 @@ public:
                 mem_.put(g_gp->old_mbox_addr + 0x20, z);
                 mem_.put(g_gp->old_mbox_addr + 0x28, z);
                 mem_.put(g_gp->old_mbox_addr + 0x10, r);
+                usleep(60000);
             }
-            usleep(60000);
             mem_.put(kAddrAcqSlot, orig_acq_);
             usleep(40000);
         }
@@ -3359,9 +3366,7 @@ public:
         for (int r : {0, 3, 8, 9, 10, 11}) {
             shadow_mb_.rects[r].flags = VH_RF_OWNED_BY_TEXT;
         }
-        menu_cal_valid_ = false;
-        menu_cal_probe_slot_ = -1;
-        menu_cal_probe_seq_ = 0;
+        menu_cal_.reset(vicehud_bar::parse_menu_size_lenient(cfg_.menu_size), g_lang.wide_menu);
         menu_avoid_state_.reset();
         menu_anim_tracker_.reset();
         // Clear non-menu slots initially and reset dialogue bar tracker so menu preview re-validates layout keys cleanly
@@ -3383,34 +3388,40 @@ public:
         pill_sample_next_ms_ = now + 2800ULL;
     }
 
-    // One-shot live Scaleform menu row height self-calibration (v0.14.0 Phase 4):
-    // reads real measured_h from the first 2-row non-peek block so rect 12/13 stays dead-center across all fonts & presets.
+    // Multi-block, wrap-resistant live Scaleform menu row height self-calibration (R1 P1-03 + P2-01):
+    // polls all eligible 2-row non-peek menu blocks, clears stale probes if html_seq advanced before measurement,
+    // rejects wrapped 4-line blocks without finalizing, and takes the median across clean blocks.
     bool poll_menu_calibration() {
-        if (!installed || !menu_mode_ || menu_cal_valid_ ||
-            menu_cal_probe_slot_ < 0 || menu_cal_probe_slot_ >= VH_MAX_TEXTS) {
+        if (!installed || !menu_mode_ || menu_cal_.finalized) {
             return false;
         }
-        auto& s = shadow_mb_.texts[menu_cal_probe_slot_];
-        if (!(s.flags & VH_TF_VISIBLE) || s.html_seq != menu_cal_probe_seq_) return false;
-        uint64_t base = kCardMboxAddr + offsetof(VhMailbox, texts) +
-                        static_cast<uint64_t>(menu_cal_probe_slot_) * sizeof(VhTextSlot);
-        uint32_t mseq = 0;
-        float mh = 0.0f;
-        if (!mem_.get(base + offsetof(VhTextSlot, measured_seq), mseq) || mseq != menu_cal_probe_seq_) {
-            return false;
+        bool updated = false;
+        for (int blk = 0; blk < vicehud_bar::MenuLineHeightCalibrator::kMaxProbes; ++blk) {
+            const auto probe = menu_cal_.probes[blk];
+            if (!probe.active || probe.slot_id < 0 || probe.slot_id >= VH_MAX_TEXTS) continue;
+            auto& s = shadow_mb_.texts[probe.slot_id];
+            if (!(s.flags & VH_TF_VISIBLE) || s.html_seq != probe.html_seq) {
+                // Slot changed or hid before Scaleform returned measured_seq -> drop stale probe cleanly!
+                menu_cal_.invalidate_probe(blk);
+                continue;
+            }
+            uint64_t base = kCardMboxAddr + offsetof(VhMailbox, texts) +
+                            static_cast<uint64_t>(probe.slot_id) * sizeof(VhTextSlot);
+            uint32_t mseq = 0;
+            float mh = 0.0f;
+            if (!mem_.get(base + offsetof(VhTextSlot, measured_seq), mseq) || mseq != probe.html_seq) {
+                continue;
+            }
+            if (!mem_.get(base + offsetof(VhTextSlot, measured_h), mh)) {
+                continue;
+            }
+            s.measured_seq = mseq;
+            s.measured_h = mh;
+            if (menu_cal_.on_measurement(blk, mseq, mh)) {
+                updated = true;
+            }
         }
-        if (!mem_.get(base + offsetof(VhTextSlot, measured_h), mh)) {
-            return false;
-        }
-        s.measured_seq = mseq;
-        s.measured_h = mh;
-        menu_cal_valid_ = true;
-        const float new_lh = vicehud_bar::calibrate_menu_line_height(mh, menu_cal_preset_, menu_cal_line_h_);
-        if (std::fabs(new_lh - menu_cal_line_h_) > 0.75f) {
-            menu_cal_line_h_ = new_lh;
-            return true;
-        }
-        return false;
+        return updated;
     }
 
     void render_menu_frame(const vicehud_menu::MenuRenderState& ms, uint64_t now) {
@@ -3522,13 +3533,8 @@ public:
         // 2. Center Native 4K Adaptive Menu Card (R4 centered at (1920, 1080) + R5 edit-focus temporary avoidance + v0.14.0 size presets)
         const auto size_preset = vicehud_bar::parse_menu_size_lenient(cfg_.menu_size);
         const auto sm = vicehud_bar::get_menu_size_metrics(size_preset);
-        if (size_preset != menu_cal_preset_ || g_lang.wide_menu != menu_cal_wide_ || menu_cal_line_h_ <= 10.0f) {
-            menu_cal_preset_ = size_preset;
-            menu_cal_wide_ = g_lang.wide_menu;
-            menu_cal_line_h_ = sm.est_line_h;
-            menu_cal_valid_ = false;
-            menu_cal_probe_slot_ = -1;
-            menu_cal_probe_seq_ = 0;
+        if (size_preset != menu_cal_.preset || g_lang.wide_menu != menu_cal_.wide_menu || menu_cal_.line_h <= 10.0f) {
+            menu_cal_.reset(size_preset, g_lang.wide_menu);
         }
         const bool want_pol_prev = prev_pol.want_police;
         const bool want_lyr_prev = prev_pol.want_lyrics;
@@ -3577,7 +3583,7 @@ public:
         // Full-row focus highlight plate (rect 12) + 6px left cyan indicator bar (rect 13)
         // with smooth 95 ms EaseOutCubic glide on same-page cursor move & 110 ms page transition (0 ms under reduced_motion).
         const auto fr = vicehud_bar::compute_menu_focus_rect(
-            mg, ms.row - win.scroll, win.visible_count, menu_cal_line_h_, size_preset, has_scrollbar);
+            mg, ms.row - win.scroll, win.visible_count, menu_cal_.line_h, size_preset, has_scrollbar, g_lang.wide_menu);
         const auto anim = vicehud_bar::plan_menu_frame_animation(
             menu_anim_tracker_, ms.tab, ms.submenu, ms.row, win.scroll,
             mg.x, mg.y, fr.valid, fr.bg_y, cfg_.reduced_motion);
@@ -3588,14 +3594,17 @@ public:
                                       std::fabs(r.x - x) > 0.5f || std::fabs(r.y - y) > 0.5f ||
                                       std::fabs(r.w - w) > 0.5f || std::fabs(r.h - h) > 0.5f ||
                                       std::fabs(r.alpha - a) > 0.01f;
-            if (!geom_changed && !anim.glide_focus) return;
-            r.flags = VH_RF_VISIBLE;
+            // R1 P2-04: When reduced_motion is toggled on while a 95 ms focus glide is still in flight,
+            // force an immediate anim_dur_ms=0 + anim_seq++ snap even if target geometry didn't change!
+            const bool need_stop_anim = (anim.force_snap_focus || (cfg_.reduced_motion && r.anim_dur_ms != 0u));
+            if (!geom_changed && !anim.glide_focus && !need_stop_anim) return;
+            r.flags = VH_RF_VISIBLE; // Intentionally omit VH_RF_FROM_EXPLICIT so card_stub continues smoothly from live cur_y during rapid D-Pad repeat
             r.rgb = rgb;
             r.x = x; r.y = y; r.w = w; r.h = h;
             r.alpha = a;
             if (anim.glide_focus) {
                 r.from_x = x;
-                r.from_y = anim.focus_from_y;
+                r.from_y = anim.focus_from_y; // Fallback start position only when rect was not yet visible
                 r.from_alpha = a;
                 r.anim_dur_ms = anim.focus_dur_ms;
             } else {
@@ -3632,6 +3641,7 @@ public:
             int r0 = blk * 2;
             if (blk >= mg.blocks_used || r0 >= win.visible_count) {
                 shadow_mb_.texts[slot_id].flags = 0;
+                menu_cal_.register_block(blk, slot_id, 0u, false, 0u);
                 continue;
             }
             const bool has_peek = mg.allow_peek && (blk == mg.blocks_used - 1) && ms.has_peek_next;
@@ -3675,9 +3685,9 @@ public:
             } else {
                 set_txt(slot_id, body, row_x, row_y, mg.w - 84.0f, 1.0f, 0u);
             }
-            if (!menu_cal_valid_ && menu_cal_probe_slot_ < 0 && rcnt == 2 && !has_peek) {
-                menu_cal_probe_slot_ = slot_id;
-                menu_cal_probe_seq_ = shadow_mb_.texts[slot_id].html_seq;
+            if (!menu_cal_.finalized) {
+                menu_cal_.register_block(blk, slot_id, shadow_mb_.texts[slot_id].html_seq,
+                                         (rcnt == 2 && !has_peek), body.size());
             }
         }
 
@@ -3845,9 +3855,7 @@ public:
 
         // 2. Restore normal rect ownership (rects 0..11 owned by text; rects 12..15 menu-only -> stay hidden!)
         have_last_flushed_ = false;
-        menu_cal_valid_ = false;
-        menu_cal_probe_slot_ = -1;
-        menu_cal_probe_seq_ = 0;
+        menu_cal_.reset(vicehud_bar::parse_menu_size_lenient(cfg_.menu_size), g_lang.wide_menu);
         menu_avoid_state_.reset();
         menu_anim_tracker_.reset();
         for (int i = 0; i < VH_MAX_RECTS; ++i) {
@@ -5145,6 +5153,18 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                 bool can_open_menu = (!paused && hud_ready != 0 && ps.connected);
                 auto mo = menu.update(ps, can_open_menu, cfg, g_lang, now, supports_bg);
                 pad.apply_suppress(mo.suppress_mask, ps.pad_ticks);
+                if (mo.reset_all_triggered) {
+                    // R1 P2-02: Reset All restores ui_lang="auto"; sync g_lang, g_game_script_locale & status immediately!
+                    refresh_active_lang(cfg);
+                    menu.set_external_toast(g_lang.toast_reset_all_done, vicehud_html::MenuTone::Success, now, 3000ULL);
+                    npc_color_assigner.reset();
+                    DialogueSig cur_sig = capture_dlg_sig();
+                    if (cur_sig.differs(prev_dlg_sig)) {
+                        clear_bottom_state(now, true, true, true);
+                        npc_placer.clear_story_skipped();
+                        prev_dlg_sig = std::move(cur_sig);
+                    }
+                }
                 if (mo.opened_now) {
                     clear_bottom_state(now, true, true, true);
                     vicehud::npc::FrameInput mi{};
@@ -5173,6 +5193,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                         npc_placer.clear_story_skipped();
                         prev_dlg_sig = std::move(cur_sig);
                     }
+                    refresh_active_lang(cfg);
                     card.exit_menu_mode(now);
                     if (saved_ok) {
                         logf("NativeMenu: Saved config.ini & closed cleanly");
@@ -5802,17 +5823,33 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         int head_color_slots[2] = {0, 0};
         if (last_npc_route_sig.size() > 256u) last_npc_route_sig.clear();
 
-        // Pre-assign stable multi-speaker color slots across concurrent audible NPCs (v0.14.0 Phase 3)
-        std::vector<uint64_t> npc_spk_keys(audible_npcs.size(), 0ULL);
-        std::vector<int> npc_color_slots(audible_npcs.size(), 0);
-        for (size_t k = 0; k < audible_npcs.size(); ++k) {
+        // Post-routing multi-speaker NPC color assignment (R1 P1-02):
+        // Assigns colors AFTER PlacementEngine decides Head / Bar / Hidden so:
+        //   - Hidden / culled candidates NEVER steal colors from visible speakers.
+        //   - Final two visible Head speakers ALWAYS receive distinct colors ({0,1} or {1,0}).
+        //   - Top two visible Bar speakers also receive distinct colors when Head slots are empty.
+        const size_t n_npc = std::min(npc_decisions.size(), audible_npcs.size());
+        std::vector<vicehud_npc_style::NpcRoutedSpeaker> routed_npcs(n_npc);
+        for (size_t k = 0; k < n_npc; ++k) {
+            const auto& d = npc_decisions[k];
+            if (d.route == vicehud::npc::Route::Head && d.head_slot >= 0 && d.head_slot < 2) {
+                routed_npcs[k].kind = vicehud_npc_style::NpcRoutedKind::Head;
+                routed_npcs[k].head_slot = d.head_slot;
+            } else if (d.route == vicehud::npc::Route::Bar) {
+                routed_npcs[k].kind = vicehud_npc_style::NpcRoutedKind::Bar;
+            } else {
+                routed_npcs[k].kind = vicehud_npc_style::NpcRoutedKind::Hidden;
+            }
+        }
+        for (size_t k = 0; k < n_npc; ++k) {
+            if (routed_npcs[k].kind == vicehud_npc_style::NpcRoutedKind::Hidden) continue;
             const RawVoiceHit& kh = *audible_npcs[k].hit;
             uint64_t ped_addr = 0ULL;
             if (k < cand_fhs.size() && cand_fhs[k].valid) ped_addr = cand_fhs[k].ped_addr;
             bool dup_bank = false;
             if (ped_addr == 0ULL && kh.bank != 0xffffu) {
-                for (size_t m = 0; m < audible_npcs.size(); ++m) {
-                    if (m == k) continue;
+                for (size_t m = 0; m < n_npc; ++m) {
+                    if (m == k || routed_npcs[m].kind == vicehud_npc_style::NpcRoutedKind::Hidden) continue;
                     const RawVoiceHit& mh = *audible_npcs[m].hit;
                     if (mh.bank == kh.bank && mh.slot != kh.slot) {
                         dup_bank = true;
@@ -5820,21 +5857,12 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                     }
                 }
             }
-            npc_spk_keys[k] = vicehud_npc_style::make_npc_speaker_key(ped_addr, kh.bank, kh.slot, dup_bank);
+            routed_npcs[k].speaker_key = vicehud_npc_style::make_npc_speaker_key(ped_addr, kh.bank, kh.slot, dup_bank);
         }
-        for (size_t k = 0; k < audible_npcs.size(); ++k) {
-            uint64_t protected_other = 0ULL;
-            for (size_t m = 0; m < audible_npcs.size(); ++m) {
-                if (m != k && npc_spk_keys[m] != npc_spk_keys[k]) {
-                    protected_other = npc_spk_keys[m];
-                    break;
-                }
-            }
-            npc_color_slots[k] = npc_color_assigner.assign(
-                npc_spk_keys[k], now, cfg.npc_speaker_colors, protected_other);
-        }
+        const auto npc_color_slots = vicehud_npc_style::assign_routed_npc_colors(
+            npc_color_assigner, routed_npcs, now, cfg.npc_speaker_colors);
 
-        for (size_t idx = 0; idx < npc_decisions.size() && idx < audible_npcs.size(); ++idx) {
+        for (size_t idx = 0; idx < n_npc; ++idx) {
             const auto& d = npc_decisions[idx];
             const auto& an = audible_npcs[idx];
             const RawVoiceHit& h = *an.hit;

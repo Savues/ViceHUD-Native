@@ -2570,6 +2570,275 @@ void test_23_v014_p5_avoidance_hysteresis_and_animations() {
     }
 }
 
+// v0.14.0 R2 Independent Cross-Review Fixes (P1-01..03 & P2-01..05)
+void test_24_v014_r2_review_fixes() {
+    using namespace vicehud_menu;
+    using namespace vicehud_lang;
+    using namespace vicehud_bar;
+    using namespace vicehud_npc_style;
+    using namespace vicehud_dialogue;
+    using namespace vicehud_html;
+    using namespace vicehud_recovery;
+
+    // 1. P1-01 & P2-02: Reset All Defaults combo-key / held-key protection + reset_all_triggered lang refresh contract
+    {
+        ViceConfig cfg{};
+        cfg.menu_combo = 4;
+        cfg.lyrics_x = 2220.0f;
+        cfg.ui_lang = "en";
+        const ViceLang L_en = ViceLang::load_resolved(cfg.ui_lang, "Veyra-2026.12.7-v1.5.0:zh-Hans", "");
+        check(L_en.active_code == "en", "R2 P2-02: forced ui_lang=en active before reset");
+        NativeMenuController ctrl;
+        uint64_t t = 1000;
+        auto send_pad = [&](uint32_t btns, uint64_t dt = 40) {
+            t += dt;
+            PadSample ps{};
+            ps.connected = true;
+            ps.buttons = btns;
+            return ctrl.update(ps, true, cfg, L_en, t, true);
+        };
+        auto tap = [&](uint32_t btn) {
+            auto r = send_pad(btn, 40);
+            send_pad(0, 40);
+            return r;
+        };
+
+        // Open menu and navigate to General Row 5 (Reset All Defaults)
+        send_pad(VH_BTN_L1 | VH_BTN_R1 | VH_BTN_DOWN, 400);
+        send_pad(VH_BTN_L1 | VH_BTN_R1 | VH_BTN_DOWN, 400);
+        send_pad(0, 40);
+        for (int i = 0; i < 5; ++i) tap(VH_BTN_DOWN);
+        check(ctrl.build_view(cfg, L_en, true).row == 5, "R2 P1-01: cursor on Row 5");
+
+        // Exact R1 repro: Arm -> press UP + CROSS simultaneously -> MUST cancel, NEVER reset!
+        tap(VH_BTN_CROSS);
+        check(ctrl.is_reset_all_armed(), "R2 P1-01: armed before UP+CROSS");
+        auto o_up_cross = send_pad(VH_BTN_UP | VH_BTN_CROSS, 40);
+        send_pad(0, 40);
+        check(!o_up_cross.config_changed && !o_up_cross.reset_all_triggered && !ctrl.is_reset_all_armed() &&
+              cfg.lyrics_x == 2220.0f && cfg.ui_lang == "en",
+              "R2 P1-01: UP + CROSS cancels confirmation without executing Reset All");
+
+        // Return to Row 5 and test every cancel combo (DOWN+CROSS, LEFT+CROSS, RIGHT+CROSS, SQUARE+CROSS, TRIANGLE+CROSS)
+        tap(VH_BTN_DOWN);
+        for (uint32_t combo : {VH_BTN_DOWN | VH_BTN_CROSS, VH_BTN_LEFT | VH_BTN_CROSS,
+                               VH_BTN_RIGHT | VH_BTN_CROSS, VH_BTN_SQUARE | VH_BTN_CROSS,
+                               VH_BTN_TRIANGLE | VH_BTN_CROSS}) {
+            // Re-position cleanly to Row 5
+            while (ctrl.build_view(cfg, L_en, true).row != 5) tap(VH_BTN_DOWN);
+            tap(VH_BTN_CROSS);
+            check(ctrl.is_reset_all_armed(), "R2 P1-01: armed before cancel combo");
+            auto oc = send_pad(combo, 40);
+            send_pad(0, 40);
+            check(!oc.config_changed && !oc.reset_all_triggered && !ctrl.is_reset_all_armed() &&
+                  cfg.lyrics_x == 2220.0f && cfg.ui_lang == "en",
+                  "R2 P1-01: combo button with CROSS cancels confirmation cleanly");
+        }
+
+        // Held directional key + CROSS on Row 5 must neither confirm nor re-arm!
+        while (ctrl.build_view(cfg, L_en, true).row != 5) tap(VH_BTN_DOWN);
+        tap(VH_BTN_CROSS);
+        check(ctrl.is_reset_all_armed(), "R2 P1-01: armed before held LEFT");
+        send_pad(VH_BTN_LEFT, 40); // cancels arming
+        check(!ctrl.is_reset_all_armed(), "R2 P1-01: LEFT cancels arming");
+        auto o_held = send_pad(VH_BTN_LEFT | VH_BTN_CROSS, 40); // LEFT still held + CROSS pressed
+        send_pad(0, 40);
+        check(!o_held.config_changed && !o_held.reset_all_triggered && !ctrl.is_reset_all_armed() &&
+              cfg.lyrics_x == 2220.0f && cfg.ui_lang == "en",
+              "R2 P1-01: CROSS pressed while direction key held neither arms nor resets");
+
+        // Clean standalone 1st CROSS -> release -> standalone 2nd CROSS executes Reset All + signals language refresh!
+        tap(VH_BTN_CROSS);
+        check(ctrl.is_reset_all_armed(), "R2 P1-01: clean standalone 1st CROSS arms");
+        auto o_ok = tap(VH_BTN_CROSS);
+        check(o_ok.config_changed && o_ok.reset_all_triggered && !ctrl.is_reset_all_armed() &&
+              cfg.lyrics_x == 2480.0f && cfg.ui_lang == "auto",
+              "R2 P1-01/P2-02: clean 2nd standalone CROSS resets all defaults & sets reset_all_triggered");
+
+        // Verify caller language & script locale resync after reset_all_triggered
+        const ViceLang L_after = ViceLang::load_resolved(cfg.ui_lang, "Veyra-2026.12.7-v1.5.0:zh-Hans", "");
+        const ScriptLocale loc_after = resolve_game_script_locale("Veyra-2026.12.7-v1.5.0:zh-Hans", L_after.active_code, L_after.custom_loaded);
+        check(L_after.active_code == "zh-Hans" && loc_after == ScriptLocale::Chinese,
+              "R2 P2-02: refreshing active lang after Reset All restores zh-Hans + Chinese script locale");
+    }
+
+    // 2. P1-02: 3+ NPC speakers post-routing pairwise color assignment (visible Heads & Bars NEVER collide)
+    {
+        NpcSpeakerColorAssigner assigner;
+        const uint64_t kA = make_npc_speaker_key(0x1001ULL, 10, 0, false);
+        const uint64_t kB = make_npc_speaker_key(0x1002ULL, 11, 1, false);
+        const uint64_t kC = make_npc_speaker_key(0x1003ULL, 12, 2, false);
+        const uint64_t kD = make_npc_speaker_key(0x1004ULL, 13, 3, false);
+
+        // Exact R1 repro: A -> Bar, B -> Head 0, C -> Head 1 across 3 consecutive frames
+        int first_b = -1, first_c = -1;
+        for (int f = 0; f < 3; ++f) {
+            std::vector<NpcRoutedSpeaker> routed = {
+                {kA, NpcRoutedKind::Bar, -1},
+                {kB, NpcRoutedKind::Head, 0},
+                {kC, NpcRoutedKind::Head, 1},
+            };
+            auto cols = assign_routed_npc_colors(assigner, routed, 10000ULL + static_cast<uint64_t>(f) * 50ULL, true);
+            check(cols.size() == 3 && cols[1] != cols[2],
+                  "R2 P1-02: two visible Head speakers (B, C) strictly get distinct colors across all frames");
+            if (f == 0) { first_b = cols[1]; first_c = cols[2]; }
+            check(cols[1] == first_b && cols[2] == first_c,
+                  "R2 P1-02: visible Head pair (B, C) preserves sticky bindings without color swap");
+        }
+
+        // Hidden / culled 4th speaker D MUST NOT steal or alter visible Head pair (B, C) colors
+        {
+            std::vector<NpcRoutedSpeaker> routed = {
+                {kD, NpcRoutedKind::Hidden, -1},
+                {kA, NpcRoutedKind::Bar, -1},
+                {kB, NpcRoutedKind::Head, 0},
+                {kC, NpcRoutedKind::Head, 1},
+            };
+            auto cols = assign_routed_npc_colors(assigner, routed, 10500ULL, true);
+            check(cols[2] == first_b && cols[3] == first_c && cols[2] != cols[3],
+                  "R2 P1-02: hidden candidate D never steals colors from visible Head pair (B, C)");
+        }
+
+        // When one Head speaker leaves (C leaves) and D enters Head 1, B keeps its existing color & D gets the opposite!
+        {
+            std::vector<NpcRoutedSpeaker> routed = {
+                {kB, NpcRoutedKind::Head, 0},
+                {kD, NpcRoutedKind::Head, 1},
+            };
+            auto cols = assign_routed_npc_colors(assigner, routed, 11000ULL, true);
+            check(cols[0] == first_b && cols[1] == (1 - first_b),
+                  "R2 P1-02: surviving Head speaker keeps sticky color; new partner gets strictly opposite color");
+        }
+
+        // Pure Bar mode (0 Heads) with 3 Bar speakers: top 2 distinct Bar speakers get distinct colors!
+        {
+            NpcSpeakerColorAssigner bar_assigner;
+            std::vector<NpcRoutedSpeaker> routed = {
+                {kA, NpcRoutedKind::Bar, -1},
+                {kB, NpcRoutedKind::Bar, -1},
+                {kC, NpcRoutedKind::Bar, -1},
+            };
+            auto cols = assign_routed_npc_colors(bar_assigner, routed, 20000ULL, true);
+            check(cols[0] != cols[1], "R2 P1-02: top 2 visible Bar speakers strictly get distinct colors");
+            auto cols2 = assign_routed_npc_colors(bar_assigner, routed, 20500ULL, true);
+            check(cols2[0] == cols[0] && cols2[1] == cols[1],
+                  "R2 P1-02: 3rd Bar speaker C never evicts top-2 Bar pair (A, B)");
+        }
+
+        // 1 Head + 1 Bar distinct speakers also get distinct colors
+        {
+            NpcSpeakerColorAssigner mix_assigner;
+            std::vector<NpcRoutedSpeaker> routed = {
+                {kA, NpcRoutedKind::Head, 0},
+                {kB, NpcRoutedKind::Bar, -1},
+            };
+            auto cols = assign_routed_npc_colors(mix_assigner, routed, 30000ULL, true);
+            check(cols[0] != cols[1], "R2 P1-02: 1 Head + 1 Bar speaker receive distinct colors");
+        }
+    }
+
+    // 3. P1-03 & P2-01: 4-line wrapped measurement rejection, multi-block median, probe invalidation & rapid page switch
+    {
+        // Exact R1 P1-03 repro: Standard est=37px, wrapped 4-line measured_h = 148px -> 49.33px MUST be rejected!
+        const float rejected = calibrate_menu_line_height(148.0f, MenuSizePreset::Standard, 37.0f, false);
+        check(std::fabs(rejected - 37.0f) < 0.01f,
+              "R2 P1-03: 4-line wrapped 148px (49.33px) strictly rejected instead of poisoning 37px calibration");
+        // Wide menu (en, est=34.5px): 4-line wrap 138px (46px) rejected; clean 105px (35px) accepted!
+        check(std::fabs(calibrate_menu_line_height(138.0f, MenuSizePreset::Standard, 34.5f, true) - 34.5f) < 0.01f,
+              "R2 P1-03: wide-menu 4-line wrap 138px strictly rejected");
+        check(std::fabs(calibrate_menu_line_height(105.0f, MenuSizePreset::Standard, 34.5f, true) - 35.0f) < 0.01f,
+              "R2 P1-03: wide-menu clean 105px calibrates to 35.0px");
+
+        // Multi-block calibrator: wrapped block 0 rejected without finalizing; clean blocks 1 & 2 establish median
+        MenuLineHeightCalibrator cal;
+        cal.reset(MenuSizePreset::Standard, false);
+        cal.register_block(0, 1, 10u, true, 120u);
+        cal.register_block(1, 2, 10u, true, 64u);
+        cal.register_block(2, 11, 10u, true, 60u);
+        check(!cal.on_measurement(0, 10u, 148.0f) && !cal.finalized && std::fabs(cal.line_h - 37.0f) < 0.01f,
+              "R2 P1-03: wrapped block 0 (148px) does not poison calibrator or finalize prematurely");
+        cal.on_measurement(1, 10u, 114.0f); // 38.0px
+        check(!cal.finalized && std::fabs(cal.line_h - 38.0f) < 0.01f,
+              "R2 P1-03: 1st clean block adopts 38.0px while staying open for median confirmation");
+        cal.on_measurement(2, 10u, 111.0f); // 37.0px
+        check(cal.finalized && std::fabs(cal.line_h - 37.5f) < 0.01f,
+              "R2 P1-03: 2nd clean block finalizes clean median (37.5px)");
+
+        // R2 P2-01: Probe invalidation on cursor move & rapid tab switch never permanently wedges calibration
+        MenuLineHeightCalibrator cal2;
+        cal2.reset(MenuSizePreset::Standard, false);
+        cal2.register_block(0, 1, 1u, true, 60u);
+        // Cursor moves before Scaleform returns seq=1 -> slot changes to seq=2; poll sees mismatch & invalidates
+        cal2.invalidate_probe(0);
+        check(!cal2.on_measurement(0, 1u, 114.0f), "R2 P2-01: stale measurement ignored after invalidation");
+        // Next render (e.g. after cursor move or rapid tab switch) re-registers fresh seq=2 & block 1 seq=2
+        cal2.register_block(0, 1, 2u, true, 60u);
+        cal2.register_block(1, 2, 2u, true, 60u);
+        check(cal2.on_measurement(0, 2u, 117.0f) && std::fabs(cal2.line_h - 39.0f) < 0.01f,
+              "R2 P2-01: re-armed probe recovers cleanly and calibrates (39.0px)");
+        cal2.on_measurement(1, 2u, 117.0f);
+        check(cal2.finalized && std::fabs(cal2.line_h - 39.0f) < 0.01f,
+              "R2 P2-01: recovered calibrator finalizes cleanly across rapid page switches");
+    }
+
+    // 4. P2-03: Issue #6 fallback loophole (empty translation + unrenderable original MUST skip in ALL 3 modes)
+    {
+        for (DialogueLangMode mode : {DialogueLangMode::Original, DialogueLangMode::Bilingual, DialogueLangMode::Translated}) {
+            auto r_skip = resolve_dialogue_text(mode, "", "あいうえお", false);
+            check(r_skip.skip && r_skip.primary.empty() && r_skip.secondary.empty(),
+                  "R2 P2-03: empty translation + unrenderable original skips cleanly in all 3 modes");
+            auto key = make_dialogue_display_key(mode, mode == DialogueLangMode::Bilingual, "TAG", "", "あいうえお", false);
+            check(key.empty(), "R2 P2-03: display key empty when cue skipped");
+
+            auto r_ok = resolve_dialogue_text(mode, "你好", "あいうえお", false);
+            check(!r_ok.skip && r_ok.primary == "你好" && !r_ok.want_bilingual && r_ok.secondary.empty(),
+                  "R2 P2-03: valid translation safely shown while unrenderable original is suppressed");
+        }
+    }
+
+    // 5. P2-04: Toggling reduced_motion ON immediately signals force_snap_focus even on identical focus_y
+    {
+        MenuAnimTracker tr{};
+        plan_menu_frame_animation(tr, 0, 0, 1, 0, 1420.0f, 478.0f, true, 694.0f, false);
+        auto p_glide = plan_menu_frame_animation(tr, 0, 0, 2, 0, 1420.0f, 478.0f, true, 772.0f, false);
+        check(p_glide.glide_focus && p_glide.focus_dur_ms == 95u && !p_glide.force_snap_focus,
+              "R2 P2-04: moving to Reduced Motion row initiates 95ms focus glide");
+        // User toggles reduced_motion ON while cursor stays on Row 2 (identical focus_y = 772.0f)
+        auto p_stop = plan_menu_frame_animation(tr, 0, 0, 2, 0, 1420.0f, 478.0f, true, 772.0f, true);
+        check(p_stop.force_snap_focus && !p_stop.glide_focus && p_stop.focus_dur_ms == 0u,
+              "R2 P2-04: enabling reduced_motion emits force_snap_focus to immediately abort in-flight glide");
+        // Subsequent frame with reduced_motion still ON does not redundantly force-snap
+        auto p_steady = plan_menu_frame_animation(tr, 0, 0, 2, 0, 1420.0f, 478.0f, true, 772.0f, true);
+        check(!p_steady.force_snap_focus && !p_steady.glide_focus,
+              "R2 P2-04: steady reduced_motion frame does not redundantly bump anim_seq");
+    }
+
+    // 6. P2-05: Cross-version hot-upgrade bounded applied_rev handshake + ABI offset check
+    {
+        check(offsetof(VhMailbox, applied_rev) == 0x1cu, "R2 P2-05: applied_rev offset 0x1C invariant across V6/V7/V8");
+        int ticks = 0;
+        int sleeps = 0;
+        auto ok = wait_legacy_hide_confirmed(
+            42u, 25,
+            [&](uint32_t& out_app) {
+                ++ticks;
+                out_app = (ticks >= 3) ? 42u : 41u;
+                return true;
+            },
+            [&]() { ++sleeps; });
+        check(ok.confirmed && ok.last_applied_rev == 42u && ok.polls == 3 && sleeps == 2,
+              "R2 P2-05: bounded handshake exits immediately once legacy stub confirms applied_rev");
+
+        int sleeps_to = 0;
+        auto to = wait_legacy_hide_confirmed(
+            42u, 10,
+            [&](uint32_t& out_app) { out_app = 41u; return true; },
+            [&]() { ++sleeps_to; });
+        check(!to.confirmed && to.last_applied_rev == 41u && to.polls == 10 && sleeps_to == 10,
+              "R2 P2-05: bounded handshake times out cleanly without hanging when game is paused");
+    }
+}
+
 } // namespace
 
 int main() try {
@@ -2596,7 +2865,8 @@ int main() try {
     test_21_v014_p3_npc_multi_speaker_colors();
     test_22_v014_p4_menu_redesign_sizes_focus_and_reset_all();
     test_23_v014_p5_avoidance_hysteresis_and_animations();
-    std::cout << "PASS all v0.14.0-dev dialogue, Issue #6 locale filter, NPC multi-speaker colors, Phase 4 menu redesign, Phase 5 hysteresis & animations, story matrix, standalone bar, menu, strict weak ordering & liveness tests\n";
+    test_24_v014_r2_review_fixes();
+    std::cout << "PASS all v0.14.0-dev R2 dialogue, Issue #6 locale filter, NPC multi-speaker colors, Phase 4 menu redesign, Phase 5 hysteresis & animations, R2 review fixes, story matrix, standalone bar, menu, strict weak ordering & liveness tests\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";
