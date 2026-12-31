@@ -315,27 +315,34 @@ inline ResolvedDialogueText resolve_dialogue_text(DialogueLangMode mode,
     return out;
 }
 
-// Complete canonical display identity for a bottom/standalone subtitle line (R2 P1-02).
-// Includes tag/color prefix + primary text (formatted_primary) AND secondary text when bilingual is
-// actually rendered, so dedup / sticky order / subset / minimum dwell / submit checks never conflate
-// lines that share translation but differ in original text (or vice versa).
+// Complete canonical display identity for a bottom/standalone subtitle line (R2 P1-02 + v0.14 R2-P1-01).
+// Primary overload reuses an already-resolved ResolvedDialogueText directly so callers never re-parse
+// or conflate secondary_renderable with original_renderable when translation is empty!
+inline std::string make_dialogue_display_key(const ResolvedDialogueText& resolved,
+                                             bool effective_bilingual,
+                                             const std::string& formatted_primary,
+                                             bool secondary_renderable = true) {
+    if (resolved.skip || formatted_primary.empty()) return {};
+    if (effective_bilingual && resolved.want_bilingual && !resolved.secondary.empty() && secondary_renderable) {
+        std::string key;
+        key.reserve(formatted_primary.size() + 1u + resolved.secondary.size());
+        key += formatted_primary;
+        key.push_back('\x1f');
+        key += resolved.secondary;
+        return key;
+    }
+    return formatted_primary;
+}
+
 inline std::string make_dialogue_display_key(DialogueLangMode mode,
                                              bool effective_bilingual,
                                              const std::string& formatted_primary,
                                              const std::string& translated,
                                              const std::string& original,
-                                             bool secondary_renderable = true) {
-    const auto txt = resolve_dialogue_text(mode, translated, original, secondary_renderable);
-    if (txt.skip || formatted_primary.empty()) return {};
-    if (effective_bilingual && txt.want_bilingual && !txt.secondary.empty() && secondary_renderable) {
-        std::string key;
-        key.reserve(formatted_primary.size() + 1u + txt.secondary.size());
-        key += formatted_primary;
-        key.push_back('\x1f');
-        key += txt.secondary;
-        return key;
-    }
-    return formatted_primary;
+                                             bool original_renderable = true,
+                                             bool translated_renderable = true) {
+    const auto txt = resolve_dialogue_text(mode, translated, original, original_renderable, translated_renderable);
+    return make_dialogue_display_key(txt, effective_bilingual, formatted_primary, original_renderable);
 }
 
 // ---- Process Liveness Helper (evaluates PR #3 c5f17f81 cleanly without false exits or arg-order UB) ----

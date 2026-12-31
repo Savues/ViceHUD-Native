@@ -2749,20 +2749,24 @@ void test_24_v014_r2_review_fixes() {
         check(std::fabs(calibrate_menu_line_height(105.0f, MenuSizePreset::Standard, 34.5f, true) - 35.0f) < 0.01f,
               "R2 P1-03: wide-menu clean 105px calibrates to 35.0px");
 
-        // Multi-block calibrator: wrapped block 0 rejected without finalizing; clean blocks 1 & 2 establish median
+        // Multi-block calibrator: wrapped block 0 rejected without finalizing; consistent blocks 1, 2 & 3 establish 3-block median
         MenuLineHeightCalibrator cal;
         cal.reset(MenuSizePreset::Standard, false);
         cal.register_block(0, 1, 10u, true, 120u);
         cal.register_block(1, 2, 10u, true, 64u);
         cal.register_block(2, 11, 10u, true, 60u);
+        cal.register_block(3, 15, 10u, true, 60u);
         check(!cal.on_measurement(0, 10u, 148.0f) && !cal.finalized && std::fabs(cal.line_h - 37.0f) < 0.01f,
               "R2 P1-03: wrapped block 0 (148px) does not poison calibrator or finalize prematurely");
-        cal.on_measurement(1, 10u, 114.0f); // 38.0px
-        check(!cal.finalized && std::fabs(cal.line_h - 38.0f) < 0.01f,
-              "R2 P1-03: 1st clean block adopts 38.0px while staying open for median confirmation");
-        cal.on_measurement(2, 10u, 111.0f); // 37.0px
-        check(cal.finalized && std::fabs(cal.line_h - 37.5f) < 0.01f,
-              "R2 P1-03: 2nd clean block finalizes clean median (37.5px)");
+        cal.on_measurement(1, 10u, 114.0f); // 38.0px (1st sample waits for corroboration)
+        check(!cal.finalized && std::fabs(cal.line_h - 37.0f) < 0.01f,
+              "R2 P1-03/R2-P2-02: single uncorroborated block does not jump line_h prematurely");
+        cal.on_measurement(2, 10u, 111.0f); // 37.0px (consistent with 38.0px -> adopts 37.5px, stays open for 3rd block)
+        check(!cal.finalized && std::fabs(cal.line_h - 37.5f) < 0.01f,
+              "R2 P1-03/R2-P2-02: 2 consistent blocks adopt median (37.5px) while waiting for 3rd block");
+        cal.on_measurement(3, 10u, 111.0f); // 37.0px -> 3-block median 37.0px & finalized
+        check(cal.finalized && std::fabs(cal.line_h - 37.0f) < 0.01f,
+              "R2 P1-03/R2-P2-02: 3rd consistent block finalizes 3-block median (37.0px)");
 
         // R2 P2-01: Probe invalidation on cursor move & rapid tab switch never permanently wedges calibration
         MenuLineHeightCalibrator cal2;
@@ -2771,12 +2775,14 @@ void test_24_v014_r2_review_fixes() {
         // Cursor moves before Scaleform returns seq=1 -> slot changes to seq=2; poll sees mismatch & invalidates
         cal2.invalidate_probe(0);
         check(!cal2.on_measurement(0, 1u, 114.0f), "R2 P2-01: stale measurement ignored after invalidation");
-        // Next render (e.g. after cursor move or rapid tab switch) re-registers fresh seq=2 & block 1 seq=2
+        // Next render (e.g. after cursor move or rapid tab switch) re-registers fresh seq=2 on 3 blocks
         cal2.register_block(0, 1, 2u, true, 60u);
         cal2.register_block(1, 2, 2u, true, 60u);
-        check(cal2.on_measurement(0, 2u, 117.0f) && std::fabs(cal2.line_h - 39.0f) < 0.01f,
-              "R2 P2-01: re-armed probe recovers cleanly and calibrates (39.0px)");
-        cal2.on_measurement(1, 2u, 117.0f);
+        cal2.register_block(2, 11, 2u, true, 60u);
+        cal2.on_measurement(0, 2u, 117.0f); // 39.0px (awaits corroboration)
+        check(cal2.on_measurement(1, 2u, 117.0f) && std::fabs(cal2.line_h - 39.0f) < 0.01f,
+              "R2 P2-01: re-armed probes recover cleanly and calibrate once corroborated (39.0px)");
+        cal2.on_measurement(2, 2u, 117.0f);
         check(cal2.finalized && std::fabs(cal2.line_h - 39.0f) < 0.01f,
               "R2 P2-01: recovered calibrator finalizes cleanly across rapid page switches");
     }
@@ -2839,6 +2845,186 @@ void test_24_v014_r2_review_fixes() {
     }
 }
 
+// v0.14.0 R3 Independent Cross-Review Fixes (R2-P1-01, R2-P2-01, R2-P2-02)
+void test_25_v014_r3_review_fixes() {
+    using namespace vicehud_dialogue;
+    using namespace vicehud_bar;
+    using namespace vicehud_menu;
+    using namespace vicehud_lang;
+    using namespace vicehud_html;
+
+    // 1. R2-P1-01: Legal original text with empty translation MUST NOT be dropped by display_key or bottom scheduler!
+    {
+        for (DialogueLangMode mode : {DialogueLangMode::Translated, DialogueLangMode::Original, DialogueLangMode::Bilingual}) {
+            const std::string translated; // empty translation
+            const std::string original = "Watch out, crazy driver!";
+            const bool orig_safe = !original.empty() && is_scaleform_safe_text(original, ScriptLocale::Chinese);
+            const auto txt = resolve_dialogue_text(mode, translated, original, orig_safe);
+            check(!txt.skip && txt.primary == original && txt.secondary.empty(),
+                  "R3 R2-P1-01: empty translation + legal original resolves to original in all 3 modes");
+
+            // Mirrors make_bottom_cue(): sec_safe is FALSE because txt.secondary is empty!
+            const bool sec_safe = !txt.secondary.empty() && is_scaleform_safe_text(txt.secondary, ScriptLocale::Chinese);
+            check(!sec_safe, "R3 R2-P1-01: sec_safe is false when secondary is empty");
+            const std::string formatted = "~HC_0x30a77f66~NPC:~s~ " + txt.primary;
+            const bool eff_bil = (mode == DialogueLangMode::Bilingual);
+            const std::string key = make_dialogue_display_key(txt, eff_bil, formatted, sec_safe);
+            check(key == formatted && !key.empty(),
+                  "R3 R2-P1-01: ResolvedDialogueText overload produces non-empty display_key even when sec_safe is false");
+
+            // Full bottom scheduler integration: MUST pick and submit the cue!
+            BottomScheduleCandidate c{};
+            c.prio = 2; c.sub_prio = 0; c.gain = 0.25f; c.slot = 1; c.rem_ms = 2500u;
+            c.asset = "npc_orig_only"; c.formatted = formatted; c.display_key = key; c.user_index = 0;
+            BottomPresenterState own{};
+            auto res = evaluate_bottom_schedule({c}, own, 1u, false, false, 10000ULL);
+            check(res.should_submit && res.picked_indices.size() == 1 && res.desired_sig == key,
+                  "R3 R2-P1-01: bottom subtitle scheduler submits legal original-only cue in all 3 language modes");
+        }
+
+        // Bilingual mode with BOTH translation & legal original preserves \x1f secondary identity cleanly
+        {
+            const auto txt = resolve_dialogue_text(DialogueLangMode::Bilingual, "小心！", "Watch out!", true);
+            const std::string fmt = "~HC_0x30a77f66~NPC:~s~ 小心！";
+            const std::string key = make_dialogue_display_key(txt, true, fmt, true);
+            check(key == fmt + "\x1f" + "Watch out!",
+                  "R3 R2-P1-01: bilingual display_key still appends secondary identity cleanly");
+        }
+
+        // Empty translation + UNRENDERABLE original (kana under Chinese locale) still skips cleanly!
+        {
+            const bool orig_safe = is_scaleform_safe_text("あいうえお", ScriptLocale::Chinese);
+            check(!orig_safe, "R3 R2-P1-01: kana rejected under Chinese locale");
+            const auto txt = resolve_dialogue_text(DialogueLangMode::Original, "", "あいうえお", orig_safe);
+            check(txt.skip && make_dialogue_display_key(txt, false, "TAG", false).empty(),
+                  "R3 R2-P1-01: empty translation + unrenderable original still skips cleanly");
+        }
+    }
+
+    // 2. R2-P2-01: L1/R1 tab-switch combo keys (R1+CROSS, L1+CROSS, R1+RIGHT, R1+DOWN) NEVER leak onto new tab!
+    {
+        ViceConfig cfg{};
+        cfg.menu_combo = 4;
+        cfg.lyrics_enabled = true;
+        cfg.enabled = true;
+        cfg.police_tactical = true;
+        const ViceLang L = ViceLang::make_preset(LangPreset::ZhHans);
+        NativeMenuController ctrl;
+        uint64_t t = 1000;
+        auto send_pad = [&](uint32_t btns, uint64_t dt = 40) {
+            t += dt;
+            PadSample ps{};
+            ps.connected = true;
+            ps.buttons = btns;
+            return ctrl.update(ps, true, cfg, L, t, true);
+        };
+        auto tap = [&](uint32_t btn) {
+            auto r = send_pad(btn, 40);
+            send_pad(0, 40);
+            return r;
+        };
+
+        // Open menu, navigate to General Row 5 (Reset All), arm confirmation
+        send_pad(VH_BTN_L1 | VH_BTN_R1 | VH_BTN_DOWN, 400);
+        send_pad(VH_BTN_L1 | VH_BTN_R1 | VH_BTN_DOWN, 400);
+        send_pad(0, 40);
+        for (int i = 0; i < 5; ++i) tap(VH_BTN_DOWN);
+        tap(VH_BTN_CROSS);
+        check(ctrl.is_reset_all_armed(), "R3 R2-P2-01: armed on Row 5 before R1+CROSS");
+
+        // Exact R2-P2-01 repro: press R1 + CROSS simultaneously while armed!
+        auto o_r1x = send_pad(VH_BTN_R1 | VH_BTN_CROSS, 40);
+        auto v_after = ctrl.build_view(cfg, L, true);
+        check(!o_r1x.config_changed && !o_r1x.reset_all_triggered && !ctrl.is_reset_all_armed() &&
+              v_after.tab == 1 && v_after.row == 0 && cfg.lyrics_enabled,
+              "R3 R2-P2-01: R1 + CROSS cancels Reset All & switches to Lyrics WITHOUT toggling lyrics_enabled");
+
+        // Keep holding CROSS on next frame -> still release-gated, MUST NOT toggle lyrics_enabled!
+        auto o_hold = send_pad(VH_BTN_CROSS, 400);
+        check(!o_hold.config_changed && cfg.lyrics_enabled,
+              "R3 R2-P2-01: holding CROSS after R1+CROSS stays release-gated");
+        send_pad(0, 40);
+
+        // R1 + RIGHT switches to Tab 2 (Police) without toggling police_tactical!
+        auto o_r1r = send_pad(VH_BTN_R1 | VH_BTN_RIGHT, 40);
+        check(!o_r1r.config_changed && ctrl.build_view(cfg, L, true).tab == 2 &&
+              ctrl.build_view(cfg, L, true).row == 0 && cfg.police_tactical,
+              "R3 R2-P2-01: R1 + RIGHT switches to Police tab without mutating row 0");
+        send_pad(VH_BTN_RIGHT, 400); // held RIGHT stays release-gated (no key-repeat leak!)
+        check(cfg.police_tactical, "R3 R2-P2-01: held RIGHT after R1+RIGHT does not repeat-toggle row 0");
+        send_pad(0, 40);
+
+        // L1 + DOWN switches back to Tab 1 (Lyrics) at row 0 without moving cursor to row 1!
+        auto o_l1d = send_pad(VH_BTN_L1 | VH_BTN_DOWN, 40);
+        check(!o_l1d.config_changed && ctrl.build_view(cfg, L, true).tab == 1 &&
+              ctrl.build_view(cfg, L, true).row == 0,
+              "R3 R2-P2-01: L1 + DOWN switches tab cleanly to row 0 without moving down");
+        send_pad(0, 40);
+
+        // L1 + CROSS switches back to Tab 0 (General) without toggling Master Enable (cfg.enabled)!
+        auto o_l1x = send_pad(VH_BTN_L1 | VH_BTN_CROSS, 40);
+        check(!o_l1x.config_changed && ctrl.build_view(cfg, L, true).tab == 0 &&
+              ctrl.build_view(cfg, L, true).row == 0 && cfg.enabled,
+              "R3 R2-P2-01: L1 + CROSS switches to General without disabling Master Enable");
+        send_pad(0, 40);
+
+        // After releasing all keys, standalone CROSS toggles normally
+        auto o_norm = tap(VH_BTN_CROSS);
+        check(o_norm.config_changed && !cfg.enabled,
+              "R3 R2-P2-01: standalone CROSS works normally once released");
+    }
+
+    // 3. R2-P2-02: Sample consistency check defeats in-band wrapped outlier (32px real -> 128px wrap vs 96px clean)
+    {
+        // Exact R2-P2-02 repro: Standard est=37px, actual L=32px -> wrapped 4-line 128px (42.67px) + clean 96px (32.0px)
+        MenuLineHeightCalibrator cal;
+        cal.reset(MenuSizePreset::Standard, false);
+        cal.register_block(0, 1, 10u, true, 120u);
+        cal.register_block(1, 2, 10u, true, 64u);
+        cal.register_block(2, 11, 10u, true, 64u);
+
+        // Block 0 (wrapped 128px -> 42.67px, inside [30.34, 43.66]): uncorroborated -> MUST NOT adopt or finalize!
+        check(!cal.on_measurement(0, 10u, 128.0f) && !cal.finalized && std::fabs(cal.line_h - 37.0f) < 0.01f,
+              "R3 R2-P2-02: single in-band wrapped block (128px -> 42.67px) does not jump line_h");
+
+        // Block 1 (clean 96px -> 32.0px): spread |42.67 - 32.0| = 10.67px (> 8%) -> INCONSISTENT!
+        // MUST NOT average to 37.33px and MUST NOT finalize!
+        check(!cal.on_measurement(1, 10u, 96.0f) && !cal.finalized && std::fabs(cal.line_h - 37.0f) < 0.01f,
+              "R3 R2-P2-02: inconsistent pair (32.0px vs 42.67px) refuses averaging to 37.33px and stays unfinalized");
+
+        // Block 2 (clean 96px -> 32.0px): consistent cluster {32.0, 32.0} wins over outlier {42.67}!
+        check(cal.on_measurement(2, 10u, 96.0f) && cal.finalized && std::fabs(cal.line_h - 32.0f) < 0.01f,
+              "R3 R2-P2-02: 3rd block resolves consistent cluster {32.0, 32.0} and finalizes exact 32.0px");
+
+        // Tie-breaker test: 2 wrapped (128px) + 2 clean (96px) -> MUST prefer lower cluster (32.0px, never 42.67px)!
+        MenuLineHeightCalibrator cal_tie;
+        cal_tie.reset(MenuSizePreset::Standard, false);
+        cal_tie.register_block(0, 1, 20u, true, 120u);
+        cal_tie.register_block(1, 2, 20u, true, 120u);
+        cal_tie.register_block(2, 11, 20u, true, 64u);
+        cal_tie.register_block(3, 15, 20u, true, 64u);
+        cal_tie.on_measurement(0, 20u, 128.0f);
+        cal_tie.on_measurement(2, 20u, 96.0f);
+        check(!cal_tie.finalized, "R3 R2-P2-02: inconsistent 1+1 pair waits");
+        cal_tie.on_measurement(3, 20u, 96.0f);
+        check(cal_tie.finalized && std::fabs(cal_tie.line_h - 32.0f) < 0.01f,
+              "R3 R2-P2-02: clean cluster {32, 32} wins at 3 samples");
+        // Even if all 4 arrive with 2 wrapped first then 2 clean (simulate fresh calibrator with 4 samples):
+        MenuLineHeightCalibrator cal_tie2;
+        cal_tie2.reset(MenuSizePreset::Standard, false);
+        cal_tie2.register_block(0, 1, 30u, true, 120u);
+        cal_tie2.register_block(1, 2, 30u, true, 120u);
+        cal_tie2.register_block(2, 11, 30u, true, 64u);
+        cal_tie2.register_block(3, 15, 30u, true, 64u);
+        cal_tie2.on_measurement(0, 30u, 96.0f);
+        cal_tie2.on_measurement(1, 30u, 128.0f);
+        cal_tie2.on_measurement(2, 30u, 128.0f);
+        cal_tie2.on_measurement(3, 30u, 96.0f); // now 2x 32.0 vs 2x 42.67 -> tie prefers lower 32.0!
+        check(std::fabs(cal_tie2.line_h - 32.0f) < 0.01f,
+              "R3 R2-P2-02: 2-vs-2 cluster tie prefers lower non-wrapped height (32.0px)");
+    }
+}
+
 } // namespace
 
 int main() try {
@@ -2866,7 +3052,8 @@ int main() try {
     test_22_v014_p4_menu_redesign_sizes_focus_and_reset_all();
     test_23_v014_p5_avoidance_hysteresis_and_animations();
     test_24_v014_r2_review_fixes();
-    std::cout << "PASS all v0.14.0-dev R2 dialogue, Issue #6 locale filter, NPC multi-speaker colors, Phase 4 menu redesign, Phase 5 hysteresis & animations, R2 review fixes, story matrix, standalone bar, menu, strict weak ordering & liveness tests\n";
+    test_25_v014_r3_review_fixes();
+    std::cout << "PASS all v0.14.0-dev R3 dialogue, Issue #6 locale filter, NPC multi-speaker colors, Phase 4 menu redesign, Phase 5 hysteresis & animations, R2+R3 review fixes, story matrix, standalone bar, menu, strict weak ordering & liveness tests\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

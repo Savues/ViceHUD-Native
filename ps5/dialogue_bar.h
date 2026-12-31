@@ -999,6 +999,12 @@ struct MenuLineHeightCalibrator {
         }
     }
 
+    static bool is_consistent_pair(float a, float b) noexcept {
+        const float lo = std::min(a, b);
+        const float hi = std::max(a, b);
+        return (hi - lo) <= std::max(2.5f, lo * 0.08f);
+    }
+
     bool on_measurement(int blk, uint32_t measured_seq, float measured_h) noexcept {
         if (blk < 0 || blk >= kMaxProbes || !probes[blk].active) return false;
         if (measured_seq != probes[blk].html_seq) return false;
@@ -1028,18 +1034,47 @@ struct MenuLineHeightCalibrator {
             ++sample_count;
         }
 
+        // Sample consistency & clustering (R2-P2-02):
+        // Require >= 2 mutually consistent blocks (spread <= max(2.5px, 8%)) before adopting any change so an
+        // in-band wrapped outlier (e.g. 128px/3 = 42.67px alongside clean 96px/3 = 32.0px) NEVER contaminates line_h!
+        // On cluster-size ties, prefer the lower-height cluster because wrapping can only inflate height.
+        // Finalize only once >= 3 distinct blocks have been measured with a consistent cluster of size >= 2.
+        if (sample_count < 2) {
+            return false;
+        }
+
         float sorted[kMaxSamples]{};
         for (int i = 0; i < sample_count; ++i) sorted[i] = samples[i];
         std::sort(sorted, sorted + sample_count);
-        const float median = (sample_count % 2 == 1)
-            ? sorted[sample_count / 2]
-            : 0.5f * (sorted[sample_count / 2 - 1] + sorted[sample_count / 2]);
 
-        if (sample_count >= 2) {
+        int best_i = 0;
+        int best_len = 1;
+        for (int i = 0; i < sample_count; ++i) {
+            int j = i;
+            while (j + 1 < sample_count && is_consistent_pair(sorted[i], sorted[j + 1])) {
+                ++j;
+            }
+            const int len = j - i + 1;
+            if (len > best_len) {
+                best_len = len;
+                best_i = i;
+            }
+        }
+
+        if (best_len < 2) {
+            // Two samples disagree sharply (e.g. 32.0px vs 42.67px): do NOT average and do NOT finalize!
+            return false;
+        }
+
+        const float cluster_med = (best_len % 2 == 1)
+            ? sorted[best_i + best_len / 2]
+            : 0.5f * (sorted[best_i + best_len / 2 - 1] + sorted[best_i + best_len / 2]);
+
+        if (sample_count >= 3) {
             finalized = true;
         }
         const float prev = line_h;
-        line_h = median;
+        line_h = cluster_med;
         return (std::fabs(line_h - prev) > 0.75f);
     }
 };

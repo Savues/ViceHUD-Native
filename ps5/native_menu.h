@@ -999,25 +999,26 @@ public:
             return out;
         }
 
-        // Switch tabs on L1 / R1 (strictly blocked inside submenu!)
-        if (submenu_ == 0 && (eff_pressed & VH_BTN_L1)) {
-            tab_ = (tab_ + kTabCount - 1) % kTabCount;
+        // Switch tabs on L1 / R1 (strictly blocked inside submenu!).
+        // Exclusive frame action (R2-P2-01): terminate current frame immediately and release-gate
+        // any concurrently held action/navigation keys (e.g. R1 + CROSS) so they NEVER leak onto row 0 of the new tab.
+        if (submenu_ == 0 && (eff_pressed & (VH_BTN_L1 | VH_BTN_R1))) {
+            if (eff_pressed & VH_BTN_L1) {
+                tab_ = (tab_ + kTabCount - 1) % kTabCount;
+            } else {
+                tab_ = (tab_ + 1) % kTabCount;
+            }
             row_ = 0;
             scroll_ = 0;
             repeat_btn_ = 0;
             repeat_next_ms_ = 0;
             reset_all_confirm_until_ms_ = 0;
+            wait_release_mask_ |= (btns & (VH_BTN_L1 | VH_BTN_R1 | VH_BTN_CROSS | VH_BTN_UP |
+                                           VH_BTN_DOWN | VH_BTN_LEFT | VH_BTN_RIGHT | VH_BTN_SQUARE));
             clear_toast();
-            dirty_ = true;
-        } else if (submenu_ == 0 && (eff_pressed & VH_BTN_R1)) {
-            tab_ = (tab_ + 1) % kTabCount;
-            row_ = 0;
-            scroll_ = 0;
-            repeat_btn_ = 0;
-            repeat_next_ms_ = 0;
-            reset_all_confirm_until_ms_ = 0;
-            clear_toast();
-            dirty_ = true;
+            dirty_ = false;
+            out.need_render = true;
+            return out;
         }
 
         // Cancel armed 2-step Reset All confirmation BEFORE checking CROSS (R1 P1-01):

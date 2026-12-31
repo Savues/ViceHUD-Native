@@ -4363,7 +4363,7 @@ BottomCueParts make_bottom_cue(int prio,
         out.formatted = std::string("~HC_0x") + (rs.is_radio_role ? kColorDispatch : kColorPolice) +
                         "~" + rs.tag + ":~s~ " + txt.primary;
         out.display_key = vicehud_dialogue::make_dialogue_display_key(
-            lang_mode, effective_bilingual, out.formatted, cue.text, cue.original, sec_safe);
+            txt, effective_bilingual, out.formatted, sec_safe);
         return out;
     }
     if (prio == 1) {
@@ -4373,7 +4373,7 @@ BottomCueParts make_bottom_cue(int prio,
         out.tag_hex = pal.hex_color;
         out.formatted = std::string("~HC_0x") + pal.native_hc_hash + "~" + role + ":~s~ " + txt.primary;
         out.display_key = vicehud_dialogue::make_dialogue_display_key(
-            lang_mode, effective_bilingual, out.formatted, cue.text, cue.original, sec_safe);
+            txt, effective_bilingual, out.formatted, sec_safe);
         return out;
     }
     std::string role = cue.role.empty() ? g_lang.tag_radio : cue.role;
@@ -4381,7 +4381,7 @@ BottomCueParts make_bottom_cue(int prio,
     out.tag_hex = "#FCD34D";
     out.formatted = std::string("~HC_0x") + kColorRadio + "~" + role + ":~s~ " + txt.primary;
     out.display_key = vicehud_dialogue::make_dialogue_display_key(
-        lang_mode, effective_bilingual, out.formatted, cue.text, cue.original, sec_safe);
+        txt, effective_bilingual, out.formatted, sec_safe);
     return out;
 }
 
