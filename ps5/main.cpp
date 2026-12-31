@@ -3389,10 +3389,11 @@ public:
         pill_sample_next_ms_ = now + 2800ULL;
     }
 
-    // Multi-block, wrap-resistant live Scaleform menu row height self-calibration (R1 P1-03 + P2-01):
+    // Multi-block, wrap-resistant live Scaleform menu row height self-calibration (R1 P1-03 + P2-01 + R3-P2-01):
     // polls all eligible 2-row non-peek menu blocks, clears stale probes if html_seq advanced before measurement,
-    // rejects wrapped 4-line blocks without finalizing, and takes the median across clean blocks.
-    bool poll_menu_calibration() {
+    // rejects wrapped 4-line blocks without finalizing, waits bounded time for remaining active probes before
+    // finalizing, and takes the median across clean blocks.
+    bool poll_menu_calibration(uint64_t now) {
         if (!installed || !menu_mode_ || menu_cal_.finalized) {
             return false;
         }
@@ -3418,9 +3419,12 @@ public:
             }
             s.measured_seq = mseq;
             s.measured_h = mh;
-            if (menu_cal_.on_measurement(blk, mseq, mh)) {
+            if (menu_cal_.on_measurement(blk, mseq, mh, now)) {
                 updated = true;
             }
+        }
+        if (menu_cal_.tick_pending_wait(now)) {
+            updated = true;
         }
         return updated;
     }
@@ -3688,7 +3692,7 @@ public:
             }
             if (!menu_cal_.finalized) {
                 menu_cal_.register_block(blk, slot_id, shadow_mb_.texts[slot_id].html_seq,
-                                         (rcnt == 2 && !has_peek), body.size());
+                                         (rcnt == 2 && !has_peek), body.size(), now);
             }
         }
 
@@ -5217,7 +5221,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                 } else if (menu.is_open() && card.needs_preview_tick(now)) {
                     card.advance_preview_pill(now);
                     card.render_menu_frame(menu.build_view(cfg, g_lang, supports_bg), now);
-                } else if (menu.is_open() && card.poll_menu_calibration()) {
+                } else if (menu.is_open() && card.poll_menu_calibration(now)) {
                     card.render_menu_frame(menu.build_view(cfg, g_lang, supports_bg), now);
                 }
                 if (menu.is_open()) {
@@ -5935,7 +5939,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
         }
         const auto sched = vicehud_bar::evaluate_bottom_schedule(
             std::move(sched_in), own_bar, static_cast<size_t>(cfg.npc_max_lines),
-            cur_bottom_alive, block_dialogue_for_story, now);
+            cur_bottom_alive, block_dialogue_for_story, now, use_standalone_bar);
 
         std::vector<const Candidate*> picked;
         picked.reserve(sched.picked_indices.size());

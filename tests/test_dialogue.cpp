@@ -3007,8 +3007,11 @@ void test_25_v014_r3_review_fixes() {
         cal_tie.on_measurement(2, 20u, 96.0f);
         check(!cal_tie.finalized, "R3 R2-P2-02: inconsistent 1+1 pair waits");
         cal_tie.on_measurement(3, 20u, 96.0f);
+        // R3-P2-01: Block 1 is still pending, so calibrator waits instead of finalizing early!
+        check(!cal_tie.finalized, "R3-P2-01: 3rd sample with pending block 1 waits before finalizing");
+        cal_tie.on_measurement(1, 20u, 128.0f);
         check(cal_tie.finalized && std::fabs(cal_tie.line_h - 32.0f) < 0.01f,
-              "R3 R2-P2-02: clean cluster {32, 32} wins at 3 samples");
+              "R3 R2-P2-02 + R3-P2-01: clean cluster {32, 32} wins once all pending blocks return");
         // Even if all 4 arrive with 2 wrapped first then 2 clean (simulate fresh calibrator with 4 samples):
         MenuLineHeightCalibrator cal_tie2;
         cal_tie2.reset(MenuSizePreset::Standard, false);
@@ -3020,8 +3023,238 @@ void test_25_v014_r3_review_fixes() {
         cal_tie2.on_measurement(1, 30u, 128.0f);
         cal_tie2.on_measurement(2, 30u, 128.0f);
         cal_tie2.on_measurement(3, 30u, 96.0f); // now 2x 32.0 vs 2x 42.67 -> tie prefers lower 32.0!
-        check(std::fabs(cal_tie2.line_h - 32.0f) < 0.01f,
+        check(cal_tie2.finalized && std::fabs(cal_tie2.line_h - 32.0f) < 0.01f,
               "R3 R2-P2-02: 2-vs-2 cluster tie prefers lower non-wrapped height (32.0px)");
+    }
+}
+
+void test_26_v014_r5_review_fixes() {
+    using namespace vicehud_bar;
+    using namespace vicehud_dialogue;
+    // 1. R4-P2-01: Long-text dual-line protection separates visual display length from markup/tag length and buffer cap
+    {
+        auto make_npc_cand = [](size_t idx, int prio, float gain, uint16_t slot,
+                                const std::string& tag, const std::string& body) {
+            BottomScheduleCandidate c{};
+            c.prio = prio;
+            c.sub_prio = 0;
+            c.gain = gain;
+            c.slot = slot;
+            c.rem_ms = 3000u;
+            c.asset = "audio_test_" + std::to_string(idx);
+            c.formatted = std::string("~HC_0x30a77f66~") + tag + ":~s~ " + body;
+            c.display_key = make_dialogue_display_key(DialogueLangMode::Translated, false, c.formatted, body, "", false);
+            c.user_index = idx;
+            return c;
+        };
+
+        // Exact R4-P2-01 repro: 35 CJK chars (105 UTF-8 bytes) — previously 131B ("路人") passed while 137B ("帮派成员") dropped line 2!
+        std::string body_35_cjk;
+        for (int i = 0; i < 35; ++i) body_35_cjk += "汉";
+        check(body_35_cjk.size() == 105u, "R4-P2-01 setup: 35 CJK chars == 105 UTF-8 bytes");
+        check(measure_subtitle_visual_cells(body_35_cjk) == 70u, "R4-P2-01: 35 CJK chars == 70 visual cells");
+
+        const char* tags[] = {"路人", "帮派成员", "军事守卫", "NPC", "Gang Member", "Military Guard"};
+        for (const char* tag : tags) {
+            auto c0 = make_npc_cand(0, 2, 0.80f, 1, tag, body_35_cjk);
+            auto c1 = make_npc_cand(1, 2, 0.70f, 2, "警员", "别动！");
+            auto res = evaluate_bottom_schedule({c0, c1}, {}, 2u, false, false, 1000ULL, false);
+            check(res.picked_indices.size() == 2u,
+                  "R4-P2-01: 35-CJK-char line preserves 2nd subtitle regardless of CN/EN role tag length");
+        }
+
+        // English normal sentence (78 ASCII chars) with short vs long English tag must both keep 2nd line
+        const std::string body_78_en(78, 'a');
+        for (const char* tag : {"NPC", "Gang Member", "Military Guard"}) {
+            auto c0 = make_npc_cand(0, 2, 0.80f, 1, tag, body_78_en);
+            auto c1 = make_npc_cand(1, 2, 0.70f, 2, "Officer", "Hold it right there!");
+            auto res = evaluate_bottom_schedule({c0, c1}, {}, 2u, false, false, 1000ULL, false);
+            check(res.picked_indices.size() == 2u,
+                  "R4-P2-01: 78-char English line preserves 2nd subtitle even with Military Guard tag");
+        }
+
+        // Truly long CJK body (45 CJK chars = 90 cells >= 84) & long English body (90 ASCII chars = 90 cells >= 84) still drop 2nd line
+        std::string body_45_cjk;
+        for (int i = 0; i < 45; ++i) body_45_cjk += "汉";
+        {
+            auto c0 = make_npc_cand(0, 2, 0.80f, 1, "路人", body_45_cjk);
+            auto c1 = make_npc_cand(1, 2, 0.70f, 2, "路人", "短句");
+            auto res = evaluate_bottom_schedule({c0, c1}, {}, 2u, false, false, 1000ULL, false);
+            check(res.picked_indices.size() == 1u,
+                  "R4-P2-01: genuinely long 45-CJK-char line still suppresses 2nd line");
+        }
+        {
+            const std::string body_90_en(90, 'x');
+            auto c0 = make_npc_cand(0, 2, 0.80f, 1, "NPC", body_90_en);
+            auto c1 = make_npc_cand(1, 2, 0.70f, 2, "NPC", "Short");
+            auto res = evaluate_bottom_schedule({c0, c1}, {}, 2u, false, false, 1000ULL, false);
+            check(res.picked_indices.size() == 1u,
+                  "R4-P2-01: genuinely long 90-char English line still suppresses 2nd line");
+        }
+
+        // Lower-priority suppression (prio 1 Officer + prio 2 NPC): 25 CJK chars allows NPC even with Military Guard tag; 32 CJK chars suppresses
+        std::string body_25_cjk, body_32_cjk;
+        for (int i = 0; i < 25; ++i) body_25_cjk += "警";
+        for (int i = 0; i < 32; ++i) body_32_cjk += "警";
+        {
+            auto p0 = make_npc_cand(0, 1, 0.80f, 1, "Military Guard", body_25_cjk);
+            auto n1 = make_npc_cand(1, 2, 0.70f, 2, "帮派成员", "快跑！");
+            auto res = evaluate_bottom_schedule({p0, n1}, {}, 2u, false, false, 1000ULL, false);
+            check(res.picked_indices.size() == 2u,
+                  "R4-P2-01: 25-CJK-char prio-1 line with long tag still allows prio-2 line");
+        }
+        {
+            auto p0 = make_npc_cand(0, 1, 0.80f, 1, "警员", body_32_cjk);
+            auto n1 = make_npc_cand(1, 2, 0.70f, 2, "路人", "快跑！");
+            auto res = evaluate_bottom_schedule({p0, n1}, {}, 2u, false, false, 1000ULL, false);
+            check(res.picked_indices.size() == 1u,
+                  "R4-P2-01: 32-CJK-char prio-1 line suppresses lower-priority prio-2 line");
+        }
+
+        // Absurdly huge custom lang.ini tag still triggers total visual ceiling safety guard
+        std::string huge_tag;
+        for (int i = 0; i < 50; ++i) huge_tag += "标";
+        {
+            auto c0 = make_npc_cand(0, 2, 0.80f, 1, huge_tag, "普通短句");
+            auto c1 = make_npc_cand(1, 2, 0.70f, 2, "路人", "第二句");
+            auto res = evaluate_bottom_schedule({c0, c1}, {}, 2u, false, false, 1000ULL, false);
+            check(res.picked_indices.size() == 1u,
+                  "R4-P2-01: absurdly huge custom tag triggers total visual safety guard");
+        }
+
+        // Native wire buffer capacity guard (<= 480 B) vs Standalone 4K bar (independent 640 B GFx slots)
+        {
+            auto c0 = make_npc_cand(0, 2, 0.90f, 1, "帮派成员", "短句第一行");
+            const std::string giant_second(440, 'z'); // c0 (~48B) + "~n~" (3B) + c1 (~468B) > 480B!
+            auto c1_big = make_npc_cand(1, 2, 0.80f, 2, "NPC", giant_second);
+            auto c2_fit = make_npc_cand(2, 2, 0.70f, 3, "警员", "这条能放进原生缓冲区");
+
+            auto res_native = evaluate_bottom_schedule({c0, c1_big, c2_fit}, {}, 2u, false, false, 1000ULL, false);
+            check(res_native.picked_indices.size() == 2u && res_native.picked_indices[1] == 2u &&
+                  res_native.desired_native.size() <= kNativeCombinedMaxBytes,
+                  "R4-P2-01: native bar skips oversized 2nd line that would overflow 480B wire cap and picks fitting fallback");
+
+            auto res_standalone = evaluate_bottom_schedule({c0, c1_big, c2_fit}, {}, 2u, false, false, 1000ULL, true);
+            check(res_standalone.picked_indices.size() == 2u && res_standalone.picked_indices[1] == 1u,
+                  "R4-P2-01: standalone 4K bar uses independent per-line slots and is not constrained by native combined wire cap");
+        }
+
+        // Markup stripping preserves literal '~' in dialogue text while stripping ~HC_0x...~ and ~s~
+        // "NPC: ~50 bucks" = 14 visible ASCII chars; body "~50 bucks" = 9 visible ASCII chars
+        check(measure_subtitle_visual_cells("~HC_0x30a77f66~NPC:~s~ ~50 bucks") == 14u &&
+              measure_subtitle_visual_cells(extract_subtitle_body_view("~HC_0x30a77f66~NPC:~s~ ~50 bucks")) == 9u,
+              "R4-P2-01: strips ~HC_0x...~ and ~s~ control tokens while preserving literal '~50 bucks'");
+    }
+
+    // 2. R3-P2-01: Cross-frame out-of-order calibration & bounded pending probe wait
+    {
+        // Exact R3-P2-01 repro: real L=32px, blocks = {128, 128, 96, 96}; Frame 1 returns 128, 128, 96; Frame 2 returns 96
+        MenuLineHeightCalibrator cal;
+        cal.reset(MenuSizePreset::Standard, false);
+        cal.register_block(0, 1, 10u, true, 120u, 1000ULL);
+        cal.register_block(1, 2, 10u, true, 120u, 1000ULL);
+        cal.register_block(2, 11, 10u, true, 64u, 1000ULL);
+        cal.register_block(3, 15, 10u, true, 64u, 1000ULL);
+
+        // Frame 1 (t=1020): blocks 0, 1, 2 return (128, 128, 96); block 3 still pending!
+        cal.on_measurement(0, 10u, 128.0f, 1020ULL);
+        cal.on_measurement(1, 10u, 128.0f, 1020ULL);
+        cal.on_measurement(2, 10u, 96.0f, 1020ULL);
+        cal.tick_pending_wait(1020ULL);
+        check(!cal.finalized,
+              "R3-P2-01: MUST NOT finalize after Frame 1 (128,128,96) while block 3 probe is still pending");
+
+        // Frame 2 (t=1040): block 3 returns 96 -> 2-vs-2 tie prefers lower 32.0px and finalizes cleanly!
+        const bool changed = cal.on_measurement(3, 10u, 96.0f, 1040ULL);
+        check(changed && cal.finalized && std::fabs(cal.line_h - 32.0f) < 0.01f,
+              "R3-P2-01: Frame 2 4th sample (96px) resolves exact 32.0px and finalizes");
+
+        // Exhaustive all 24 (4!) cross-frame out-of-order arrival permutations for {128, 128, 96, 96}
+        const float heights[4] = {128.0f, 128.0f, 96.0f, 96.0f};
+        int perm[4] = {0, 1, 2, 3};
+        int perm_cnt = 0;
+        do {
+            MenuLineHeightCalibrator pcal;
+            pcal.reset(MenuSizePreset::Standard, false);
+            for (int b = 0; b < 4; ++b) pcal.register_block(b, 1 + b, 50u, true, 80u, 2000ULL);
+            // Frame 1 delivers first 3 in permutation order
+            for (int k = 0; k < 3; ++k) pcal.on_measurement(perm[k], 50u, heights[perm[k]], 2020ULL);
+            pcal.tick_pending_wait(2020ULL);
+            check(!pcal.finalized, "R3-P2-01 perm: never finalizes early while 4th probe is pending");
+            // Frame 2 delivers 4th
+            pcal.on_measurement(perm[3], 50u, heights[perm[3]], 2040ULL);
+            check(pcal.finalized && std::fabs(pcal.line_h - 32.0f) < 0.01f,
+                  "R3-P2-01 perm: every cross-frame permutation of {128,128,96,96} finalizes at exact 32.0px");
+            ++perm_cnt;
+        } while (std::next_permutation(perm, perm + 4));
+        check(perm_cnt == 24, "R3-P2-01: verified all 24 cross-frame permutations");
+
+        // Bounded time wait: abnormal stalled 4th probe MUST NOT wait forever (even across repeated redraw re-registrations!)
+        {
+            MenuLineHeightCalibrator stall;
+            stall.reset(MenuSizePreset::Standard, false);
+            for (int b = 0; b < 4; ++b) stall.register_block(b, 1 + b, 70u, true, 80u, 5000ULL);
+            stall.on_measurement(0, 70u, 96.0f, 5020ULL);
+            stall.on_measurement(1, 70u, 96.0f, 5020ULL);
+            stall.on_measurement(2, 70u, 96.0f, 5020ULL);
+            check(!stall.finalized, "R3-P2-01 stall: initially waits for block 3");
+            // Periodic redraw re-registers identical pending block 3 -> MUST preserve original armed_ms!
+            stall.register_block(3, 4, 70u, true, 80u, 5120ULL);
+            stall.tick_pending_wait(5120ULL);
+            check(!stall.finalized, "R3-P2-01 stall: still waiting at 120ms (< 250ms)");
+            stall.register_block(3, 4, 70u, true, 80u, 5200ULL);
+            stall.tick_pending_wait(5200ULL);
+            check(!stall.finalized, "R3-P2-01 stall: still waiting at 200ms (< 250ms)");
+            // At 5260ms (>= 250ms since armed_ms=5000), stalled probe expires and calibration finalizes cleanly!
+            stall.tick_pending_wait(5260ULL);
+            check(stall.finalized && std::fabs(stall.line_h - 32.0f) < 0.01f && stall.active_probe_count() == 0,
+                  "R3-P2-01 stall: abnormal stalled probe expires after 250ms and finalizes cleanly at 32.0px");
+        }
+
+        // Bounded poll-count wait fallback when now_ms == 0
+        {
+            MenuLineHeightCalibrator poll_stall;
+            poll_stall.reset(MenuSizePreset::Standard, false);
+            for (int b = 0; b < 4; ++b) poll_stall.register_block(b, 1 + b, 80u, true, 80u, 0ULL);
+            poll_stall.on_measurement(0, 80u, 96.0f, 0ULL);
+            poll_stall.on_measurement(1, 80u, 96.0f, 0ULL);
+            poll_stall.on_measurement(2, 80u, 96.0f, 0ULL);
+            for (uint32_t p = 1; p < MenuLineHeightCalibrator::kPendingProbeMaxPolls; ++p) {
+                poll_stall.tick_pending_wait(0ULL);
+                check(!poll_stall.finalized, "R3-P2-01 poll-bound: waits before kPendingProbeMaxPolls");
+            }
+            poll_stall.tick_pending_wait(0ULL);
+            check(poll_stall.finalized && std::fabs(poll_stall.line_h - 32.0f) < 0.01f,
+                  "R3-P2-01 poll-bound: finalizes cleanly once kPendingProbeMaxPolls reached");
+        }
+
+        // Out-of-band wrap rejection on the final pending probe immediately finalizes the 3 clean samples
+        {
+            MenuLineHeightCalibrator rej;
+            rej.reset(MenuSizePreset::Standard, false);
+            for (int b = 0; b < 4; ++b) rej.register_block(b, 1 + b, 90u, true, 80u, 6000ULL);
+            rej.on_measurement(0, 90u, 96.0f, 6020ULL);
+            rej.on_measurement(1, 90u, 96.0f, 6020ULL);
+            rej.on_measurement(2, 90u, 96.0f, 6020ULL);
+            check(!rej.finalized, "R3-P2-01 reject-last: waits for block 3");
+            rej.on_measurement(3, 90u, 180.0f, 6040ULL); // out-of-band 60px rejected, pending drops to 0!
+            check(rej.finalized && std::fabs(rej.line_h - 32.0f) < 0.01f,
+                  "R3-P2-01 reject-last: rejecting last out-of-band probe finalizes 3 clean samples immediately");
+        }
+
+        // Invalidation of the last pending probe (e.g. slot changed/hidden) allows immediate finalization on tick
+        {
+            MenuLineHeightCalibrator inv;
+            inv.reset(MenuSizePreset::Standard, false);
+            for (int b = 0; b < 4; ++b) inv.register_block(b, 1 + b, 95u, true, 80u, 7000ULL);
+            inv.on_measurement(0, 95u, 96.0f, 7020ULL);
+            inv.on_measurement(1, 95u, 96.0f, 7020ULL);
+            inv.on_measurement(2, 95u, 96.0f, 7020ULL);
+            inv.invalidate_probe(3);
+            inv.tick_pending_wait(7030ULL);
+            check(inv.finalized && std::fabs(inv.line_h - 32.0f) < 0.01f,
+                  "R3-P2-01 invalidate-last: invalidating last pending probe allows immediate finalization");
+        }
     }
 }
 
@@ -3053,7 +3286,8 @@ int main() try {
     test_23_v014_p5_avoidance_hysteresis_and_animations();
     test_24_v014_r2_review_fixes();
     test_25_v014_r3_review_fixes();
-    std::cout << "PASS all v0.14.0-dev R3 dialogue, Issue #6 locale filter, NPC multi-speaker colors, Phase 4 menu redesign, Phase 5 hysteresis & animations, R2+R3 review fixes, story matrix, standalone bar, menu, strict weak ordering & liveness tests\n";
+    test_26_v014_r5_review_fixes();
+    std::cout << "PASS all v0.14.0-dev R5 dialogue, Issue #6 locale filter, NPC multi-speaker colors, Phase 4 menu redesign, Phase 5 hysteresis & animations, R2+R3+R5 review fixes, story matrix, standalone bar, menu, strict weak ordering & liveness tests\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

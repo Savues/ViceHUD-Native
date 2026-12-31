@@ -940,12 +940,15 @@ inline float calibrate_menu_line_height(float measured_2row_h,
     return cand;
 }
 
-// Multi-block, wrap-resistant, probe-recovery menu line-height calibrator (R1 P1-03 + P2-01).
+// Multi-block, wrap-resistant, probe-recovery menu line-height calibrator (R1 P1-03 + P2-01 + R2-P2-02 + R3-P2-01).
 // Tracks all visible non-peek 2-row blocks, refreshes probes immediately when html_seq changes (cursor move / tab switch),
-// rejects wrapped 4-line measurements without finalizing, and takes the median across clean blocks.
+// rejects wrapped 4-line measurements without finalizing, waits (bounded) for pending probes before finalizing so
+// cross-frame out-of-order returns cannot prematurely lock an inflated cluster, and takes the median across clean blocks.
 struct MenuLineHeightCalibrator {
     static constexpr int kMaxProbes = 5;
     static constexpr int kMaxSamples = 5;
+    static constexpr uint64_t kPendingProbeWaitMs = 250ULL;
+    static constexpr uint32_t kPendingProbeMaxPolls = 12u;
 
     struct Probe {
         bool active = false;
@@ -953,6 +956,7 @@ struct MenuLineHeightCalibrator {
         uint32_t html_seq = 0;
         uint32_t last_consumed_seq = 0;
         size_t text_bytes = 0;
+        uint64_t armed_ms = 0;
     };
 
     MenuSizePreset preset = MenuSizePreset::Standard;
@@ -963,6 +967,8 @@ struct MenuLineHeightCalibrator {
     float samples[kMaxSamples]{};
     int sample_slots[kMaxSamples]{};
     Probe probes[kMaxProbes]{};
+    uint64_t ready_since_ms = 0;
+    uint32_t ready_polls = 0;
 
     void reset(MenuSizePreset p, bool wide) noexcept {
         preset = p;
@@ -970,32 +976,57 @@ struct MenuLineHeightCalibrator {
         line_h = estimate_menu_line_height(p, wide);
         finalized = false;
         sample_count = 0;
+        ready_since_ms = 0;
+        ready_polls = 0;
         for (int i = 0; i < kMaxProbes; ++i) probes[i] = {};
     }
 
+    int active_probe_count() const noexcept {
+        int cnt = 0;
+        for (int i = 0; i < kMaxProbes; ++i) {
+            if (probes[i].active) ++cnt;
+        }
+        return cnt;
+    }
+
     void register_block(int blk, int slot_id, uint32_t html_seq,
-                        bool eligible_2row_non_peek, size_t text_bytes = 0) noexcept {
+                        bool eligible_2row_non_peek, size_t text_bytes = 0,
+                        uint64_t now_ms = 0ULL) noexcept {
         if (blk < 0 || blk >= kMaxProbes) return;
         if (!eligible_2row_non_peek) {
             probes[blk].active = false;
             probes[blk].slot_id = -1;
             probes[blk].html_seq = 0;
+            probes[blk].armed_ms = 0;
             return;
         }
         // Skip redundant re-arming if this exact (slot_id, html_seq) was already measured and consumed
         if (probes[blk].slot_id == slot_id && html_seq != 0u && probes[blk].last_consumed_seq == html_seq) {
             return;
         }
+        // Preserve original armed_ms if the exact same pending probe is re-registered across redraws
+        // so periodic preview redraws can never extend a stalled probe's deadline indefinitely.
+        if (probes[blk].active && probes[blk].slot_id == slot_id && probes[blk].html_seq == html_seq) {
+            probes[blk].text_bytes = text_bytes;
+            if (probes[blk].armed_ms == 0ULL && now_ms > 0ULL) {
+                probes[blk].armed_ms = now_ms;
+            }
+            return;
+        }
         probes[blk].active = true;
         probes[blk].slot_id = slot_id;
         probes[blk].html_seq = html_seq;
         probes[blk].text_bytes = text_bytes;
+        probes[blk].armed_ms = now_ms;
+        ready_since_ms = 0;
+        ready_polls = 0;
     }
 
     void invalidate_probe(int blk) noexcept {
         if (blk >= 0 && blk < kMaxProbes) {
             probes[blk].active = false;
             probes[blk].html_seq = 0;
+            probes[blk].armed_ms = 0;
         }
     }
 
@@ -1005,18 +1036,94 @@ struct MenuLineHeightCalibrator {
         return (hi - lo) <= std::max(2.5f, lo * 0.08f);
     }
 
-    bool on_measurement(int blk, uint32_t measured_seq, float measured_h) noexcept {
+    bool compute_best_cluster(float& out_med, int& out_best_len) const noexcept {
+        if (sample_count < 2) {
+            out_best_len = sample_count;
+            return false;
+        }
+        float sorted[kMaxSamples]{};
+        for (int i = 0; i < sample_count; ++i) sorted[i] = samples[i];
+        std::sort(sorted, sorted + sample_count);
+
+        int best_i = 0;
+        int best_len = 1;
+        for (int i = 0; i < sample_count; ++i) {
+            int j = i;
+            while (j + 1 < sample_count && is_consistent_pair(sorted[i], sorted[j + 1])) {
+                ++j;
+            }
+            const int len = j - i + 1;
+            // Strict '>' preserves the lower-height cluster on size ties because wrapping can only inflate height.
+            if (len > best_len) {
+                best_len = len;
+                best_i = i;
+            }
+        }
+        out_best_len = best_len;
+        if (best_len < 2) return false;
+
+        out_med = (best_len % 2 == 1)
+            ? sorted[best_i + best_len / 2]
+            : 0.5f * (sorted[best_i + best_len / 2 - 1] + sorted[best_i + best_len / 2]);
+        return true;
+    }
+
+    bool evaluate_after_state_change(uint64_t now_ms, bool force_finalize) noexcept {
+        if (finalized) return false;
+        float cluster_med = line_h;
+        int best_len = 0;
+        if (!compute_best_cluster(cluster_med, best_len)) {
+            return false;
+        }
+
+        const int pending = active_probe_count();
+        const bool can_finalize = (sample_count >= 3) && (pending == 0 || force_finalize);
+        if (can_finalize) {
+            for (int i = 0; i < kMaxProbes; ++i) {
+                probes[i].active = false;
+                probes[i].armed_ms = 0;
+            }
+            ready_since_ms = 0;
+            ready_polls = 0;
+            finalized = true;
+            const float prev = line_h;
+            line_h = cluster_med;
+            return (std::fabs(line_h - prev) > 0.75f);
+        }
+
+        // Start bounded wait clock once >= 3 samples already have a valid cluster while other probes remain in flight.
+        if (sample_count >= 3 && pending > 0 && ready_since_ms == 0ULL && now_ms > 0ULL) {
+            ready_since_ms = now_ms;
+        }
+
+        // While other probes are still pending, only adopt a tentative update if ALL collected samples agree
+        // (zero disagreement). Contested clusters (e.g. {42.67, 42.67, 32.0} with a 4th probe still in flight)
+        // stay unfinalized and wait for pending probes or bounded timeout (R3-P2-01).
+        if (pending == 0 || best_len == sample_count) {
+            const float prev = line_h;
+            line_h = cluster_med;
+            return (std::fabs(line_h - prev) > 0.75f);
+        }
+        return false;
+    }
+
+    bool on_measurement(int blk, uint32_t measured_seq, float measured_h,
+                        uint64_t now_ms = 0ULL) noexcept {
         if (blk < 0 || blk >= kMaxProbes || !probes[blk].active) return false;
         if (measured_seq != probes[blk].html_seq) return false;
         const int slot_id = probes[blk].slot_id;
         probes[blk].active = false;
+        probes[blk].armed_ms = 0;
         probes[blk].last_consumed_seq = measured_seq;
 
-        if (!vicehud_lyric::is_valid_measured_height(measured_h)) return false;
+        if (!vicehud_lyric::is_valid_measured_height(measured_h)) {
+            // Even when rejecting the last pending probe, allow any already-ready >=3-sample cluster to finalize!
+            return evaluate_after_state_change(now_ms, false);
+        }
         const float cand = measured_h / 3.0f;
         if (!is_acceptable_menu_line_height(cand, preset, wide_menu)) {
-            // Wrapped 4-line block or invalid reading: reject cleanly and keep listening on other blocks/pages!
-            return false;
+            // Wrapped 4-line block or invalid reading: reject cleanly; finalize if no pending probes remain and >=3 valid samples exist.
+            return evaluate_after_state_change(now_ms, false);
         }
 
         int existing = -1;
@@ -1034,48 +1141,51 @@ struct MenuLineHeightCalibrator {
             ++sample_count;
         }
 
-        // Sample consistency & clustering (R2-P2-02):
-        // Require >= 2 mutually consistent blocks (spread <= max(2.5px, 8%)) before adopting any change so an
-        // in-band wrapped outlier (e.g. 128px/3 = 42.67px alongside clean 96px/3 = 32.0px) NEVER contaminates line_h!
-        // On cluster-size ties, prefer the lower-height cluster because wrapping can only inflate height.
-        // Finalize only once >= 3 distinct blocks have been measured with a consistent cluster of size >= 2.
-        if (sample_count < 2) {
-            return false;
-        }
+        return evaluate_after_state_change(now_ms, false);
+    }
 
-        float sorted[kMaxSamples]{};
-        for (int i = 0; i < sample_count; ++i) sorted[i] = samples[i];
-        std::sort(sorted, sorted + sample_count);
+    // Bounded wait tick (called once per menu poll pass after checking ready measurements, R3-P2-01).
+    // Prevents abnormal/stalled probes from blocking finalization indefinitely while giving normal
+    // cross-frame Scaleform measurements up to kPendingProbeWaitMs (250 ms) / kPendingProbeMaxPolls (12 ticks).
+    bool tick_pending_wait(uint64_t now_ms = 0ULL) noexcept {
+        if (finalized) return false;
 
-        int best_i = 0;
-        int best_len = 1;
-        for (int i = 0; i < sample_count; ++i) {
-            int j = i;
-            while (j + 1 < sample_count && is_consistent_pair(sorted[i], sorted[j + 1])) {
-                ++j;
-            }
-            const int len = j - i + 1;
-            if (len > best_len) {
-                best_len = len;
-                best_i = i;
+        // 1. Expire any individually stalled probe whose armed deadline has elapsed
+        if (now_ms > 0ULL) {
+            for (int i = 0; i < kMaxProbes; ++i) {
+                if (probes[i].active && probes[i].armed_ms > 0ULL &&
+                    now_ms >= probes[i].armed_ms &&
+                    (now_ms - probes[i].armed_ms) >= kPendingProbeWaitMs) {
+                    probes[i].active = false;
+                    probes[i].html_seq = 0;
+                    probes[i].armed_ms = 0;
+                }
             }
         }
 
-        if (best_len < 2) {
-            // Two samples disagree sharply (e.g. 32.0px vs 42.67px): do NOT average and do NOT finalize!
+        float cluster_med = 0.0f;
+        int best_len = 0;
+        if (sample_count < 3 || !compute_best_cluster(cluster_med, best_len)) {
             return false;
         }
 
-        const float cluster_med = (best_len % 2 == 1)
-            ? sorted[best_i + best_len / 2]
-            : 0.5f * (sorted[best_i + best_len / 2 - 1] + sorted[best_i + best_len / 2]);
-
-        if (sample_count >= 3) {
-            finalized = true;
+        const int pending = active_probe_count();
+        if (pending == 0) {
+            return evaluate_after_state_change(now_ms, true);
         }
-        const float prev = line_h;
-        line_h = cluster_med;
-        return (std::fabs(line_h - prev) > 0.75f);
+
+        ++ready_polls;
+        if (ready_since_ms == 0ULL && now_ms > 0ULL) {
+            ready_since_ms = now_ms;
+        }
+        const bool time_expired = (now_ms > 0ULL && ready_since_ms > 0ULL &&
+                                   now_ms >= ready_since_ms &&
+                                   (now_ms - ready_since_ms) >= kPendingProbeWaitMs);
+        const bool polls_expired = (ready_polls >= kPendingProbeMaxPolls);
+        if (time_expired || polls_expired) {
+            return evaluate_after_state_change(now_ms, true);
+        }
+        return false;
     }
 };
 
@@ -1344,12 +1454,103 @@ inline bool bottom_candidate_before(const BottomScheduleCandidate& a,
     return a.rem_ms > b.rem_ms;
 }
 
+// Visual display width & native wire buffer helpers for dual-line subtitle scheduling (R4-P2-01).
+// Separates visible display length (excluding ~HC_0x...~ / ~s~ markup and speaker-tag length drift)
+// from the underlying sub_stub native UTF-8 mailbox capacity (<= 500 B, submit cap 490 B).
+inline constexpr size_t kLongBodyLowerPrioCells  = 60u;  // ~30 CJK chars or ~60 Latin chars
+inline constexpr size_t kLongTotalLowerPrioCells = 80u;  // includes 20-cell speaker-tag headroom (covers Military Guard: 16)
+inline constexpr size_t kLongBodySingleLineCells = 84u;  // ~42 CJK chars or ~84 Latin chars
+inline constexpr size_t kLongTotalSingleLineCells = 104u; // includes 20-cell speaker-tag headroom (covers Military Guard: 16)
+inline constexpr size_t kNativeCombinedMaxBytes  = 480u; // safe margin under sub_stub 500 B / submit 490 B
+
+inline bool is_wide_visual_codepoint(uint32_t cp) noexcept {
+    return (cp >= 0x1100u && cp <= 0x115Fu) ||
+           (cp >= 0x2E80u && cp <= 0x303Eu) ||
+           (cp >= 0x3040u && cp <= 0xA4CFu) ||
+           (cp >= 0xAC00u && cp <= 0xD7A3u) ||
+           (cp >= 0xF900u && cp <= 0xFAFFu) ||
+           (cp >= 0xFE10u && cp <= 0xFE6Fu) ||
+           (cp >= 0xFF01u && cp <= 0xFF60u) ||
+           (cp >= 0xFFE0u && cp <= 0xFFE6u) ||
+           (cp >= 0x20000u);
+}
+
+// Measures visible East-Asian half-width cells (wide/CJK = 2, narrow/Latin = 1),
+// stripping GTA/Scaleform ~...~ control tokens (bounded <= 24 bytes so literal '~' in dialogue is preserved).
+inline size_t measure_subtitle_visual_cells(std::string_view s) noexcept {
+    size_t cells = 0;
+    size_t i = 0;
+    const size_t n = s.size();
+    while (i < n) {
+        const unsigned char c0 = static_cast<unsigned char>(s[i]);
+        if (c0 == '~') {
+            const size_t limit = std::min(n, i + 25u);
+            size_t close = i + 1u;
+            bool token_ok = (close < limit);
+            while (close < limit && s[close] != '~') {
+                const unsigned char tc = static_cast<unsigned char>(s[close]);
+                if (!((tc >= 'a' && tc <= 'z') || (tc >= 'A' && tc <= 'Z') ||
+                      (tc >= '0' && tc <= '9') || tc == '_')) {
+                    token_ok = false;
+                    break;
+                }
+                ++close;
+            }
+            if (token_ok && close < limit && s[close] == '~' && close > i + 1u) {
+                i = close + 1u;
+                continue;
+            }
+        }
+        uint32_t cp = c0;
+        size_t adv = 1u;
+        if (c0 < 0x80u) {
+            cp = c0;
+            adv = 1u;
+        } else if ((c0 & 0xE0u) == 0xC0u && i + 1u < n &&
+                   (static_cast<unsigned char>(s[i + 1u]) & 0xC0u) == 0x80u) {
+            cp = ((static_cast<uint32_t>(c0 & 0x1Fu) << 6) |
+                  static_cast<uint32_t>(static_cast<unsigned char>(s[i + 1u]) & 0x3Fu));
+            adv = 2u;
+        } else if ((c0 & 0xF0u) == 0xE0u && i + 2u < n &&
+                   (static_cast<unsigned char>(s[i + 1u]) & 0xC0u) == 0x80u &&
+                   (static_cast<unsigned char>(s[i + 2u]) & 0xC0u) == 0x80u) {
+            cp = ((static_cast<uint32_t>(c0 & 0x0Fu) << 12) |
+                  (static_cast<uint32_t>(static_cast<unsigned char>(s[i + 1u]) & 0x3Fu) << 6) |
+                  static_cast<uint32_t>(static_cast<unsigned char>(s[i + 2u]) & 0x3Fu));
+            adv = 3u;
+        } else if ((c0 & 0xF8u) == 0xF0u && i + 3u < n &&
+                   (static_cast<unsigned char>(s[i + 1u]) & 0xC0u) == 0x80u &&
+                   (static_cast<unsigned char>(s[i + 2u]) & 0xC0u) == 0x80u &&
+                   (static_cast<unsigned char>(s[i + 3u]) & 0xC0u) == 0x80u) {
+            cp = ((static_cast<uint32_t>(c0 & 0x07u) << 18) |
+                  (static_cast<uint32_t>(static_cast<unsigned char>(s[i + 1u]) & 0x3Fu) << 12) |
+                  (static_cast<uint32_t>(static_cast<unsigned char>(s[i + 2u]) & 0x3Fu) << 6) |
+                  static_cast<uint32_t>(static_cast<unsigned char>(s[i + 3u]) & 0x3Fu));
+            adv = 4u;
+        }
+        cells += is_wide_visual_codepoint(cp) ? 2u : 1u;
+        i += adv;
+    }
+    return cells;
+}
+
+// Extracts the body substring after ViceHUD's canonical speaker prefix ("~HC_0x...~<Role>:~s~ <body>").
+// Falls back to the full formatted view when no canonical color-reset prefix is present.
+inline std::string_view extract_subtitle_body_view(std::string_view formatted) noexcept {
+    const size_t reset_pos = formatted.find("~s~");
+    if (reset_pos == std::string_view::npos) return formatted;
+    size_t body_pos = reset_pos + 3u;
+    while (body_pos < formatted.size() && formatted[body_pos] == ' ') ++body_pos;
+    return formatted.substr(body_pos);
+}
+
 inline BottomScheduleResult evaluate_bottom_schedule(std::vector<BottomScheduleCandidate> cands,
                                                      const BottomPresenterState& own,
                                                      size_t npc_max_lines,
                                                      bool cur_bottom_alive,
                                                      bool block_for_story,
-                                                     uint64_t now) {
+                                                     uint64_t now,
+                                                     bool standalone_bar = false) {
     BottomScheduleResult res{};
     std::sort(cands.begin(), cands.end(), bottom_candidate_before);
 
@@ -1385,14 +1586,33 @@ inline BottomScheduleResult evaluate_bottom_schedule(std::vector<BottomScheduleC
         }
     }
 
-    // 2. Fill remaining slot(s) (dedup by full display_key; long-line guard uses primary formatted byte length)
+    // 2. Fill remaining slot(s) (dedup by full display_key; visual length separated from native wire byte limit, R4-P2-01)
+    size_t primary_body_cells = 0;
+    size_t primary_total_cells = 0;
+    bool primary_measured = false;
     for (const auto& c : cands) {
         if (res.picked_keys.size() >= max_lines) break;
         if (has_speech && c.prio >= 3) break;
         if (std::find(res.picked_keys.begin(), res.picked_keys.end(), c.display_key) != res.picked_keys.end()) continue;
         if (!picked_formatted.empty()) {
-            if (picked_formatted[0].size() >= 105 && res.has_primary && c.prio > res.primary_prio) continue;
-            if (picked_formatted[0].size() >= 135) break;
+            if (!primary_measured) {
+                primary_body_cells = measure_subtitle_visual_cells(extract_subtitle_body_view(picked_formatted[0]));
+                primary_total_cells = measure_subtitle_visual_cells(picked_formatted[0]);
+                primary_measured = true;
+            }
+            // Visual crowding guard: immune to ~HC_0x...~ markup and normal speaker-tag length variation
+            if ((primary_body_cells >= kLongBodyLowerPrioCells || primary_total_cells >= kLongTotalLowerPrioCells) &&
+                res.has_primary && c.prio > res.primary_prio) {
+                continue;
+            }
+            if (primary_body_cells >= kLongBodySingleLineCells || primary_total_cells >= kLongTotalSingleLineCells) {
+                break;
+            }
+            // Native bottom-bar buffer capacity guard (sub_stub mailbox <= 500 B, submit cap 490 B):
+            // Standalone 4K bar uses dedicated 640 B GFx slots per line and does not concatenate via ~n~.
+            if (!standalone_bar && (picked_formatted[0].size() + 3u + c.formatted.size()) > kNativeCombinedMaxBytes) {
+                continue;
+            }
         }
         push_cand(c);
         if (res.picked_keys.size() >= max_lines) break;

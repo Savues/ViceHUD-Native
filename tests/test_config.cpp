@@ -580,9 +580,81 @@ int main() try {
         check(l_ov.resolve_npc_speaker_tag("自定义角色", NpcRole::Gang) == "自定义角色",
               "explicit cue.role takes precedence over bank archetype");
         check(l_ov.resolve_npc_speaker_tag("", NpcRole::Officer) == "警员",
-              "empty cue.role resolves bank archetype");
+              "empty cue.role resolves bank archetype when tag_npc not overridden");
         check(l_ov.resolve_npc_speaker_tag("", NpcRole::Generic) == "路人",
               "empty cue.role + Generic resolves tag_npc");
+
+        // R4-P2-02: Legacy third-party lang.ini compatibility (only tag_npc defined, missing tag_npc_*)
+        {
+            // 1. Legacy Korean pack built on English preset (simulating :ko .vhi + v0.13.0 lang.ini)
+            auto dir = std::filesystem::temp_directory_path() / "vicehud_legacy_lang_test";
+            std::filesystem::create_directories(dir);
+            auto ko_ini = dir / "ko_legacy.ini";
+            {
+                std::ofstream out(ko_ini, std::ios::binary);
+                out << "code=ko\n";
+                out << "tag_npc=\xED\x96\x89\xEC\x9D\xB8\n"; // "행인"
+            }
+            const auto l_ko = vicehud_lang::ViceLang::load_resolved("auto", "Veyra-v1.5.0:ko", ko_ini.string().c_str());
+            check(l_ko.custom_loaded && l_ko.tag_npc == "\xED\x96\x89\xEC\x9D\xB8",
+                  "R4-P2-02: legacy ko lang.ini loads custom tag_npc");
+            for (uint8_t ri = 0; ri <= 7; ++ri) {
+                check(l_ko.npc_role_tag(static_cast<NpcRole>(ri)) == "\xED\x96\x89\xEC\x9D\xB8",
+                      "R4-P2-02: legacy lang.ini falls back all missing role tags to custom tag_npc (no English mix)");
+            }
+            check(l_ko.resolve_npc_speaker_tag("EXPLICIT_DB_SPEAKER", NpcRole::Gang) == "EXPLICIT_DB_SPEAKER",
+                  "R4-P2-02: explicit cue.role keeps highest priority even with legacy lang.ini");
+
+            // 2. Partial migration pack (defines tag_npc_gang BEFORE tag_npc + tag_npc_officer AFTER tag_npc)
+            auto part_ini = dir / "ko_partial.ini";
+            {
+                std::ofstream out(part_ini, std::ios::binary);
+                out << "code=ko\n";
+                out << "tag_npc_gang=GangKR\n";
+                out << "tag_npc=PasserbyKR\n";
+                out << "tag_npc_officer=OfficerKR\n";
+            }
+            const auto l_part = vicehud_lang::ViceLang::load_resolved("auto", "Veyra-v1.5.0:ko", part_ini.string().c_str());
+            check(l_part.npc_role_tag(NpcRole::Gang) == "GangKR",
+                  "R4-P2-02: explicit tag_npc_gang before tag_npc preserved (order-independent)");
+            check(l_part.npc_role_tag(NpcRole::Officer) == "OfficerKR",
+                  "R4-P2-02: explicit tag_npc_officer after tag_npc preserved");
+            check(l_part.npc_role_tag(NpcRole::Bartender) == "PasserbyKR" &&
+                  l_part.npc_role_tag(NpcRole::Military) == "PasserbyKR" &&
+                  l_part.npc_role_tag(NpcRole::Dancer) == "PasserbyKR",
+                  "R4-P2-02: remaining unspecified roles fall back to custom tag_npc");
+
+            // 3. Legacy non-English pack that happens to write tag_npc=NPC (same spelling as EN preset)
+            auto de_ini = dir / "de_legacy.ini";
+            {
+                std::ofstream out(de_ini, std::ios::binary);
+                out << "code=de\n";
+                out << "tag_npc=NPC\n";
+            }
+            const auto l_de = vicehud_lang::ViceLang::load_resolved("auto", "Veyra-v1.5.0:de", de_ini.string().c_str());
+            check(l_de.npc_role_tag(NpcRole::Gang) == "NPC" &&
+                  l_de.npc_role_tag(NpcRole::Military) == "NPC",
+                  "R4-P2-02: legacy pack setting tag_npc=NPC still prevents English role leakage");
+
+            // 4. External lang.ini that does NOT touch tag_npc preserves full built-in preset role tags
+            auto tweak_ini = dir / "tweak_only.ini";
+            {
+                std::ofstream out(tweak_ini, std::ios::binary);
+                out << "menu_footer=Custom Footer\n";
+            }
+            const auto l_tweak = vicehud_lang::ViceLang::load_resolved("auto", "Veyra-v1.5.0:zh-Hans", tweak_ini.string().c_str());
+            check(l_tweak.npc_role_tag(NpcRole::Gang) == "帮派成员" &&
+                  l_tweak.npc_role_tag(NpcRole::Officer) == "警员",
+                  "R4-P2-02: lang.ini without tag_npc preserves built-in zh-Hans role tags");
+
+            // 5. Empty tag_npc= in lang.ini must not blank out the fallback tag
+            auto l_empty_npc = l_en;
+            check(l_empty_npc.apply_kv("tag_npc", ""), "R4-P2-02: empty tag_npc accepted gracefully");
+            check(l_empty_npc.tag_npc == "NPC" && l_empty_npc.npc_role_tag(NpcRole::Gang) == "Gang Member",
+                  "R4-P2-02: empty tag_npc does not erase built-in fallback or roles");
+
+            std::filesystem::remove_all(dir);
+        }
     }
 
     std::cout << "PASS vice_config, tactical classifier, lyric pool allocator, ASLR, ViceLang, NPC roles, HTML budget & menu E2E\n";

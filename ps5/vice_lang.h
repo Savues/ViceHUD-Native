@@ -140,7 +140,9 @@ struct ViceLang {
     std::string desc_npc_color_on, desc_npc_color_off;
     std::string desc_menu_compact, desc_menu_standard, desc_menu_large;
 
-    // Track explicit external lang.ini desc overrides so community translations always take precedence
+    // Track explicit external lang.ini overrides so community translations always take precedence
+    bool custom_tag_npc = false;
+    bool custom_tag_npc_role[8]{}; // indexed by static_cast<size_t>(NpcRole), 1..7
     bool custom_t0_desc[11]{};
     bool custom_sub_desc[10]{};
     bool custom_t1_desc[10]{};
@@ -226,6 +228,14 @@ struct ViceLang {
 
     const std::string& npc_role_tag(vicehud_npc_roles::NpcRole role) const noexcept {
         using R = vicehud_npc_roles::NpcRole;
+        const size_t idx = static_cast<size_t>(role);
+        if (role == R::Generic || idx >= 8u) return tag_npc;
+        // Legacy third-party lang.ini compatibility (R4-P2-02):
+        // If an external language pack customized tag_npc without defining this role tag,
+        // fall back to the custom tag_npc so foreign packs never mix with preset English/Chinese labels.
+        if (custom_tag_npc && !custom_tag_npc_role[idx]) {
+            return tag_npc;
+        }
         const std::string* chosen = &tag_npc;
         switch (role) {
             case R::Gang:      chosen = &tag_npc_gang; break;
@@ -928,14 +938,20 @@ struct ViceLang {
         if (k == "tag_pa") { tag_pa = v; return true; }
         if (k == "tag_tower") { tag_tower = v; return true; }
         if (k == "tag_radio") { tag_radio = v; return true; }
-        if (k == "tag_npc") { tag_npc = v; return true; }
-        if (k == "tag_npc_gang") { tag_npc_gang = v; return true; }
-        if (k == "tag_npc_officer") { tag_npc_officer = v; return true; }
-        if (k == "tag_npc_elderly") { tag_npc_elderly = v; return true; }
-        if (k == "tag_npc_bartender") { tag_npc_bartender = v; return true; }
-        if (k == "tag_npc_homeless") { tag_npc_homeless = v; return true; }
-        if (k == "tag_npc_dancer") { tag_npc_dancer = v; return true; }
-        if (k == "tag_npc_military") { tag_npc_military = v; return true; }
+        if (k == "tag_npc") {
+            if (!v.empty()) {
+                tag_npc = v;
+                custom_tag_npc = true;
+            }
+            return true;
+        }
+        if (k == "tag_npc_gang")      { tag_npc_gang = v;      custom_tag_npc_role[static_cast<size_t>(vicehud_npc_roles::NpcRole::Gang)] = true; return true; }
+        if (k == "tag_npc_officer")   { tag_npc_officer = v;   custom_tag_npc_role[static_cast<size_t>(vicehud_npc_roles::NpcRole::Officer)] = true; return true; }
+        if (k == "tag_npc_elderly")   { tag_npc_elderly = v;   custom_tag_npc_role[static_cast<size_t>(vicehud_npc_roles::NpcRole::Elderly)] = true; return true; }
+        if (k == "tag_npc_bartender") { tag_npc_bartender = v; custom_tag_npc_role[static_cast<size_t>(vicehud_npc_roles::NpcRole::Bartender)] = true; return true; }
+        if (k == "tag_npc_homeless")  { tag_npc_homeless = v;  custom_tag_npc_role[static_cast<size_t>(vicehud_npc_roles::NpcRole::Homeless)] = true; return true; }
+        if (k == "tag_npc_dancer")    { tag_npc_dancer = v;    custom_tag_npc_role[static_cast<size_t>(vicehud_npc_roles::NpcRole::Dancer)] = true; return true; }
+        if (k == "tag_npc_military")  { tag_npc_military = v;  custom_tag_npc_role[static_cast<size_t>(vicehud_npc_roles::NpcRole::Military)] = true; return true; }
 
         if (k == "tac_roadblock_title") { tac_roadblock_title = v; return true; }
         if (k == "tac_roadblock_detail") { tac_roadblock_detail = v; return true; }
