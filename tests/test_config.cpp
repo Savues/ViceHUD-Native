@@ -483,7 +483,109 @@ int main() try {
         std::filesystem::remove_all(dir);
     }
 
-    std::cout << "PASS vice_config, tactical classifier, lyric pool allocator, ASLR, ViceLang, HTML budget & menu E2E\n";
+    // 13. v0.14.0 Verified Hard-Archetype NPC Speaker Roles (ps5/npc_roles.h + ViceLang + lang.ini)
+    {
+        using namespace vicehud_npc_roles;
+        check(kNpcBankRoleCount == 285u, "npc_roles: exact verified bank table count == 285");
+
+        size_t role_counts[8]{};
+        for (size_t i = 0; i < kNpcBankRoleCount; ++i) {
+            check(kNpcBankRoles[i].bank_val != 0ULL, "npc_roles: non-zero bank_val");
+            const auto r = static_cast<uint8_t>(kNpcBankRoles[i].role);
+            check(r >= 1u && r <= 7u, "npc_roles: entry role must be non-Generic valid archetype");
+            ++role_counts[r];
+            if (i > 0) {
+                check(kNpcBankRoles[i].bank_val > kNpcBankRoles[i - 1].bank_val,
+                      "npc_roles: table strictly ascending & duplicate-free");
+            }
+            check(lookup_npc_role_by_bank(kNpcBankRoles[i].bank_val) == kNpcBankRoles[i].role,
+                  "npc_roles: binary search roundtrip exact");
+        }
+        check(role_counts[static_cast<uint8_t>(NpcRole::Gang)] == 160u, "npc_roles: gang count == 160");
+        check(role_counts[static_cast<uint8_t>(NpcRole::Officer)] == 51u, "npc_roles: officer count == 51");
+        check(role_counts[static_cast<uint8_t>(NpcRole::Elderly)] == 17u, "npc_roles: elderly count == 17");
+        check(role_counts[static_cast<uint8_t>(NpcRole::Bartender)] == 16u, "npc_roles: bartender count == 16");
+        check(role_counts[static_cast<uint8_t>(NpcRole::Homeless)] == 16u, "npc_roles: homeless count == 16");
+        check(role_counts[static_cast<uint8_t>(NpcRole::Dancer)] == 15u, "npc_roles: dancer count == 15");
+        check(role_counts[static_cast<uint8_t>(NpcRole::Military)] == 10u, "npc_roles: military count == 10");
+
+        // Asset parsing valid & malformed/overflow edge cases
+        check(parse_bank_val_from_asset("audio_306966000_008ad557") == 0x306966000ULL, "parse lowercase bank");
+        check(parse_bank_val_from_asset("audio_5B967A000_12345678") == 0x5b967a000ULL, "parse uppercase bank");
+        check(parse_bank_val_from_asset("audio_306966000_008ad557_s00001") == 0x306966000ULL, "parse suffixed asset");
+        check(parse_bank_val_from_asset("") == 0ULL, "parse empty asset -> 0");
+        check(parse_bank_val_from_asset("audio_") == 0ULL, "parse prefix-only -> 0");
+        check(parse_bank_val_from_asset("audio__008ad557") == 0ULL, "parse empty bank -> 0");
+        check(parse_bank_val_from_asset("audio_306966000") == 0ULL, "parse missing second underscore -> 0");
+        check(parse_bank_val_from_asset("audio_306966000_") == 0ULL, "parse missing stream suffix -> 0");
+        check(parse_bank_val_from_asset("audio_30696600g_008ad557") == 0ULL, "parse invalid hex -> 0");
+        check(parse_bank_val_from_asset("audio_0123456789abcdef0_008ad557") == 0ULL, "parse 17-hex overflow -> 0");
+        check(parse_bank_val_from_asset("other_306966000_008ad557") == 0ULL, "parse wrong prefix -> 0");
+        check(parse_bank_val_from_asset("audio_000000000_008ad557") == 0ULL, "parse zero bank -> 0");
+
+        // Representative real banks for all 7 hard archetypes
+        check(lookup_npc_role_from_asset("audio_30ed72000_00000001") == NpcRole::Gang, "asset -> Gang");
+        check(lookup_npc_role_from_asset("audio_306966000_008ad557") == NpcRole::Officer, "asset -> Officer");
+        check(lookup_npc_role_from_asset("audio_377b78000_00000001") == NpcRole::Elderly, "asset -> Elderly");
+        check(lookup_npc_role_from_asset("audio_5b967a000_00000001") == NpcRole::Bartender, "asset -> Bartender");
+        check(lookup_npc_role_from_asset("audio_416640000_00000001") == NpcRole::Homeless, "asset -> Homeless");
+        check(lookup_npc_role_from_asset("audio_47a945000_00000001") == NpcRole::Dancer, "asset -> Dancer");
+        check(lookup_npc_role_from_asset("audio_5f74c8000_00000001") == NpcRole::Military, "asset -> Military");
+        check(lookup_npc_role_from_asset("audio_fffffffff_00000001") == NpcRole::Generic, "unknown bank -> Generic");
+
+        // All 8 purity-guard excluded mixed banks must safely fall back to Generic
+        const char* excluded_assets[] = {
+            "audio_33859b000_00000001", "audio_45b68c000_00000001",
+            "audio_46e192000_00000001", "audio_4b1107000_00000001",
+            "audio_4ba21e000_00000001", "audio_4d163b000_00000001",
+            "audio_5346f7000_00000001", "audio_5e06ea000_00000001",
+        };
+        for (const char* ea : excluded_assets) {
+            check(lookup_npc_role_from_asset(ea) == NpcRole::Generic,
+                  "purity-excluded mixed bank stays Generic");
+        }
+
+        // ViceLang presets (zh-Hans / zh-Hant / en) & lang.ini overrides + explicit cue.role precedence
+        const auto l_cn = vicehud_lang::ViceLang::make_preset(vicehud_lang::LangPreset::ZhHans);
+        const auto l_tw = vicehud_lang::ViceLang::make_preset(vicehud_lang::LangPreset::ZhHant);
+        const auto l_en = vicehud_lang::ViceLang::make_preset(vicehud_lang::LangPreset::En);
+        check(l_cn.npc_role_tag(NpcRole::Gang) == "帮派成员", "zh-Hans Gang tag");
+        check(l_cn.npc_role_tag(NpcRole::Officer) == "警员", "zh-Hans Officer tag");
+        check(l_cn.npc_role_tag(NpcRole::Elderly) == "老人", "zh-Hans Elderly tag");
+        check(l_cn.npc_role_tag(NpcRole::Bartender) == "酒保", "zh-Hans Bartender tag");
+        check(l_cn.npc_role_tag(NpcRole::Homeless) == "流浪汉", "zh-Hans Homeless tag");
+        check(l_cn.npc_role_tag(NpcRole::Dancer) == "舞者", "zh-Hans Dancer tag");
+        check(l_cn.npc_role_tag(NpcRole::Military) == "军事守卫", "zh-Hans Military tag");
+        check(l_cn.npc_role_tag(NpcRole::Generic) == "路人", "zh-Hans Generic tag");
+
+        check(l_tw.npc_role_tag(NpcRole::Gang) == "幫派成員", "zh-Hant Gang tag");
+        check(l_tw.npc_role_tag(NpcRole::Officer) == "警員", "zh-Hant Officer tag");
+        check(l_tw.npc_role_tag(NpcRole::Homeless) == "流浪漢", "zh-Hant Homeless tag");
+        check(l_tw.npc_role_tag(NpcRole::Military) == "軍事守衛", "zh-Hant Military tag");
+
+        for (uint8_t ri = 0; ri <= 7; ++ri) {
+            const std::string& et = l_en.npc_role_tag(static_cast<NpcRole>(ri));
+            check(!et.empty(), "en role tag non-empty");
+            for (unsigned char ch : et) {
+                check(ch >= 0x20 && ch <= 0x7E, "en role tag pure printable ASCII");
+            }
+        }
+
+        // lang.ini overrides, empty-override safe fallback, and explicit cue.role priority
+        auto l_ov = l_cn;
+        check(l_ov.apply_kv("tag_npc_gang", "黑帮"), "lang.ini override tag_npc_gang");
+        check(l_ov.apply_kv("tag_npc_dancer", ""), "lang.ini empty override accepted");
+        check(l_ov.npc_role_tag(NpcRole::Gang) == "黑帮", "overridden Gang tag active");
+        check(l_ov.npc_role_tag(NpcRole::Dancer) == l_ov.tag_npc, "empty role override falls back to tag_npc");
+        check(l_ov.resolve_npc_speaker_tag("自定义角色", NpcRole::Gang) == "自定义角色",
+              "explicit cue.role takes precedence over bank archetype");
+        check(l_ov.resolve_npc_speaker_tag("", NpcRole::Officer) == "警员",
+              "empty cue.role resolves bank archetype");
+        check(l_ov.resolve_npc_speaker_tag("", NpcRole::Generic) == "路人",
+              "empty cue.role + Generic resolves tag_npc");
+    }
+
+    std::cout << "PASS vice_config, tactical classifier, lyric pool allocator, ASLR, ViceLang, NPC roles, HTML budget & menu E2E\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL: " << e.what() << "\n";

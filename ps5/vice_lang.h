@@ -11,6 +11,8 @@
 #include <fstream>
 #include <string>
 
+#include "npc_roles.h"
+
 namespace vicehud_lang {
 
 enum class LangPreset : uint8_t {
@@ -76,6 +78,13 @@ struct ViceLang {
     std::string tag_tower;
     std::string tag_radio;
     std::string tag_npc;
+    std::string tag_npc_gang;
+    std::string tag_npc_officer;
+    std::string tag_npc_elderly;
+    std::string tag_npc_bartender;
+    std::string tag_npc_homeless;
+    std::string tag_npc_dancer;
+    std::string tag_npc_military;
 
     // Tactical police alert titles & details
     std::string tac_roadblock_title;
@@ -215,6 +224,29 @@ struct ViceLang {
         }
     }
 
+    const std::string& npc_role_tag(vicehud_npc_roles::NpcRole role) const noexcept {
+        using R = vicehud_npc_roles::NpcRole;
+        const std::string* chosen = &tag_npc;
+        switch (role) {
+            case R::Gang:      chosen = &tag_npc_gang; break;
+            case R::Officer:   chosen = &tag_npc_officer; break;
+            case R::Elderly:   chosen = &tag_npc_elderly; break;
+            case R::Bartender: chosen = &tag_npc_bartender; break;
+            case R::Homeless:  chosen = &tag_npc_homeless; break;
+            case R::Dancer:    chosen = &tag_npc_dancer; break;
+            case R::Military:  chosen = &tag_npc_military; break;
+            case R::Generic:
+            default:           chosen = &tag_npc; break;
+        }
+        return chosen->empty() ? tag_npc : *chosen;
+    }
+
+    std::string resolve_npc_speaker_tag(const std::string& explicit_role,
+                                        vicehud_npc_roles::NpcRole bank_role) const {
+        if (!explicit_role.empty()) return explicit_role;
+        return npc_role_tag(bank_role);
+    }
+
     static LangPreset resolve_preset(const std::string& ui_lang, const std::string& vhi_tag) {
         if (ui_lang == "zh-Hans") return LangPreset::ZhHans;
         if (ui_lang == "zh-Hant") return LangPreset::ZhHant;
@@ -280,6 +312,13 @@ struct ViceLang {
             L.tag_tower = "塔台";
             L.tag_radio = "电台";
             L.tag_npc = "路人";
+            L.tag_npc_gang = "帮派成员";
+            L.tag_npc_officer = "警员";
+            L.tag_npc_elderly = "老人";
+            L.tag_npc_bartender = "酒保";
+            L.tag_npc_homeless = "流浪汉";
+            L.tag_npc_dancer = "舞者";
+            L.tag_npc_military = "军事守卫";
 
             L.tac_roadblock_title = "战术态势";
             L.tac_roadblock_detail = "前方已部署路障";
@@ -470,6 +509,13 @@ struct ViceLang {
             L.tag_tower = "塔台";
             L.tag_radio = "電台";
             L.tag_npc = "路人";
+            L.tag_npc_gang = "幫派成員";
+            L.tag_npc_officer = "警員";
+            L.tag_npc_elderly = "老人";
+            L.tag_npc_bartender = "酒保";
+            L.tag_npc_homeless = "流浪漢";
+            L.tag_npc_dancer = "舞者";
+            L.tag_npc_military = "軍事守衛";
 
             L.tac_roadblock_title = "戰術態勢";
             L.tac_roadblock_detail = "前方已部署路障";
@@ -660,6 +706,13 @@ struct ViceLang {
         L.tag_tower = "Tower";
         L.tag_radio = "Radio";
         L.tag_npc = "NPC";
+        L.tag_npc_gang = "Gang Member";
+        L.tag_npc_officer = "Officer";
+        L.tag_npc_elderly = "Elderly";
+        L.tag_npc_bartender = "Bartender";
+        L.tag_npc_homeless = "Homeless";
+        L.tag_npc_dancer = "Dancer";
+        L.tag_npc_military = "Military Guard";
 
         L.tac_roadblock_title = "TACTICAL";
         L.tac_roadblock_detail = "Roadblock deployed ahead";
@@ -876,6 +929,13 @@ struct ViceLang {
         if (k == "tag_tower") { tag_tower = v; return true; }
         if (k == "tag_radio") { tag_radio = v; return true; }
         if (k == "tag_npc") { tag_npc = v; return true; }
+        if (k == "tag_npc_gang") { tag_npc_gang = v; return true; }
+        if (k == "tag_npc_officer") { tag_npc_officer = v; return true; }
+        if (k == "tag_npc_elderly") { tag_npc_elderly = v; return true; }
+        if (k == "tag_npc_bartender") { tag_npc_bartender = v; return true; }
+        if (k == "tag_npc_homeless") { tag_npc_homeless = v; return true; }
+        if (k == "tag_npc_dancer") { tag_npc_dancer = v; return true; }
+        if (k == "tag_npc_military") { tag_npc_military = v; return true; }
 
         if (k == "tac_roadblock_title") { tac_roadblock_title = v; return true; }
         if (k == "tac_roadblock_detail") { tac_roadblock_detail = v; return true; }

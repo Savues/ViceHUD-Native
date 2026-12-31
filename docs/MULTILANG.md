@@ -30,7 +30,7 @@ When `ui_lang=auto` (default in `/data/vicehud/config.ini`):
    ```
 3. You can customize:
    - Startup toast & touchpad shortcut hints (`toast_started`, `combo_*`)
-   - Channel prefix tags (`tag_police`, `tag_dispatch`, `tag_air`, `tag_radio`, `tag_npc`, ...)
+   - Channel prefix tags (`tag_police`, `tag_dispatch`, `tag_air`, `tag_radio`, `tag_npc`, `tag_npc_gang`, `tag_npc_officer`, `tag_npc_elderly`, `tag_npc_bartender`, `tag_npc_homeless`, `tag_npc_dancer`, `tag_npc_military`, ...)
    - Tactical police status titles & details (`tac_*`)
    - **Custom tactical trigger keywords (`kw_*`)**: prefix with `+` and separate with `|` to append your language's keywords while keeping built-in English/Chinese triggers intact:
      ```ini

@@ -43,6 +43,7 @@
 #include "web_settings.h"
 #include "native_menu.h"
 #include "gfx_html.h"
+#include "npc_roles.h"
 #include "npc_speaker_style.h"
 #include "lyric_layout.h"
 #include "dialogue_policy.h"
@@ -4345,7 +4346,8 @@ BottomCueParts make_bottom_cue(int prio,
                                const Cue& cue,
                                vicehud_dialogue::DialogueLangMode lang_mode,
                                bool effective_bilingual,
-                               int npc_color_slot = 0) {
+                               int npc_color_slot = 0,
+                               vicehud_npc_roles::NpcRole npc_role = vicehud_npc_roles::NpcRole::Generic) {
     BottomCueParts out{};
     const bool orig_safe = !cue.original.empty() && is_scaleform_safe_text(cue.original, g_game_script_locale);
     const auto txt = vicehud_dialogue::resolve_dialogue_text(lang_mode, cue.text, cue.original, orig_safe);
@@ -4367,7 +4369,7 @@ BottomCueParts make_bottom_cue(int prio,
         return out;
     }
     if (prio == 1) {
-        std::string role = cue.role.empty() ? g_lang.tag_npc : cue.role;
+        std::string role = g_lang.resolve_npc_speaker_tag(cue.role, npc_role);
         const auto& pal = vicehud_npc_style::palette_for_slot(npc_color_slot);
         out.tag = role;
         out.tag_hex = pal.hex_color;
@@ -5895,7 +5897,8 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                 }
             } else if (d.route == vicehud::npc::Route::Bar) {
                 const int cslot = (idx < npc_color_slots.size()) ? npc_color_slots[idx] : 0;
-                auto bp = make_bottom_cue(1, h.cue, eff_dlg.lang_mode, eff_dlg.use_standalone_bar() && eff_dlg.is_bilingual(), cslot);
+                const auto npc_role = vicehud_npc_roles::lookup_npc_role_from_asset(h.asset);
+                auto bp = make_bottom_cue(1, h.cue, eff_dlg.lang_mode, eff_dlg.use_standalone_bar() && eff_dlg.is_bilingual(), cslot, npc_role);
                 if (!bp.skip) {
                     cands.push_back({2, 0, an.sort_g, h.slot, an.bus, h.asset, h.pos_ms, d.remaining_ms,
                                      bp.formatted, bp.display_key, bp.tag, bp.tag_hex, bp.text, bp.en});
