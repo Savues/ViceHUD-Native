@@ -1542,6 +1542,7 @@ class PoliceCardBridge {
     uint64_t last_tick_ok_ms_ = 0;
     bool cur_master_vis_ = false;
     bool dirty_ = false;
+    bool codehook_ = false;   // installed via Acquire-prologue code hook (OnAcquire slot untouched)
 
     VhMailbox shadow_mb_{};
     VhMailbox last_flushed_mb_{};
@@ -2060,7 +2061,147 @@ public:
         reset_pool_slots();
     }
 
-    bool install(bool pad_blocks_card_install = false) {
+    // ---- Code-hook mode: leave the OnAcquire slot alone; patch the Acquire routine prologue ----
+    // Used when another menu owns the slot. The slot is not ours then; instead the game's Acquire
+    // routine (kAddrAcqOrig) gets a 6-byte jmp into our card-stub cave. Whatever sits in the slot
+    // (the game's original pointer, or a menu that chains to the original routine) still reaches
+    // the original routine, i.e. our jmp, so both menus draw.
+    bool install_code_hook(bool pad_blocks_card_install = false) {
+        (void)pad_blocks_card_install;
+        install_warning_.clear();
+        if (g_gp->acq_prologue_off == 0) return false;
+        uint32_t gt_chk = 0;
+        if (vicehud_dialogue::probe_process_confirmed_gone([&]() { return kill(mem_.pid, 0); }) ||
+            !mem_.get(kAddrGameTimeMs, gt_chk)) return false;
+        hud_obj_ = find_hud();
+        if (!hud_obj_) {
+            logf("PoliceCard: HUD movie not found yet (will use bottom bar fallback)");
+            return false;
+        }
+        uint8_t pro[6]{};
+        if (!mem_.read(kAddrAcqOrig, pro, 6)) return false;
+        uint8_t patch[6] = {0xE9, 0, 0, 0, 0, 0x90};
+        const uint64_t entry = kCardCaveAddr + g_gp->acq_prologue_off;
+        int32_t rel = static_cast<int32_t>(entry - (kAddrAcqOrig + 5ULL));
+        std::memcpy(patch + 1, &rel, 4);
+        const bool is_orig = (std::memcmp(pro, kOrigPlayerPedPrologue, 6) == 0);
+        const bool is_ours = (std::memcmp(pro, patch, 6) == 0);
+        if (!is_orig && !is_ours) {
+            logf("PoliceCard acq-hook: unexpected Acquire prologue at 0x%llx: %02x %02x %02x %02x %02x %02x",
+                 static_cast<unsigned long long>(kAddrAcqOrig), pro[0], pro[1], pro[2], pro[3], pro[4], pro[5]);
+            return false;
+        }
+        if (kernel_set_vmem_protection(mem_.pid, static_cast<intptr_t>(kCardCaveAddr & ~0x3fffULL), 0x8000, 7) != 0 ||
+            kernel_set_vmem_protection(mem_.pid, static_cast<intptr_t>(kAddrAcqOrig & ~0x3fffULL), 0x4000, 7) != 0) {
+            logf("PoliceCard acq-hook: vmem_protection failed");
+            return false;
+        }
+        // Initialize fresh 16 KiB RW mailbox & 16 KiB RW state in BSS_MODLOADER_ARENA tail
+        std::memset(&shadow_mb_, 0, sizeof(shadow_mb_));
+        shadow_mb_.magic = VH_MBOX_MAGIC;
+        shadow_mb_.hud_obj = hud_obj_;
+        shadow_mb_.orig_acq = 0;   // code-hook mode: acq_entry is never reached
+        shadow_mb_.revision = 1;
+        shadow_mb_.applied_rev = 0;
+        shadow_mb_.master_visible = 0;
+        shadow_mb_.embed_fonts = 1;
+        shadow_mb_.clip_seq = 1;
+        shadow_mb_.clip_x = cfg_.lyrics_x;
+        shadow_mb_.clip_y = cfg_.lyrics_y;
+        shadow_mb_.clip_w = kClipW;
+        shadow_mb_.clip_h = vicehud_lyric::compute_clip_height(cfg_.lyrics_font_scale, cfg_.lyrics_y);
+        for (int i = 0; i < VH_MAX_TEXTS; ++i) {
+            shadow_mb_.texts[i].bg_rect_idx = -1;
+            shadow_mb_.texts[i].bar_rect_idx = -1;
+            shadow_mb_.texts[i].shadow_dx = 2.5f;
+            shadow_mb_.texts[i].shadow_dy = 2.5f;
+            shadow_mb_.texts[i].shadow_alpha_mul = 0.88f;
+        }
+        // Mark rects 0..7 as owned by police/tactical text slots; rects 8..9 by standalone dialogue bar
+        // (if supported); rects 10..11 by menu tactical pill preview slot 14.
+        const bool init_supports_bg = build_supports_dialogue_backdrop();
+        for (int i = 0; i < VH_MAX_RECTS; ++i) {
+            if (i < 8) {
+                shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
+            } else if ((i == 8 || i == 9) && init_supports_bg) {
+                shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
+            } else if (i == 10 || i == 11) {
+                shadow_mb_.rects[i].flags = VH_RF_OWNED_BY_TEXT;
+            } else {
+                shadow_mb_.rects[i].flags = 0u;
+            }
+        }
+        for (int i = 0; i < 3; ++i) {
+            shadow_mb_.texts[i].bg_rect_idx = static_cast<int16_t>(i);
+            shadow_mb_.texts[i].bar_rect_idx = static_cast<int16_t>(3 + i);
+            police_last_html_[i].clear();
+            police_slot_uid_[i] = 0;
+            police_fade_until_[i] = 0;
+            police_h_[i] = 44.0f;
+        }
+        shadow_mb_.texts[kTacticalSlot].bg_rect_idx = 6;
+        shadow_mb_.texts[kTacticalSlot].bar_rect_idx = 7;
+        if (init_supports_bg) {
+            shadow_mb_.texts[VH_BILINGUAL_SLOT].bg_rect_idx  = static_cast<int16_t>(kBilBgRect[0]);
+            shadow_mb_.texts[VH_BILINGUAL_SLOT2].bg_rect_idx = static_cast<int16_t>(kBilBgRect[1]);
+        }
+        shadow_mb_.texts[VH_PILL_SLOT].bg_rect_idx  = 10;
+        shadow_mb_.texts[VH_PILL_SLOT].bar_rect_idx = 11;
+        tactical_kind_ = PoliceTacticalKind::None;
+        tactical_visible_ = false;
+        tactical_breathing_ = false;
+        tactical_fade_until_ms_ = 0;
+        tactical_html_.clear();
+        reset_pool_slots();
+        banner_visible_ = false;
+        banner_interlude_mode_ = false;
+        banner_hide_at_ms_ = 0;
+        npc_heads_[0].reset();
+        npc_heads_[1].reset();
+        dlg_bar_.reset_all();
+        bil_bg_sig_last_ = -1.0f;
+        bil_fade_until_ms_[0] = bil_fade_until_ms_[1] = 0;
+        bil_expire_ms_ = 0;
+        active_dlg_eff_ = cfg_.effective_dialogue(true, build_supports_dialogue_backdrop());
+
+        // Zero state header (magic = 0 forces fresh GFx widget init on first tick)
+        uint8_t state_zeros[256]{};
+        if (!mem_.write(kCardStateAddr, state_zeros, sizeof(state_zeros))) {
+            logf("PoliceCard: failed to fault/write RW state at 0x%llx",
+                 static_cast<unsigned long long>(kCardStateAddr));
+            return false;
+        }
+        if (!mem_.write(kCardMboxAddr, &shadow_mb_, sizeof(shadow_mb_))) {
+            logf("PoliceCard: failed to fault/write RW mailbox at 0x%llx",
+                 static_cast<unsigned long long>(kCardMboxAddr));
+            return false;
+        }
+        last_flushed_mb_ = shadow_mb_;
+        have_last_flushed_ = true;
+        uint64_t verify_magic = 0;
+        if (!mem_.get(kCardMboxAddr, verify_magic) || verify_magic != VH_MBOX_MAGIC) {
+            logf("PoliceCard: RW mailbox readback failed (got 0x%llx)",
+                 static_cast<unsigned long long>(verify_magic));
+            return false;
+        }
+        if (!mem_.write(kCardCaveAddr, kCardStubBytes, g_gp->card_stub_size)) return false;
+        if (!mem_.write(kAddrAcqOrig, patch, 6)) return false;
+
+        codehook_ = true;
+        rev_ = 1;
+        last_ticks_ = 0;
+        last_tick_ok_ms_ = mono_ms();
+        cur_master_vis_ = false;
+        dirty_ = false;
+        installed = true;
+        logf("PoliceCard v0.14.0 [%s]: Installed GFx Microkernel in ACQUIRE CODE-HOOK mode (%zu B entry=0x%llx) @ 0x%llx; slot 0x%llx untouched",
+             g_gp->version_name, g_gp->card_stub_size, static_cast<unsigned long long>(entry),
+             static_cast<unsigned long long>(kCardCaveAddr), static_cast<unsigned long long>(kAddrAcqSlot));
+        return true;
+    }
+
+    bool install(bool pad_blocks_card_install = false, bool code_hook = false) {
+        if (code_hook) return install_code_hook(pad_blocks_card_install);
         install_warning_.clear();
         uint32_t gt_chk = 0;
         if (vicehud_dialogue::probe_process_confirmed_gone([&]() { return kill(mem_.pid, 0); }) ||
@@ -2295,6 +2436,16 @@ public:
             uint32_t app = 0;
             if (mem_.get(kCardMboxAddr + offsetof(VhMailbox, applied_rev), app) && app == rev_) break;
             usleep(5000);
+        }
+        if (codehook_) {
+            // restore the original 6 prologue bytes (push rbp; mov rbp, rsp; push r15)
+            uint8_t orig[6] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57};
+            mem_.write(kAddrAcqOrig, orig, 6);
+            usleep(40000);
+            codehook_ = false;
+            installed = false;
+            logf("PoliceCard: restored original Acquire prologue at 0x%llx", static_cast<unsigned long long>(kAddrAcqOrig));
+            return;
         }
         uint64_t cur_acq = 0;
         if (mem_.get(kAddrAcqSlot, cur_acq) && cur_acq == kCardCaveAddr) {
@@ -4831,6 +4982,22 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
                              (std::strcmp(g_gp->version_name, "01.002.001") == 0);
     const uint64_t session_start_ms = mono_ms();
     uint64_t leonida_seen_ms = 0;
+    /* Another menu owns the OnAcquire slot: patching the slot would take it away from them, and their
+     * menu then refuses to load (a menu checks that the slot still holds what it expects). So the
+     * Acquire routine's own prologue is patched instead and the slot is left alone. */
+    auto slot_taken_by_another = [&](uint64_t cur_acq) -> bool {
+        if (cur_acq == kCardCaveAddr || cur_acq == kAddrAcqOrig) return false;
+        /* Only 01.003.001 has a code-hook build of the card stub. */
+        if (g_gp->acq_prologue_off == 0) return false;
+        return true;
+    };
+
+    auto use_code_hook = [&]() -> bool {
+        uint64_t cur_acq = 0;
+        if (!mem.get(kAddrAcqSlot, cur_acq)) return false;
+        return slot_taken_by_another(cur_acq);
+    };
+
     auto can_install_card = [&](uint64_t now) -> bool {
         uint64_t cur_acq = 0;
         if (!mem.get(kAddrAcqSlot, cur_acq) || cur_acq < 0x400000ULL) return false;
@@ -4840,6 +5007,15 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
             // Still original game fn ptr on 01.002.001 with /data/leonida: give LeonidaLoader up to 20s to hook first
             if (now - session_start_ms < 20000ULL) return false;
             logf("PoliceCard: LeonidaLoader wait timed out (20s), installing standalone");
+            return true;
+        }
+        /* LeonidaLoader (or another menu) owns the slot: keep it and hook the prologue instead. */
+        if (slot_taken_by_another(cur_acq)) {
+            if (leonida_seen_ms == 0) {
+                leonida_seen_ms = now;
+                logf("PoliceCard: OnAcquire slot 0x%llx belongs to another menu; using ACQUIRE CODE-HOOK mode",
+                     static_cast<unsigned long long>(cur_acq));
+            }
             return true;
         }
         // LeonidaLoader (or another chainable mod) has hooked OnAcquire: wait 1.5s for stability then chain!
@@ -4869,7 +5045,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
     // CRITICAL ORDERING: PadBridge MUST install/migrate off legacy +0x2000 BEFORE VHMBOX07 (13 KB) writes!
     pad.install();
     if (can_install_card(mono_ms())) {
-        card.install(pad.blocks_card_install);
+        card.install(pad.blocks_card_install, use_code_hook());
     }
     sync_rt_card_status();
 
@@ -5228,7 +5404,7 @@ void run_session(pid_t pid, const BankTable& bank_tbl, TrackCache& track_cache, 
             if (!card.installed && now - last_card_retry_ms >= 1000) {
                 last_card_retry_ms = now;
                 if (can_install_card(now)) {
-                    card.install(pad.blocks_card_install);
+                    card.install(pad.blocks_card_install, use_code_hook());
                     sync_rt_card_status();
                 }
             } else if (card.installed) {

@@ -89,6 +89,15 @@ def build_bin(tag: str, src: Path, entry: str, base_va: int, syms: dict[str, int
     return data
 
 
+def symbol_offset(elf: Path, name: str, base_va: int) -> int:
+    out = subprocess.check_output([RE, "-s", "--wide", str(elf)], text=True)
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 8 and parts[-1] == name:
+            return int(parts[1], 16) - base_va
+    raise KeyError(f"symbol {name} not found in {elf}")
+
+
 def fmt_array(name: str, data: bytes) -> list[str]:
     lines = [f"constexpr uint8_t {name}[{len(data)}] = {{"]
     for i in range(0, len(data), 16):
@@ -145,7 +154,7 @@ def main() -> None:
             "sym_mbox":             0x0e4d8000,
             "sym_state":            0x0e4dc000,
         },
-        4832, ["-DVH_STUB_LEGACY_HUG"],
+        5031, ["-DVH_STUB_LEGACY_HUG"],
     )
     card_03 = build_bin(
         "card_stub_01003001", ROOT / "ps5/card_stub.c", "acq_entry", 0x05a6a240,
@@ -158,16 +167,22 @@ def main() -> None:
             "sym_game_time_ms":     0x0eab5d30,
             "sym_mbox":             0x0e3f4000,
             "sym_state":            0x0e3f8000,
+            "sym_acq_continue":     0x01d4fbf6,   # acquire routine + 6 (code-hook mode: jmp back)
         },
-        7500,
+        7500, ["-DVH_ACQ_CODEHOOK"],
     )
+    prologue_off_03 = symbol_offset(ROOT / "build-ps5" / "card_stub_01003001.elf", "acq_prologue_entry", 0x05a6a240)
+    print(f"  card_stub_01003001 acq_prologue_entry offset = 0x{prologue_off_03:x}")
     card_hdr = [
         "// Auto-generated from ps5/card_stub.c — Dual-Version PIE (01.002.001 + 01.003.001) Generic GFx Microkernel",
         "#pragma once",
         "#include <cstddef>",
         "#include <cstdint>",
         '#include "gfx_protocol.h"',
-    ] + fmt_array("kCardStub01002001Bytes", card_02) + fmt_array("kCardStub01003001Bytes", card_03)
+    ] + fmt_array("kCardStub01002001Bytes", card_02) + fmt_array("kCardStub01003001Bytes", card_03) + [
+        "constexpr uint32_t kCardPrologueOff01002001 = 0u;",
+        f"constexpr uint32_t kCardPrologueOff01003001 = 0x{prologue_off_03:x}u;",
+    ]
     (ROOT / "ps5/card_stub_bin.h").write_text("\n".join(card_hdr) + "\n", encoding="utf-8")
 
     # 3. Gamepad scePadReadState hook stubs (pad_stub.c -> CAVE_SUB + 0x2c0, max 320 B)
